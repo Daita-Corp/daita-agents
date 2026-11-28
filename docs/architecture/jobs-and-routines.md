@@ -55,6 +55,11 @@ and `job_cancel` (on demand). A job's main run, and only it, gets:
   machine directive, the job waits as **Needs you**, and the answer starts a new
   run that sees it.
 
+Runs hand data to each other through artifacts: a job's main runs and sub-runs
+can use any artifact saved by a run of the same job (its producing run's scope
+carries the job id) as a `python_execute` input, and the model passes artifact
+ids in delegation context and summaries. Other retained artifacts stay refused.
+
 Sub-runs (`JOB_SUBRUN`) are flat: they have none of the job tools. Routine runs
 have neither job-run tools nor the foreground job tools; the one exclusion list
 is in `hosting/embedded.py`.
@@ -74,11 +79,21 @@ history.
 A job continues in a new run when the host restarts while it is running, when a
 main run's last request passed 60% of the model's input window (the run ends
 after that step as `context_threshold_reached`), when the person answers its
-question, and after a run stopped at one of its own step, time, token or
-tool-call limits. Sub-runs that were running at a restart are marked failed
-with "Interrupted by restart."; the model sees that and can delegate again. A
-run that ends with final text finishes the job: that text is its result,
-delivered to the originating conversation's Inbox as a Done card. An
+question, after a run stopped at one of its own step, time, token or
+tool-call limits, after a provider stall (`timeout`), and after a reply the
+output cap cut off (`output_limit`, including a cut-off tool call). Sub-runs that were
+running at a restart are marked failed with "Interrupted by restart."; the
+model sees that and can delegate again. A run that ends with final text while
+no checklist item is `pending` or `in_progress` finishes the job: that text is
+its result, delivered to the originating conversation's Inbox as a Done card.
+Final text while items are open ends only that run; the next run sees it as the
+previous run's last message. Each run's payload also lists, as
+`saved_artifacts`, the newest 20 artifacts the job's main runs and sub-runs
+saved, so a run can load a table instead of rebuilding it. A provider rate limit
+holds the job for five minutes without using one of its runs, charging only
+measured tokens; twelve holds in a row (an hour) fail the job as
+`job_run_rate_limit_error`. Exhausted credits or spending limits report
+`billing_error` and fail the job at once, since waiting cannot restore them. An
 unanswered approval interrupts the run and holds the job as **Needs you**; any
 other run failure fails the job.
 
@@ -91,8 +106,7 @@ limit raises both by the same amount and continues it. Main runs take a
 against the job only once it holds the lease, and its time limit starts then; a
 wait that times out leaves the job running to try again. Sub-runs run
 inside their main run's lease and deadline, at most `HostCapacityLimits.
-job_parallelism` (default 2) per agent at once. A provider quota rejection
-holds the job for five minutes instead of failing it.
+job_parallelism` (default 2) per agent at once.
 
 A receipt is reserved only after approval, and a job receipt requires its job
 to be running. A write waiting for approval at a restart was never dispatched:

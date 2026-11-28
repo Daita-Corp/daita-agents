@@ -192,6 +192,15 @@ def test_a_run_note_appears_only_when_it_matters():
     assert note(98_000) is None
     assert "Budget pressure" in str(note(9_000))
     assert "9596" in str(note(9_000))
+    job_note = build_run_note(
+        remaining_tokens=9_000,
+        remaining_steps=10,
+        request_input_tokens=2_000,
+        request_input_growth_tokens=500,
+        response_output_tokens=150,
+        job_continues=True,
+    )
+    assert "continues in a new run" in str(job_note)
     assert "last model request" in str(note(98_000, steps=1))
     assert note(98_000, warnings=("Stop repeating this.",)) == "Stop repeating this."
     assert (

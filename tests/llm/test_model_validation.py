@@ -112,6 +112,28 @@ def test_openai_reasoning_only_incomplete_response_is_an_output_limit():
     assert caught.value.code is ProviderErrorCode.OUTPUT_LIMIT
 
 
+def test_openai_tool_call_cut_off_by_the_output_cap_is_an_output_limit():
+    provider = OpenAIResponsesProvider("test-model")
+    response = {
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": (
+            {"type": "reasoning"},
+            {
+                "type": "function_call",
+                "call_id": "call-1",
+                "name": "data_query",
+                "arguments": '{"statements": ["SELECT',
+            },
+        ),
+    }
+
+    with pytest.raises(ModelProviderError) as caught:
+        provider._decode_response(response)
+
+    assert caught.value.code is ProviderErrorCode.OUTPUT_LIMIT
+
+
 def test_anthropic_reasoning_only_incomplete_response_is_an_output_limit():
     provider = AnthropicMessagesProvider("test-model")
     response = {
