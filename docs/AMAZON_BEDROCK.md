@@ -14,17 +14,19 @@ You need:
 
 - An AWS account with Bedrock available in your region.
 - AWS credentials on this computer, in one of these forms:
-  - the default profile in `~/.aws/credentials` or `~/.aws/config`;
-  - an AWS IAM Identity Center (SSO) login, made with `aws sso login`;
-  - a `credential_process` entry in `~/.aws/config`;
+  - a profile in `~/.aws/config` or `~/.aws/credentials`, either the default
+    profile or one you name during setup;
+  - an AWS IAM Identity Center (SSO) login on such a profile, made with
+    `aws sso login` or `aws sso login --profile <name>`;
+  - a `credential_process` entry on such a profile;
   - an instance or container role, when Daita runs on AWS.
 - An identity allowed to list and call Bedrock models (see
   [the IAM policy](#iam-policy) below).
 
 The Daita host runs in the background and receives only `PATH`. It does not see
 variables you set in a shell, such as `AWS_PROFILE`, `AWS_REGION` or
-`AWS_ACCESS_KEY_ID`. Use the default profile or an SSO login instead. Named
-profiles are not supported yet.
+`AWS_ACCESS_KEY_ID`. Name the profile in setup instead of setting
+`AWS_PROFILE`.
 
 ## Set up a model
 
@@ -33,16 +35,30 @@ profiles are not supported yet.
 3. Type your region, for example `us-east-1`. For a VPC or FIPS endpoint, type
    the full endpoint URL, such as
    `https://vpce-0123.bedrock-runtime.us-east-1.vpce.amazonaws.com`.
-4. Select **Choose from account**. Daita lists the models your account can use
+4. If you sign in with a named profile, type its name in **AWS profile**, for
+   example `prod`. Leave it blank to use the default profile.
+5. Select **Choose from account**. Daita lists the models your account can use
    in that region. The list is searchable.
-5. Pick a model. If Daita has reviewed that model, its context window and
+6. Pick a model. If Daita has reviewed that model, its context window and
    output limit are filled in for you. Otherwise, enter them from the model's
    page in the Bedrock console.
-6. Pick a reasoning level if one is offered.
-7. Select **Validate and save**. Daita makes one small tool call to check that
+7. Pick a reasoning level if one is offered.
+8. Select **Validate and save**. Daita makes one small tool call to check that
    the model works before saving.
 
 You can also type a model ID in **Model ID** instead of using the list.
+
+### Named profiles
+
+Daita saves the profile name in your operating system's keychain, as it does
+for API keys, and never in the agent's settings file. It holds only the name:
+AWS credentials stay in `~/.aws`, and Daita reads them through that profile
+when it calls Bedrock. Each agent uses its own profile, so two agents can use
+two AWS accounts at once. To switch back to the default profile, open model
+setup and save with **AWS profile** blank; Daita removes the saved name.
+
+When an SSO session expires, run `aws sso login --profile <name>` again. Daita
+reports an expired session as missing or expired AWS credentials.
 
 ### What the list shows
 
@@ -128,7 +144,7 @@ administrator who has already subscribed the account.
 
 | Message | What to do |
 | --- | --- |
-| AWS credentials for Amazon Bedrock are missing or expired | Run `aws sso login`, or set up the default profile in `~/.aws`. |
+| AWS credentials for Amazon Bedrock are missing or expired | Run `aws sso login` (with `--profile <name>` for a named profile), or check that the profile named in setup exists in `~/.aws/config`. |
 | This AWS identity cannot list Bedrock models | Allow `bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles`, or type a model ID. |
 | This AWS account cannot call this Bedrock model | Check `bedrock:InvokeModel` for the model, its AWS Marketplace subscription, and the account's model access. |
 | Bedrock base_url must name one AWS region | Type a region such as `us-east-1`, or an endpoint URL that contains the region. |

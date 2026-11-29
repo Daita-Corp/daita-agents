@@ -25,8 +25,13 @@ from daita.llm.models import (
     ToolDefinition,
     ToolResultBlock,
 )
-from daita.llm.providers.bedrock import BedrockProvider
-from daita.llm.providers.bedrock.identity import bedrock_endpoint, reviewed_model_id
+from daita.llm.providers.bedrock import BedrockProvider, adapter
+from daita.llm.providers.bedrock.identity import (
+    bedrock_endpoint,
+    profile_document,
+    profile_from_document,
+    reviewed_model_id,
+)
 
 ENDPOINT = "https://bedrock-runtime.us-east-1.amazonaws.com"
 TOOL = ToolDefinition(
@@ -446,3 +451,48 @@ def test_endpoints_must_be_https_and_name_one_region():
     ):
         with pytest.raises(ValueError):
             bedrock_endpoint(invalid)
+
+
+async def test_a_saved_profile_builds_the_client_from_that_profile(monkeypatch):
+    built: list[tuple[str, str, str | None]] = []
+    client = _StubRuntime(
+        responses=[
+            {
+                "output": {
+                    "message": {"role": "assistant", "content": [{"text": "OK"}]}
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 3, "outputTokens": 1},
+            }
+        ]
+    )
+
+    def new_client(region: str, endpoint: str, profile: str | None = None):
+        built.append((region, endpoint, profile))
+        return client
+
+    monkeypatch.setattr(adapter, "_new_runtime_client", new_client)
+    provider = BedrockProvider(
+        "amazon.nova-lite-v1:0",
+        base_url=ENDPOINT,
+        credential=profile_document("prod-sso"),
+    )
+
+    await provider.generate(ModelRequest(messages=(_question(),)))
+
+    assert built == [("us-east-1", ENDPOINT, "prod-sso")]
+
+
+def test_profile_documents_are_versioned_and_fail_closed():
+    assert profile_from_document(profile_document(" prod-sso ")) == "prod-sso"
+    for name in ("", "has space", "[default]", "x" * 129):
+        with pytest.raises(ValueError):
+            profile_document(name)
+    for document in (
+        "prod",
+        '{"v": 2, "kind": "aws_profile", "profile": "prod"}',
+        '{"v": 1, "kind": "bedrock_api_key", "profile": "prod"}',
+        '{"v": 1, "kind": "aws_profile", "profile": "prod", "extra": 1}',
+    ):
+        with pytest.raises(ValueError):
+            profile_from_document(document)

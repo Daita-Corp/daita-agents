@@ -109,6 +109,10 @@ class ModelSetupScreen(Screen[bool]):
             yield Input(placeholder="Model ID (optional override)", id="model-id")
             yield Input(placeholder="API key", id="model-secret", password=True)
             yield Input(placeholder="Base URL", id="model-base-url")
+            yield Input(
+                placeholder="AWS profile (optional; blank uses the default)",
+                id="model-profile",
+            )
             yield Button("Choose from account", id="discover-models")
             yield Input(placeholder="Context window tokens", id="model-context")
             yield Input(placeholder="Max output tokens", id="model-output")
@@ -238,6 +242,7 @@ class ModelSetupScreen(Screen[bool]):
                 context_window_tokens=context,
                 max_output_tokens=output,
                 reasoning_effort=self._reasoning_effort,
+                profile=self._profile_name(),
             )
         except Exception as error:
             self.query_one("#model-help", Static).update(
@@ -306,6 +311,9 @@ class ModelSetupScreen(Screen[bool]):
         self.query_one("#discover-models", Button).display = (
             definition is not None and definition.model_discovery is not None
         )
+        self.query_one("#model-profile", Input).display = (
+            definition is not None and definition.profile_credential is not None
+        )
         self.query_one("#model-context", Input).display = requires_limits
         self.query_one("#model-output", Input).display = requires_limits
         saved_subscription = bool(
@@ -337,6 +345,7 @@ class ModelSetupScreen(Screen[bool]):
                 "#model-provider-id",
                 "#model-secret",
                 "#model-base-url",
+                "#model-profile",
                 "#model-context",
                 "#model-output",
             ):
@@ -445,7 +454,7 @@ class ModelSetupScreen(Screen[bool]):
         self._set_busy(True)
         try:
             rows = await self.app.controller.discover_models(  # type: ignore[attr-defined]
-                provider=provider, base_url=base_url
+                provider=provider, base_url=base_url, profile=self._profile_name()
             )
         except Exception as failure:
             help_text.update("Type a model ID instead, or fix the error and retry.")
@@ -501,7 +510,10 @@ class ModelSetupScreen(Screen[bool]):
         await self._choose_reasoning(provider)
         try:
             warning = await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
-                provider=provider, base_url=base_url, model=row.model_id
+                provider=provider,
+                base_url=base_url,
+                model=row.model_id,
+                profile=self._profile_name(),
             )
         except Exception:
             warning = None  # Advisory only.
@@ -511,6 +523,10 @@ class ModelSetupScreen(Screen[bool]):
                     warning, maximum=512, preserve_lines=False, fallback=""
                 )
             )
+
+    def _profile_name(self) -> str | None:
+        field = self.query_one("#model-profile", Input)
+        return (field.value.strip() or None) if field.display else None
 
     async def _choose_reasoning(self, provider: str) -> None:
         levels = reasoning_efforts(provider, self._model)

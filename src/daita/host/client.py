@@ -540,13 +540,14 @@ class RemoteAgent:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> ModelRoute:
         route = await self._call("configure_model", locals())
         await self._refresh()
         return typing.cast(ModelRoute, route)
 
     async def discover_models(
-        self, *, provider: str, base_url: str
+        self, *, provider: str, base_url: str, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         return typing.cast(
             "tuple[DiscoveredModel, ...]",
@@ -554,7 +555,12 @@ class RemoteAgent:
         )
 
     async def model_access_warning(
-        self, *, provider: str, base_url: str, model: str
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
     ) -> str | None:
         return typing.cast(
             "str | None", await self._call("model_access_warning", locals())

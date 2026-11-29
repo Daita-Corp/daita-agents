@@ -10,14 +10,20 @@ from ...._installation import repair_guidance
 from ...discovery import DiscoveredModel, admissible_model_id, clean_label
 from ...profiles import reviewed_model_profile
 from .adapter import _CREDENTIAL_FAILURES, _CREDENTIAL_HINT, _error_identity
-from .identity import base_model_id, bedrock_endpoint, reviewed_model_id
+from .identity import (
+    base_model_id,
+    bedrock_endpoint,
+    profile_document,
+    profile_from_document,
+    reviewed_model_id,
+)
 
 _DISCOVERY_SECONDS = 30.0
 _MAX_PROFILE_PAGES = 5
 _LIST_PERMISSIONS = "bedrock:ListFoundationModels and bedrock:ListInferenceProfiles"
 
 
-def _control_client(region: str) -> Any:
+def _control_client(region: str, profile: str | None = None) -> Any:
     try:
         from botocore.config import Config  # type: ignore[import-untyped]
         from botocore.session import Session  # type: ignore[import-untyped]
@@ -26,7 +32,7 @@ def _control_client(region: str) -> Any:
             "Daita's Amazon Bedrock runtime dependency is unavailable. "
             f"{repair_guidance()}"
         ) from error
-    return Session().create_client(
+    return Session(profile=profile).create_client(
         "bedrock",
         region_name=region,
         config=Config(
@@ -164,8 +170,8 @@ def discovered_rows(
     return tuple(row for _, row in ranked)
 
 
-def _list_blocking(region: str) -> tuple[DiscoveredModel, ...]:
-    client = _control_client(region)
+def _list_blocking(region: str, profile: str | None) -> tuple[DiscoveredModel, ...]:
+    client = _control_client(region, profile)
     try:
         foundation = client.list_foundation_models(byOutputModality="TEXT")
         system = _profiles(client, "SYSTEM_DEFINED")
@@ -180,11 +186,15 @@ def _list_blocking(region: str) -> tuple[DiscoveredModel, ...]:
         client.close()
 
 
-async def list_models(base_url: str) -> tuple[DiscoveredModel, ...]:
+async def list_models(
+    base_url: str, profile: str | None = None
+) -> tuple[DiscoveredModel, ...]:
     _, region = bedrock_endpoint(base_url)
+    if profile is not None:
+        profile = profile_from_document(profile_document(profile))
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_list_blocking, region), _DISCOVERY_SECONDS
+            asyncio.to_thread(_list_blocking, region, profile), _DISCOVERY_SECONDS
         )
     except ImportError:
         raise
@@ -204,8 +214,8 @@ async def list_models(base_url: str) -> tuple[DiscoveredModel, ...]:
         ) from None
 
 
-def _access_blocking(region: str, model: str) -> str | None:
-    client = _control_client(region)
+def _access_blocking(region: str, model: str, profile: str | None) -> str | None:
+    client = _control_client(region, profile)
     try:
         response = client.get_foundation_model_availability(
             modelId=base_model_id(model)
@@ -221,7 +231,9 @@ def _access_blocking(region: str, model: str) -> str | None:
     return None
 
 
-async def access_warning(base_url: str, model: str) -> str | None:
+async def access_warning(
+    base_url: str, model: str, profile: str | None = None
+) -> str | None:
     """Warn only on a missing agreement; AVAILABLE does not prove access."""
 
     if model.startswith("arn:"):
@@ -229,7 +241,8 @@ async def access_warning(base_url: str, model: str) -> str | None:
     _, region = bedrock_endpoint(base_url)
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_access_blocking, region, model), _DISCOVERY_SECONDS
+            asyncio.to_thread(_access_blocking, region, model, profile),
+            _DISCOVERY_SECONDS,
         )
     except ImportError:
         raise

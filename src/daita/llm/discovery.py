@@ -57,23 +57,23 @@ def _definition_with_discovery(provider: str) -> ProviderDefinition:
 
 
 async def discover_models(
-    *, provider: str, base_url: str
+    *, provider: str, base_url: str, profile: str | None = None
 ) -> tuple[DiscoveredModel, ...]:
     """List the models this computer's account can choose for one endpoint."""
 
     discovery = _definition_with_discovery(provider).model_discovery
     assert discovery is not None
-    return (await discovery.list_models(base_url))[:MAX_DISCOVERED_MODELS]
+    return (await discovery.list_models(base_url, profile))[:MAX_DISCOVERED_MODELS]
 
 
 async def model_access_warning(
-    *, provider: str, base_url: str, model: str
+    *, provider: str, base_url: str, model: str, profile: str | None = None
 ) -> str | None:
     """Return a warning when the platform reports no access agreement yet."""
 
     discovery = _definition_with_discovery(provider).model_discovery
     assert discovery is not None
-    return await discovery.access_warning(base_url, model)
+    return await discovery.access_warning(base_url, model, profile)
 
 
 __all__ = [

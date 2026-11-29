@@ -50,6 +50,7 @@ from .identity import (
     caches_history,
     caches_prompts,
     counts_input_tokens,
+    profile_from_document,
 )
 from .messages import (
     converse_input,
@@ -109,7 +110,9 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _new_runtime_client(region: str, endpoint: str) -> _BedrockRuntimeClient:
+def _new_runtime_client(
+    region: str, endpoint: str, profile: str | None = None
+) -> _BedrockRuntimeClient:
     try:
         from botocore.config import Config  # type: ignore[import-untyped]
         from botocore.session import Session  # type: ignore[import-untyped]
@@ -121,7 +124,8 @@ def _new_runtime_client(region: str, endpoint: str) -> _BedrockRuntimeClient:
     policy = ModelCallPolicy()
     return cast(
         _BedrockRuntimeClient,
-        Session().create_client(
+        # The profile goes to this session only, never the process environment.
+        Session(profile=profile).create_client(
             "bedrock-runtime",
             region_name=region,
             endpoint_url=endpoint,
@@ -145,6 +149,7 @@ class BedrockProvider:
         base_url: str,
         max_tokens: int = 1_024,
         reasoning_effort: str | None = None,
+        credential: str | None = None,
         client: _BedrockRuntimeClient | None = None,
         id_factory: Callable[[str], str] | None = None,
         clock: Callable[[], datetime] = _utc_now,
@@ -167,6 +172,9 @@ class BedrockProvider:
             raise TypeError("clock must be callable")
         self.model = model.strip()
         self.base_url, self.region = bedrock_endpoint(base_url)
+        self._profile = (
+            None if credential is None else profile_from_document(credential)
+        )
         self.max_tokens = max_tokens
         self._reasoning_effort = reasoning_effort
         self._counts_input = counts_input_tokens(self.model)
@@ -212,7 +220,10 @@ class BedrockProvider:
                     # Reading ~/.aws and botocore's service model blocks.
                     client = await attempt.run_native(
                         asyncio.to_thread(
-                            _new_runtime_client, self.region, self.base_url
+                            _new_runtime_client,
+                            self.region,
+                            self.base_url,
+                            self._profile,
                         )
                     )
                     if self._close.started:

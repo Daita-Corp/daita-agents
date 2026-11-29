@@ -67,9 +67,13 @@ ProviderConstructor = Callable[[ProviderConstruction], ManagedModelProvider]
 class ModelDiscovery(Protocol):
     """Setup-time listing of the models one endpoint's account can use."""
 
-    async def list_models(self, base_url: str) -> tuple[DiscoveredModel, ...]: ...
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]: ...
 
-    async def access_warning(self, base_url: str, model: str) -> str | None: ...
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None: ...
 
 
 RequestPolicySupport = Callable[[ModelRequest], bool]
@@ -104,6 +108,9 @@ class ProviderDefinition:
     # Builds a required endpoint from a region a person types during setup.
     endpoint_template: str | None = None
     model_discovery: ModelDiscovery | None = None
+    # Platform identity routes that can name a local profile: turns the name
+    # typed in setup into the credential document saved in the keychain.
+    profile_credential: Callable[[str], str] | None = None
 
     def reasoning_efforts_for(self, model: str | None) -> tuple[str, ...]:
         if model is None:
@@ -146,7 +153,8 @@ class ProviderDefinition:
                     f"{self.id} uses the official client's subscription login"
                 )
         elif self.authentication is AuthenticationMode.PLATFORM_IDENTITY:
-            if values.api_key is not None:
+            # The only credential is a saved profile document, never a key.
+            if values.api_key is not None and self.profile_credential is None:
                 raise ValueError(f"{self.id} uses the platform's own credentials")
         if (
             values.reasoning_effort is not None
@@ -267,9 +275,16 @@ def _bedrock(values: ProviderConstruction) -> ManagedModelProvider:
     return BedrockProvider(
         values.model,
         base_url=values.base_url,
+        credential=values.api_key,
         max_tokens=values.max_output_tokens,
         reasoning_effort=values.reasoning_effort,
     )
+
+
+def _bedrock_profile_credential(profile: str) -> str:
+    from .providers.bedrock.identity import profile_document
+
+    return profile_document(profile)
 
 
 def _bedrock_reviewed_model(model: str) -> str | None:
@@ -279,15 +294,19 @@ def _bedrock_reviewed_model(model: str) -> str | None:
 
 
 class _BedrockDiscovery:
-    async def list_models(self, base_url: str) -> tuple[DiscoveredModel, ...]:
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]:
         from .providers.bedrock.discovery import list_models
 
-        return await list_models(base_url)
+        return await list_models(base_url, profile)
 
-    async def access_warning(self, base_url: str, model: str) -> str | None:
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None:
         from .providers.bedrock.discovery import access_warning
 
-        return await access_warning(base_url, model)
+        return await access_warning(base_url, model, profile)
 
 
 def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
@@ -433,6 +452,7 @@ PROVIDER_DEFINITIONS = (
         reviewed_model=_bedrock_reviewed_model,
         endpoint_template="https://bedrock-runtime.{region}.amazonaws.com",
         model_discovery=_BedrockDiscovery(),
+        profile_credential=_bedrock_profile_credential,
     ),
 )
 

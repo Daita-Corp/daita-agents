@@ -32,7 +32,18 @@ any key. Amazon Bedrock is the first such route. It needs an endpoint
 `https://bedrock-runtime.us-east-1.amazonaws.com`, and reads AWS credentials from
 `~/.aws` (default profile, SSO cache or `credential_process`) or an instance or
 container role. The background host receives only `PATH`, so environment
-variables such as `AWS_PROFILE` do not reach it. A platform that serves other
+variables such as `AWS_PROFILE` do not reach it.
+
+A platform identity route may still save a credential when its definition sets
+`profile_credential`. That hook turns a profile name from setup into a small
+versioned document (Bedrock: `{"v": 1, "kind": "aws_profile", "profile": …}`),
+saved through the route's ordinary `secret_reference` in an agent-owned keychain
+entry, exactly like an API key. The factory resolves it and passes it to the
+constructor, which decodes it strictly and fails closed on an unknown version
+or kind. The profile reaches botocore as `Session(profile=…)`, never through the
+process environment, so agents in one host don't affect each other. The saved
+format is unchanged: identity routes simply admit an owned keychain reference
+instead of requiring none. A platform that serves other
 vendors' models sets `ProviderDefinition.reviewed_model` to map a native model ID
 to the reviewed `vendor:model` it runs; that mapping supplies reasoning levels
 without a per-platform model list.

@@ -498,7 +498,11 @@ DAITA_RUN_LIVE_BEDROCK=1 \
 
 `DAITA_LIVE_BEDROCK_REGION` (default `us-east-1`) and
 `DAITA_LIVE_BEDROCK_MODEL` (default `us.anthropic.claude-sonnet-4-6`) choose the
-route. Use a model the account can already call: a model whose agreement is
+route. `DAITA_LIVE_BEDROCK_PROFILE` names an AWS profile; the test then checks
+that the route saved a keychain reference, and deletes that entry afterwards.
+To try a named profile without editing `~/.aws`, point `AWS_CONFIG_FILE` at a
+temporary file whose profile uses `credential_process = aws configure
+export-credentials --profile default --format process`. Use a model the account can already call: a model whose agreement is
 missing may start an AWS Marketplace subscription. Bedrock routes are unpriced,
 so the run is bounded by tokens (150,000), not dollars. Collection does not
 contact AWS or read credentials.

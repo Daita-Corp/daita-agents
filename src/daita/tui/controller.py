@@ -360,6 +360,7 @@ class PresentationController:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> None:
         agent = self.require_agent()
         try:
@@ -372,6 +373,7 @@ class PresentationController:
                 context_window_tokens=context_window_tokens,
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
+                profile=profile,
             )
         except AgentModelConfigurationError as error:
             raise UserInputError(
@@ -385,16 +387,23 @@ class PresentationController:
             model=model,
         )
 
-    async def discover_models(self, *, provider: str, base_url: str) -> Any:
+    async def discover_models(
+        self, *, provider: str, base_url: str, profile: str | None = None
+    ) -> Any:
         return await self.require_agent().discover_models(
-            provider=provider, base_url=base_url
+            provider=provider, base_url=base_url, profile=profile
         )
 
     async def model_access_warning(
-        self, *, provider: str, base_url: str, model: str
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
     ) -> str | None:
         return await self.require_agent().model_access_warning(
-            provider=provider, base_url=base_url, model=model
+            provider=provider, base_url=base_url, model=model, profile=profile
         )
 
     async def authenticate_model_subscription(
@@ -1639,13 +1648,17 @@ class PresentationController:
                 ),
                 "  Credential "
                 + (
-                    "configured"
-                    if candidate.secret_reference is not None
+                    (
+                        "named AWS profile on this computer"
+                        if candidate.secret_reference is not None
+                        else "AWS credentials on this computer"
+                    )
+                    if (definition := provider_definition(provider)) is not None
+                    and definition.authentication
+                    is AuthenticationMode.PLATFORM_IDENTITY
                     else (
-                        "AWS credentials on this computer"
-                        if (definition := provider_definition(provider)) is not None
-                        and definition.authentication
-                        is AuthenticationMode.PLATFORM_IDENTITY
+                        "configured"
+                        if candidate.secret_reference is not None
                         else "not required"
                     )
                 ),

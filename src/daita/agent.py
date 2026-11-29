@@ -361,7 +361,7 @@ class Agent:
         )
 
     async def discover_models(
-        self, *, provider: str, base_url: str
+        self, *, provider: str, base_url: str, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         """List the models the account on this computer can choose.
 
@@ -369,16 +369,21 @@ class Agent:
         """
 
         return await self._embedded.discover_models(
-            provider=provider, base_url=base_url
+            provider=provider, base_url=base_url, profile=profile
         )
 
     async def model_access_warning(
-        self, *, provider: str, base_url: str, model: str
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
     ) -> str | None:
         """Return a warning when the platform reports no access agreement."""
 
         return await self._embedded.model_access_warning(
-            provider=provider, base_url=base_url, model=model
+            provider=provider, base_url=base_url, model=model, profile=profile
         )
 
     async def authenticate_model_subscription(
@@ -407,13 +412,15 @@ class Agent:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> ModelRoute:
         """Validate and persist one model route for the next open.
 
         Omit subscription_credential to reuse the current primary subscription
         login for the same provider. Supply a new credential to replace it.
         reasoning_effort pins a provider-native reasoning level for every run;
-        None keeps the provider's default.
+        None keeps the provider's default. profile names a local platform
+        profile, such as an AWS profile, for providers that use one.
         """
 
         credential = api_key
@@ -430,6 +437,7 @@ class Agent:
                 context_window_tokens=context_window_tokens,
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
+                profile=profile,
             )
         finally:
             credential = None

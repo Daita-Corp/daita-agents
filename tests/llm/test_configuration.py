@@ -136,6 +136,7 @@ async def _configure(
     context_window_tokens: int | None = 8_192,
     max_output_tokens: int | None = 1_024,
     reasoning_effort: str | None = None,
+    profile: str | None = None,
 ) -> ModelRoute:
     agent = await Agent.open(
         "atlas",
@@ -154,9 +155,78 @@ async def _configure(
             context_window_tokens=context_window_tokens,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
+            profile=profile,
         )
     finally:
         await agent.close()
+
+
+async def test_bedrock_profile_is_saved_behind_an_owned_keychain_reference(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    model = "us.anthropic.claude-sonnet-4-6"
+    endpoint = "https://bedrock-runtime.us-east-1.amazonaws.com"
+    route = await _configure(
+        tmp_path,
+        keychain,
+        _provider(f"bedrock:{model}"),
+        provider_name="bedrock",
+        model=model,
+        api_key=None,
+        base_url=endpoint,
+        profile="prod-sso",
+    )
+
+    reference = route.candidates[0].secret_reference
+    assert reference is not None and reference.scheme == "keychain"
+    assert json.loads(keychain.values[reference.name])["profile"] == "prod-sso"
+    config_path = tmp_path / "agents" / "atlas" / "config.json"
+    assert "prod-sso" not in config_path.read_text(encoding="utf-8")
+    reopened = await Agent.open(
+        "atlas", root=tmp_path, keychain=keychain, workspace=workspace_for(tmp_path)
+    )
+    try:
+        assert reopened.model_route == route
+    finally:
+        await reopened.close()
+
+    # Back to the default credential chain: the saved profile is removed.
+    replacement = await _configure(
+        tmp_path,
+        keychain,
+        _provider(f"bedrock:{model}"),
+        provider_name="bedrock",
+        model=model,
+        api_key=None,
+        base_url=endpoint,
+    )
+    assert replacement.candidates[0].secret_reference is None
+    assert reference.name not in keychain.values
+
+    # A reference this agent does not own still fails closed.
+    document = json.loads(config_path.read_text(encoding="utf-8"))
+    document["model_route"]["candidates"][0][
+        "secret_reference"
+    ] = "keychain:another-agent:bedrock:0123456789abcdef01234567"
+    config_path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(Exception, match="model configuration"):
+        await Agent.open(
+            "atlas",
+            root=tmp_path,
+            keychain=keychain,
+            workspace=workspace_for(tmp_path),
+        )
+
+
+async def test_a_profile_is_refused_for_providers_without_profiles(tmp_path):
+    await _create_unconfigured(tmp_path)
+    with pytest.raises(ValueError, match="named profile"):
+        await _configure(
+            tmp_path,
+            _FakeKeychain(),
+            _provider("openai:test-model"),
+            profile="prod",
+        )
 
 
 async def test_model_configuration_round_trips_without_persisting_the_key(tmp_path):

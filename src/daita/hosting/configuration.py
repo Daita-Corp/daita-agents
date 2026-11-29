@@ -951,7 +951,20 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
             raise ValueError(
                 "persisted provider credential reference belongs to another agent"
             )
-        if not requires_credential and reference is not None:
+        definition = provider_definition(provider_name)
+        optional_credential = (
+            definition is not None and definition.profile_credential is not None
+        )
+        if (
+            not requires_credential
+            and reference is not None
+            and not (
+                optional_credential
+                and _credential_reference_is_owned(
+                    reference, agent_id=agent_id, provider=provider_name
+                )
+            )
+        ):
             raise ValueError(
                 "local or client-owned subscription configuration cannot contain "
                 "a credential"

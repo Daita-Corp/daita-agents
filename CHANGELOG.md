@@ -3,16 +3,17 @@
 ## Unreleased
 
 - **Amazon Bedrock as a model source.** Choose **Amazon Bedrock** in model
-  setup, type a region, and pick from the models your AWS account can use in
-  it: the list comes live from the account, not from Daita, so new Bedrock
+  setup, type a region (and optionally an AWS profile), and pick from the
+  models your AWS account can use in it: the list comes live from the account, not from Daita, so new Bedrock
   models appear without a Daita release. Calls go through Bedrock Converse
   using the AWS credentials on the computer (default profile, SSO login,
   `credential_process` or an instance role); Daita saves no AWS key. Reviewed
   Claude models get their limits and reasoning levels filled in. Bedrock costs
   are not priced, so dollar-limited runs and routines are refused on Bedrock.
   `botocore` is now a default dependency, loaded only when a Bedrock route is
-  used. Named AWS profiles are not supported yet. See
-  [Amazon Bedrock](docs/AMAZON_BEDROCK.md).
+  used. A route can name an AWS profile, such as an SSO profile; the name is
+  saved in the OS keychain like an API key, so the home format is unchanged.
+  See [Amazon Bedrock](docs/AMAZON_BEDROCK.md).
 - **Model validation leaves room for a short preamble.** Setup's validation
   call now allows 256 output tokens instead of 16 for models without
   reasoning, so a model that writes a sentence before calling the validation

@@ -141,7 +141,9 @@ class _Control:
 
 
 async def test_discovery_reaches_bedrock_through_the_provider_definition(monkeypatch):
-    monkeypatch.setattr(discovery, "_control_client", lambda _region: _Control())
+    monkeypatch.setattr(
+        discovery, "_control_client", lambda _region, _profile=None: _Control()
+    )
 
     rows = await discover_models(provider="bedrock", base_url=ENDPOINT)
 
@@ -173,7 +175,9 @@ async def test_discovery_failures_explain_the_fix_without_aws_text(
     monkeypatch, failure, message
 ):
     monkeypatch.setattr(
-        discovery, "_control_client", lambda _region: _Control(fail=failure)
+        discovery,
+        "_control_client",
+        lambda _region, _profile=None: _Control(fail=failure),
     )
 
     with pytest.raises(ValueError) as caught:
@@ -188,7 +192,9 @@ async def test_access_warning_appears_only_for_a_missing_agreement(monkeypatch):
         monkeypatch.setattr(
             discovery,
             "_control_client",
-            lambda _region, agreement=agreement: _Control(agreement=agreement),
+            lambda _region, _profile=None, agreement=agreement: _Control(
+                agreement=agreement
+            ),
         )
         warning = await model_access_warning(
             provider="bedrock", base_url=ENDPOINT, model="us.anthropic.claude-opus-5-5"
@@ -197,7 +203,7 @@ async def test_access_warning_appears_only_for_a_missing_agreement(monkeypatch):
     monkeypatch.setattr(
         discovery,
         "_control_client",
-        lambda _region: _Control(fail=NoCredentialsError()),
+        lambda _region, _profile=None: _Control(fail=NoCredentialsError()),
     )
     assert (
         await model_access_warning(

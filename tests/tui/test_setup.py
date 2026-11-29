@@ -1267,10 +1267,12 @@ async def test_attaching_a_source_confirms_the_connection_or_says_it_could_not(
 @pytest.mark.tui_driven
 async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    requests: list[tuple[str, str]] = []
+    requests: list[tuple[str, str, str | None]] = []
 
-    async def discover_models(*, provider: str, base_url: str):
-        requests.append((provider, base_url))
+    async def discover_models(
+        *, provider: str, base_url: str, profile: str | None = None
+    ):
+        requests.append((provider, base_url, profile))
         return (
             DiscoveredModel(
                 model_id="us.anthropic.claude-opus-5-5",
@@ -1282,7 +1284,9 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
             ),
         )
 
-    async def model_access_warning(*, provider: str, base_url: str, model: str):
+    async def model_access_warning(
+        *, provider: str, base_url: str, model: str, profile: str | None = None
+    ):
         return "AWS reports no agreement for this model yet."
 
     async with app.run_test(size=(90, 30)) as pilot:
@@ -1298,6 +1302,8 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
         assert setup.query_one("#model-secret", Input).display is False
         assert setup.query_one("#discover-models", Button).display is True
         setup.query_one("#model-base-url", Input).value = "us-east-1"
+        assert setup.query_one("#model-profile", Input).display is True
+        setup.query_one("#model-profile", Input).value = "prod-sso"
         assert await pilot.click("#discover-models") is True
 
         await asyncio.wait_for(pilot.pause(), timeout=5)
@@ -1312,7 +1318,7 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
 
         assert app.screen is setup
         assert requests == [
-            ("bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com")
+            ("bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com", "prod-sso")
         ]
         assert setup.query_one("#model-id", Input).value == (
             "us.anthropic.claude-opus-5-5"
