@@ -134,6 +134,13 @@ administrator who has already subscribed the account.
 - **Daita does not know Bedrock prices.** It records the tokens each run uses,
   but reports cost as unavailable. A run or routine with a dollar limit is
   refused on a Bedrock model. Use token and step limits instead.
+- **To see what Bedrock cost you, use AWS Billing or Cost Explorer.** They show
+  what AWS actually charged, including any negotiated rates. To see spend for
+  one agent, give it an application inference profile with cost-allocation
+  tags, and pick that profile in model setup. Daita doesn't count tokens ahead
+  of requests or cache prompts on application inference profiles, and their ARN
+  contains your account ID, which then appears in the agent's settings and
+  transcripts.
 - Claude models count their input before each request, so token limits are
   checked before the request is sent. Other models are checked against the
   usage they report.
