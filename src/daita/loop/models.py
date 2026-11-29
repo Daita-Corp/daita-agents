@@ -326,6 +326,7 @@ def build_run_note(
     request_input_growth_tokens: int | None,
     response_output_tokens: int,
     new_warnings: tuple[str, ...] = (),
+    job_continues: bool = False,
 ) -> str | None:
     """Status worth telling the model after one tool batch, or None when all is well.
 
@@ -333,6 +334,8 @@ def build_run_note(
     edits a provider's cached history. The forecast is advisory and measured: this
     request plus its continuation, each repeating the latest growth and allowing
     twice the latest output. Unseen schemas and results can grow faster.
+    ``job_continues`` marks a job's main run, which a new run picks up after this
+    one, so pressure asks it to save progress rather than answer.
     """
 
     parts: list[str] = []
@@ -344,8 +347,14 @@ def build_run_note(
             parts.append(
                 f"Run status from Daita: {remaining_tokens} tokens are left in this "
                 f"run and the next round trip is forecast at {forecast}. Budget "
-                "pressure: another round trip may not fit. Answer from available "
-                "evidence and identify unfinished work."
+                "pressure: another round trip may not fit. "
+                + (
+                    "This run ends, not the job: record progress and saved "
+                    "artifact ids with checklist_write; while items are open the "
+                    "job continues in a new run."
+                    if job_continues
+                    else "Answer from available evidence and identify unfinished work."
+                )
             )
     if remaining_steps == 1:
         parts.append(LAST_REQUEST_NOTE)

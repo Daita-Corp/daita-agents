@@ -174,6 +174,14 @@ async def test_jobs_screen_shows_the_checklist_and_answers_a_waiting_job(
                 )
             ),
             reply(ToolCall("q", "ask_user", {"question": "Which month?"})),
+            # A reply ends the job only once no checklist item is open.
+            reply(
+                ToolCall(
+                    "done",
+                    "checklist_write",
+                    {"items": [{"id": "a", "status": "done"}], "merge": True},
+                )
+            ),
             reply(text="Used the answer."),
         ]
     )

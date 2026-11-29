@@ -306,9 +306,29 @@ The background-job cases (`tests/live/jobs/test_jobs.py`) show a real model
 finishing a two-part job through `checklist_write` and `delegate`, a job that
 resumes after a restart, a job that asks with `ask_user` and uses the answer,
 and a job that performs one approved write against the real `postgres-large`
-fixture. The two-part cases check the real table totals. Enable them with `DAITA_RUN_LIVE_JOBS=1`;
+fixture. The two-part cases check the real table totals. One more case caps the
+model's output (`DAITA_LIVE_JOBS_TINY_OUTPUT_TOKENS`, default 200, with OpenAI
+reasoning off) so the first reply is cut off, usually inside a tool call, and
+checks the run ends as `output_limit` and the job continues in a new run instead
+of failing. Enable them with `DAITA_RUN_LIVE_JOBS=1`;
 choose the model with `DAITA_LIVE_JOBS_MODEL_ID` and, under API billing, its key
 with `DAITA_LIVE_JOBS_LLM_API_KEY`.
+
+The analysis-job cases (`tests/live/jobs/test_analysis_jobs.py`, same switch and
+model settings, macOS ARM64 with the analysis runtime) give a job a synthetic
+20,000-row registry with planted problems. One case runs straight through, one
+restarts after the job saves its first table, and one gives each run a smaller
+token budget (`DAITA_LIVE_JOBS_SMALL_RUN_TOKENS`, default 100,000) so the job
+carries its work across several runs. A case fails when the job does not finish
+with a table, or when the restart or the smaller budget did not take effect. The
+anomalies table the final reply names is scored instead: an attempt passes with
+at least 90% of each planted kind found and at most 100 clean records flagged,
+and each case reports its pass rate over `DAITA_LIVE_ANALYSIS_JOB_REPEATS`
+attempts (default one) at the end of the run and in `pass-rates.json`. Each
+attempt writes runs, tokens, recall, its score and how often a run used a table
+another run of the job saved to `DAITA_LIVE_JOBS_REPORT_DIR` (default
+`/private/tmp/daita-live-jobs-evidence`); compare pass and hand-off rates per
+model.
 
 ### Subscription-billed live runs
 
@@ -630,11 +650,11 @@ HTTP status and request-ID digests survive errors without response metadata.
 These fields distinguish SDK-raised stream errors from decoded error events,
 failed responses, missing terminal responses and progress deadlines. They do not
 enable retries or establish complete usage after an interrupted request.
-Quota rejections use the existing `rate_limit_error` category; the retained
-upstream code/type distinguishes exhausted credits or spending limits from
-request pacing. OpenAI's `credit_balance_exhausted` requires restoring the API
-organization's credits before continuing the live sample. Retrying cannot
-restore credits; see the [OpenAI error guide](https://developers.openai.com/api/docs/guides/error-codes).
+Exhausted credits and spending limits (`insufficient_quota`,
+`credit_balance_exhausted` and the spend-limit codes) report `billing_error`, not
+`rate_limit_error`, even though OpenAI sends them as HTTP 429: the router does not
+retry them and a job fails instead of waiting. Restore the API organization's
+credits before continuing the live sample. Retrying cannot restore credits; see the [OpenAI error guide](https://developers.openai.com/api/docs/guides/error-codes).
 
 Treat these measurements as samples, not latency guarantees or a connector
 release gate. Compare repeated runs with the same model and service conditions;

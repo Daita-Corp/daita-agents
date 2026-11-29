@@ -1558,7 +1558,7 @@ async def test_actual_openai_sdk_preserves_safe_stream_failure_facts(
         "malformed_response"
         if mode == "eof"
         else (
-            "rate_limit_error"
+            "billing_error"
             if native_type == "insufficient_quota"
             else "provider_unavailable"
         )

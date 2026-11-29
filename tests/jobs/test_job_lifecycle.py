@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,12 +14,13 @@ import pytest
 from daita import AgentConfig, LoopLimits, WorkColumn
 from daita.config import HostCapacityLimits
 from daita.hosting.execution_governor import AdmissionLeaseState, WorkloadClass
-from daita.jobs import ChecklistStatus, DelegationState, JobState
+from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
 from daita.jobs.models import (
     INTERRUPTED_BY_RESTART,
     JOB_RUN_LIMIT,
     JOB_TOKEN_LIMIT_RUNS,
 )
+from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.models import (
     FinishReason,
     ModelRequest,
@@ -28,6 +30,7 @@ from daita.llm.models import (
 )
 from daita.llm.pricing import CostEstimate
 from tests.support.jobs import (
+    REQUEST_USAGE,
     JobModel,
     in_state,
     job_payload,
@@ -46,6 +49,16 @@ PLAN = {
         {"id": "c", "title": "Combine", "after": ["a"]},
     ]
 }
+
+
+# A reply ends the job only once no checklist item is open.
+def _mark_all(call_id: str, status: str) -> ModelResponse:
+    items = [{"id": "a", "status": status}, {"id": "c", "status": status}]
+    return reply(ToolCall(call_id, "checklist_write", {"items": items, "merge": True}))
+
+
+FINISH = _mark_all("finish", "done")
+GIVE_UP = _mark_all("give-up", "cancelled")
 
 
 def error_code(request: ModelRequest, call_id: str) -> str:
@@ -71,7 +84,14 @@ async def test_delegating_an_item_waits_for_its_after_items_and_a_failure_reopen
 
     def after_failure(request: ModelRequest) -> ModelResponse:
         seen["failed"] = tool_result(request, "try-a").output["data"]
-        return reply(text="Part A could not be read.")
+        return reply(text="Part A failed; trying again next run.")
+
+    def next_run(request: ModelRequest) -> ModelResponse:
+        # That reply left items open, so it ended only the run.
+        seen["reopened"] = [
+            item["status"] for item in job_payload(request)["checklist"]
+        ]
+        return GIVE_UP
 
     model.script(
         main=[
@@ -81,6 +101,8 @@ async def test_delegating_an_item_waits_for_its_after_items_and_a_failure_reopen
             ),
             after_refusal,
             after_failure,
+            next_run,
+            reply(text="Part A could not be read."),
         ],
         subruns={
             "A": lambda request: ModelResponse(
@@ -101,10 +123,9 @@ async def test_delegating_an_item_waits_for_its_after_items_and_a_failure_reopen
         # The refused delegation never started; the failed one reopened its item.
         (delegation,) = done.delegations
         assert delegation.item == "a" and delegation.state is DelegationState.FAILED
-        assert [item.status for item in done.checklist] == [
-            ChecklistStatus.PENDING,
-            ChecklistStatus.PENDING,
-        ]
+        assert seen["reopened"] == ["pending", "pending"]
+        assert done.run_count == 2
+        assert done.final_summary == "Part A could not be read."
     finally:
         await agent.close()
 
@@ -160,10 +181,10 @@ async def test_a_full_context_continues_the_job_in_a_new_run_with_its_checklist(
         payload = job_payload(request)
         assert payload["run"] == 2
         assert [item["id"] for item in payload["checklist"]] == ["a", "c"]
-        return reply(text="Resumed from the checklist.")
+        return FINISH
 
     # A second step would be needed if the run had not ended on its context.
-    model.script(main=[full, resumed])
+    model.script(main=[full, resumed, reply(text="Resumed from the checklist.")])
     agent = await open_job_agent(tmp_path, model)
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -172,7 +193,7 @@ async def test_a_full_context_continues_the_job_in_a_new_run_with_its_checklist(
         )
         assert done.run_count == 2
         assert done.final_summary == "Resumed from the checklist."
-        first, second = (request for kind, request in model.requests if kind == "job")
+        first, *_later = (request for kind, request in model.requests if kind == "job")
         assert job_payload(first)["run"] == 1
     finally:
         await agent.close()
@@ -187,7 +208,7 @@ async def test_the_run_limit_fails_the_job_and_raising_it_continues(
         reply(ToolCall("note", "checklist_write", PLAN)),
         request_input_tokens=int(window * 0.9),
     )
-    model.script(main=[keep_going] * JOB_RUN_LIMIT + [reply(text="Finished.")])
+    model.script(main=[keep_going] * JOB_RUN_LIMIT + [FINISH, reply(text="Finished.")])
     agent = await open_job_agent(tmp_path, model)
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -205,6 +226,91 @@ async def test_the_run_limit_fails_the_job_and_raising_it_continues(
         )
         assert done.run_limit == 2 * JOB_RUN_LIMIT
         assert done.run_count == JOB_RUN_LIMIT + 1
+    finally:
+        await agent.close()
+
+
+async def test_a_rate_limited_run_holds_the_job_without_using_a_run_or_tokens(
+    tmp_path: Path,
+) -> None:
+    def refuse(_request: ModelRequest) -> ModelResponse:
+        raise ModelProviderError(ProviderErrorCode.RATE_LIMIT_ERROR)
+
+    clock = [datetime.now(UTC)]
+    model = JobModel()
+    model.script(main=[refuse, reply(text="Finished.")])
+    agent = await open_job_agent(tmp_path, model, clock=lambda: clock[0])
+    try:
+        job = await agent.start_job(OBJECTIVE)
+
+        def after_the_hold(job: Job) -> bool:
+            # The refusal holds the job for minutes; move the clock past each poll.
+            clock[0] += timedelta(minutes=10)
+            return job.state is JobState.DONE
+
+        # Not passing the model: its refusal is the point, not a script error.
+        done = await wait_for_job(agent, job.job_id, after_the_hold)
+        assert done.failure_code is None
+        assert (done.run_count, done.tokens_used) == (1, REQUEST_USAGE.total_tokens)
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # Waiting cannot restore credits, so the first refusal fails the job.
+        ProviderErrorCode.BILLING_ERROR,
+        # A rate limit holds the job, but not forever.
+        ProviderErrorCode.RATE_LIMIT_ERROR,
+    ],
+)
+async def test_a_refusal_waiting_cannot_fix_fails_the_job(
+    tmp_path: Path, code: ProviderErrorCode
+) -> None:
+    model = JobModel()
+
+    def refuse(_request: ModelRequest) -> ModelResponse:
+        model.main.append(refuse)  # The provider keeps refusing.
+        raise ModelProviderError(code)
+
+    clock = [datetime.now(UTC)]
+    model.script(main=[refuse])
+    agent = await open_job_agent(tmp_path, model, clock=lambda: clock[0])
+    try:
+        job = await agent.start_job(OBJECTIVE)
+
+        def after_the_holds(job: Job) -> bool:
+            clock[0] += timedelta(minutes=10)
+            return job.state is JobState.FAILED
+
+        done = await wait_for_job(agent, job.job_id, after_the_holds)
+        assert done.failure_code == f"job_run_{code.value}"
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        ProviderErrorCode.TOKEN_BUDGET_INSUFFICIENT,
+        ProviderErrorCode.TIMEOUT,
+        ProviderErrorCode.OUTPUT_LIMIT,
+    ],
+)
+async def test_a_run_out_of_budget_stalled_or_cut_off_continues_in_a_new_run(
+    tmp_path: Path, code: ProviderErrorCode
+) -> None:
+    def interrupted(_request: ModelRequest) -> ModelResponse:
+        raise ModelProviderError(code)
+
+    model = JobModel()
+    model.script(main=[interrupted, reply(text="Finished.")])
+    agent = await open_job_agent(tmp_path, model)
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        done = await wait_for_job(agent, job.job_id, in_state(JobState.DONE))
+        assert done.run_count == 2
     finally:
         await agent.close()
 
@@ -330,7 +436,7 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
         )
 
     resumed_model.script(
-        main=[resumed, reply(text="Done after the restart.")],
+        main=[resumed, FINISH, reply(text="Done after the restart.")],
         subruns={"Fast": lambda request: reply(text="A is fine.")},
     )
     agent = await open_job_agent(tmp_path, resumed_model, reopen=True)

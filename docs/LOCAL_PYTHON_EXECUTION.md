@@ -7,7 +7,10 @@ capability identity remains `analysis.execute`. Exactly admitted scheduled
 routines use the same tool and native worker, restricted to their frozen read
 capability and source scope.
 They cannot read local computer files, import retained artifacts, or publish local
-files. Scheduled artifacts use the ordinary outcome contract and inbox delivery.
+files. Job runs and sub-runs may also import artifacts saved by runs of the same
+job, which is how a job hands tables from one run to the next; any other retained
+artifact is refused. Scheduled artifacts use the ordinary outcome contract and
+inbox delivery.
 It runs ordinary Python with DuckDB, NumPy, pandas, SciPy,
 PyArrow, Matplotlib and NetworkX on macOS ARM64. Managed installation includes
 the pinned scientific environment. Other platforms and hosted compositions do
@@ -344,7 +347,8 @@ not automatically promoted to terminal output artifacts. Inspect their reference
 or the ordinary artifact inventory; no query is automatically replayed. Revocation
 and artifact deletion are checked before resume and on later cells. Scheduled
 capture requires exact frozen export and analysis contracts and current source
-scope. It does not allow arbitrary retained artifact inputs in scheduled runs.
+scope. It does not allow arbitrary retained artifact inputs in scheduled runs;
+a job's runs accept only artifacts their own job saved.
 
 Current tool procedures favor direct loading of known names, independent read
 batches, validation and calculation in the same cell, and reuse of sufficient
