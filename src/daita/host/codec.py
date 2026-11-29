@@ -85,6 +85,7 @@ from ..errors import ErrorRetryability, StateCompatibilityCode
 from ..hosting.home_upgrade import AgentHomeStatus
 from ..hosting.sources import SourceEditPreview, SourceEditResult
 from ..jobs.models import Job, JobState
+from ..llm.discovery import DiscoveredModel
 from ..llm.models import (
     CanonicalMessage,
     ModelProfile,
@@ -614,6 +615,7 @@ for _record in (
     ConversationRun,
     DeliveryInspection,
     DeliveryView,
+    DiscoveredModel,
     FolderSource,
     IntervalSchedule,
     LinkCheck,

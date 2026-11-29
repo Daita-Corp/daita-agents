@@ -192,6 +192,7 @@ from ..jobs.capabilities import (
 from ..jobs.models import LIVE_JOB_STATES, TERMINAL_JOB_STATES, Job, JobState
 from ..jobs.owner import JobOwner
 from ..jobs.supervisor import JobRunExecutor, JobSupervisor
+from ..llm.discovery import DiscoveredModel, discover_models, model_access_warning
 from ..llm.models import (
     CanonicalMessage,
     ModelCallPolicy,
@@ -2290,6 +2291,24 @@ class EmbeddedAgent:
         if not isinstance(model, str) or not model:
             raise ValueError("model must be non-empty text")
         return reviewed_model_profile(f"{provider}:{model}") is None
+
+    @staticmethod
+    async def discover_models(
+        *, provider: str, base_url: str
+    ) -> tuple[DiscoveredModel, ...]:
+        """List the models this computer's account reports for one endpoint."""
+
+        return await discover_models(provider=provider, base_url=base_url)
+
+    @staticmethod
+    async def model_access_warning(
+        *, provider: str, base_url: str, model: str
+    ) -> str | None:
+        """Warn before validation when the platform reports no access agreement."""
+
+        return await model_access_warning(
+            provider=provider, base_url=base_url, model=model
+        )
 
     async def authenticate_model_subscription(
         self,

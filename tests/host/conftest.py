@@ -62,6 +62,7 @@ from daita.hosting.home_upgrade import AgentHomeStatus
 from daita.hosting.sources import SourceEditResult
 from daita.jobs import Job, JobState
 from daita.jobs.graph.models import canonical_digest
+from daita.llm.discovery import DiscoveredModel
 from daita.llm.models import (
     FinishReason,
     ModelProfile,
@@ -457,6 +458,24 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
         async def accept(_preview: object) -> bool:
             return True
 
+        values[tuple[DiscoveredModel, ...]] = (
+            (
+                DiscoveredModel(
+                    model_id="us.anthropic.claude-opus-5-5",
+                    name="US Anthropic Claude Opus 5.5",
+                    vendor="Anthropic",
+                    limits_from="anthropic:claude-opus-5-5",
+                    context_window_tokens=1_000_000,
+                    max_output_tokens=128_000,
+                ),
+                DiscoveredModel(
+                    model_id="meta.llama3-8b-instruct-v1:0",
+                    name="Llama 3 8B Instruct",
+                    vendor="Meta",
+                    older=True,
+                ),
+            ),
+        )
         # Last: the edit re-keys the catalog that the reads above describe.
         values[SourceEditResult | None] = (
             await agent.edit_sqlite_source(

@@ -385,6 +385,18 @@ class PresentationController:
             model=model,
         )
 
+    async def discover_models(self, *, provider: str, base_url: str) -> Any:
+        return await self.require_agent().discover_models(
+            provider=provider, base_url=base_url
+        )
+
+    async def model_access_warning(
+        self, *, provider: str, base_url: str, model: str
+    ) -> str | None:
+        return await self.require_agent().model_access_warning(
+            provider=provider, base_url=base_url, model=model
+        )
+
     async def authenticate_model_subscription(
         self,
         *,

@@ -7,10 +7,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
+from typing import TYPE_CHECKING, Protocol
 
 from .._json_schema import PROJECTED_SCHEMA_KEYWORDS
 from .models import ModelRequest
 from .protocols import ManagedModelProvider
+
+if TYPE_CHECKING:
+    from .discovery import DiscoveredModel
 
 _PROVIDER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
 _PORTABLE_TOOL_KEYWORDS = frozenset(
@@ -58,6 +62,16 @@ class ProviderConstruction:
 
 
 ProviderConstructor = Callable[[ProviderConstruction], ManagedModelProvider]
+
+
+class ModelDiscovery(Protocol):
+    """Setup-time listing of the models one endpoint's account can use."""
+
+    async def list_models(self, base_url: str) -> tuple[DiscoveredModel, ...]: ...
+
+    async def access_warning(self, base_url: str, model: str) -> str | None: ...
+
+
 RequestPolicySupport = Callable[[ModelRequest], bool]
 
 
@@ -87,6 +101,9 @@ class ProviderDefinition:
     # Platforms serving other vendors' models map a native model ID to the
     # reviewed `vendor:model` it runs, or None when no reviewed model matches.
     reviewed_model: Callable[[str], str | None] | None = None
+    # Builds a required endpoint from a region a person types during setup.
+    endpoint_template: str | None = None
+    model_discovery: ModelDiscovery | None = None
 
     def reasoning_efforts_for(self, model: str | None) -> tuple[str, ...]:
         if model is None:
@@ -261,6 +278,18 @@ def _bedrock_reviewed_model(model: str) -> str | None:
     return reviewed_model_id(model)
 
 
+class _BedrockDiscovery:
+    async def list_models(self, base_url: str) -> tuple[DiscoveredModel, ...]:
+        from .providers.bedrock.discovery import list_models
+
+        return await list_models(base_url)
+
+    async def access_warning(self, base_url: str, model: str) -> str | None:
+        from .providers.bedrock.discovery import access_warning
+
+        return await access_warning(base_url, model)
+
+
 def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
     from .providers.subscription_cli import GrokBuildSubscriptionProvider
 
@@ -402,6 +431,8 @@ PROVIDER_DEFINITIONS = (
         True,
         False,
         reviewed_model=_bedrock_reviewed_model,
+        endpoint_template="https://bedrock-runtime.{region}.amazonaws.com",
+        model_discovery=_BedrockDiscovery(),
     ),
 )
 
@@ -576,6 +607,7 @@ __all__ = [
     "admit_model_selection",
     "BUILTIN_PROVIDER_IDS",
     "EndpointMode",
+    "ModelDiscovery",
     "PROVIDER_DEFINITIONS",
     "PROVIDER_PRESENTATION",
     "ProviderConstruction",

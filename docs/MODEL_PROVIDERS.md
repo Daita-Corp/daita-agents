@@ -35,6 +35,28 @@ vendors' models sets `ProviderDefinition.reviewed_model` to map a native model I
 to the reviewed `vendor:model` it runs; that mapping supplies reasoning levels
 without a per-platform model list.
 
+## Model discovery
+
+A provider whose account can list its own models sets
+`ProviderDefinition.model_discovery`. `Agent.discover_models(provider=,
+base_url=)` (host route `GET /model/discovery`) returns `DiscoveredModel` rows
+for setup only: it never runs during a run, nothing is cached on disk, and rows
+are untrusted display data that never grant a profile. Limits are prefilled
+only from a reviewed model the row maps to, and are saved as ordinary
+`profile_limits`; any other model asks for limits. `Agent.model_access_warning`
+(`GET /model/access`) warns before validation when the platform reports no
+access agreement. The setup screen offers "Choose from account" and turns a
+typed region into the endpoint through `ProviderDefinition.endpoint_template`.
+
+Bedrock discovery reads `ListFoundationModels` and `ListInferenceProfiles` in
+the endpoint's region. It keeps active and legacy streaming models with text in
+and text out, drops models that output speech, prefers inference profiles over
+bare IDs and keeps a bare ID only when it supports on-demand calls. The
+calling identity needs `bedrock:ListFoundationModels` and
+`bedrock:ListInferenceProfiles`; `bedrock:GetFoundationModelAvailability` is
+optional. AWS reports `AVAILABLE` for some models an account still cannot call,
+so the access check only ever warns.
+
 ## Reasoning effort
 
 A provider that accepts a reasoning level lists its native values in

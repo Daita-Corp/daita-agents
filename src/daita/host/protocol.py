@@ -81,6 +81,8 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         # Model
         "configure_model",
         "authenticate_model_subscription",
+        "discover_models",
+        "model_access_warning",
         # Sources and catalog
         "list_sources",
         "attach",

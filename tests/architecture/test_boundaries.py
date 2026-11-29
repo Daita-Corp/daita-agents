@@ -1963,6 +1963,7 @@ def test_substantial_provider_families_are_cohesive_packages():
         "bedrock": {
             "__init__.py",
             "adapter.py",
+            "discovery.py",
             "identity.py",
             "messages.py",
             "stream.py",

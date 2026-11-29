@@ -69,6 +69,7 @@ from .hosting.embedded import (
 from .hosting.execution_governor import CoordinatorDiagnostics
 from .hosting.home_upgrade import AgentHomeStatus
 from .jobs.models import Job, JobState
+from .llm.discovery import DiscoveredModel
 from .llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from .llm.protocols import ModelProvider
 from .llm.routing import ModelRoute
@@ -357,6 +358,27 @@ class Agent:
         return self._embedded.model_requires_explicit_limits(
             provider=provider,
             model=model,
+        )
+
+    async def discover_models(
+        self, *, provider: str, base_url: str
+    ) -> tuple[DiscoveredModel, ...]:
+        """List the models the account on this computer can choose.
+
+        Results are untrusted display data and never grant a profile.
+        """
+
+        return await self._embedded.discover_models(
+            provider=provider, base_url=base_url
+        )
+
+    async def model_access_warning(
+        self, *, provider: str, base_url: str, model: str
+    ) -> str | None:
+        """Return a warning when the platform reports no access agreement."""
+
+        return await self._embedded.model_access_warning(
+            provider=provider, base_url=base_url, model=model
         )
 
     async def authenticate_model_subscription(
