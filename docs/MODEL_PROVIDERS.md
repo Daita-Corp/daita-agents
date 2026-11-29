@@ -23,6 +23,8 @@ or privileges.
 
 ## Platform identity
 
+User setup is in [Amazon Bedrock](AMAZON_BEDROCK.md).
+
 `AuthenticationMode.PLATFORM_IDENTITY` routes save no credential: the platform's
 own credential chain resolves identity when the client is built, and setup rejects
 any key. Amazon Bedrock is the first such route. It needs an endpoint

@@ -74,7 +74,9 @@ _ONE_ATTEMPT_RETRY_POLICY = RetryPolicy(
 _MODEL_VALIDATION_TOOL_NAME = "daita_validate_tool_support"
 
 
-_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 16
+# Room for a short preamble before the tool call: Claude Sonnet 4.6 on Bedrock
+# spent ~40 tokens on one before calling the validation tool (2026-11-29).
+_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 256
 
 
 _REASONING_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 25_000

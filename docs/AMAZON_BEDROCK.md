@@ -1,0 +1,139 @@
+# Amazon Bedrock
+
+Daita can call models through your own AWS account on Amazon Bedrock. Calls are
+billed to that account, stay in the region you choose, and use the AWS
+credentials already on your computer. Daita saves no AWS key.
+
+The models you can pick come from your account, not from a list in Daita. When
+AWS adds a model to Bedrock, it appears in Daita's picker once AWS lists it in
+your region.
+
+## Before you start
+
+You need:
+
+- An AWS account with Bedrock available in your region.
+- AWS credentials on this computer, in one of these forms:
+  - the default profile in `~/.aws/credentials` or `~/.aws/config`;
+  - an AWS IAM Identity Center (SSO) login, made with `aws sso login`;
+  - a `credential_process` entry in `~/.aws/config`;
+  - an instance or container role, when Daita runs on AWS.
+- An identity allowed to list and call Bedrock models (see
+  [the IAM policy](#iam-policy) below).
+
+The Daita host runs in the background and receives only `PATH`. It does not see
+variables you set in a shell, such as `AWS_PROFILE`, `AWS_REGION` or
+`AWS_ACCESS_KEY_ID`. Use the default profile or an SSO login instead. Named
+profiles are not supported yet.
+
+## Set up a model
+
+1. Run `daita` and open model setup (`/model`).
+2. Choose **Amazon Bedrock**.
+3. Type your region, for example `us-east-1`. For a VPC or FIPS endpoint, type
+   the full endpoint URL, such as
+   `https://vpce-0123.bedrock-runtime.us-east-1.vpce.amazonaws.com`.
+4. Select **Choose from account**. Daita lists the models your account can use
+   in that region. The list is searchable.
+5. Pick a model. If Daita has reviewed that model, its context window and
+   output limit are filled in for you. Otherwise, enter them from the model's
+   page in the Bedrock console.
+6. Pick a reasoning level if one is offered.
+7. Select **Validate and save**. Daita makes one small tool call to check that
+   the model works before saving.
+
+You can also type a model ID in **Model ID** instead of using the list.
+
+### What the list shows
+
+- **Inference profiles come first.** IDs such as `us.anthropic.claude-…` or
+  `global.anthropic.claude-…` route your request within a geography, or
+  globally. Most newer models can be called only this way.
+- **Your own application inference profiles** are listed by ARN, ahead of the
+  others.
+- **A bare model ID**, such as `amazon.nova-lite-v1:0`, is listed only when it
+  can be called directly and no inference profile already covers it.
+- **Older models** are listed last. AWS may charge more for models in extended
+  access.
+- **Not listed:** embedding, image, rerank and speech-output models, and
+  models available only through provisioned throughput.
+
+A `global.` profile may route your request to any commercial AWS region. Choose
+a geographic profile, such as `us.` or `eu.`, when data must stay in one
+geography. Daita never moves a request to a region or model you didn't pick.
+
+### Access warnings
+
+Being listed doesn't guarantee your account can call a model. When AWS reports
+no access agreement for the model you pick, setup warns you before validating.
+Validating may start an AWS Marketplace subscription for that model, or be
+refused. Some models also need account-level access from AWS. If validation
+says the account can't call the model, pick another one or contact AWS.
+
+## IAM policy
+
+The identity Daita uses needs these actions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListModelsDuringSetup",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:ListFoundationModels",
+        "bedrock:ListInferenceProfiles",
+        "bedrock:GetFoundationModelAvailability"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "CallModels",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream",
+        "bedrock:CountTokens"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/*",
+        "arn:aws:bedrock:*:*:inference-profile/*",
+        "arn:aws:bedrock:*:*:application-inference-profile/*"
+      ]
+    }
+  ]
+}
+```
+
+`bedrock:GetFoundationModelAvailability` is optional. Without it, setup skips
+the access warning. The first call to a model from another vendor may start an
+AWS Marketplace subscription, which needs `aws-marketplace:Subscribe` and
+`aws-marketplace:ViewSubscriptions` on the calling identity, or an
+administrator who has already subscribed the account.
+
+## Costs and limits
+
+- Bedrock calls are billed by AWS to your account at Bedrock's rates.
+- **Daita does not know Bedrock prices.** It records the tokens each run uses,
+  but reports cost as unavailable. A run or routine with a dollar limit is
+  refused on a Bedrock model. Use token and step limits instead.
+- Claude models count their input before each request, so token limits are
+  checked before the request is sent. Other models are checked against the
+  usage they report.
+- Claude models cache the system prompt, tools and conversation. Amazon Nova
+  models cache the system prompt only. Cached tokens count toward input tokens.
+
+## Troubleshooting
+
+| Message | What to do |
+| --- | --- |
+| AWS credentials for Amazon Bedrock are missing or expired | Run `aws sso login`, or set up the default profile in `~/.aws`. |
+| This AWS identity cannot list Bedrock models | Allow `bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles`, or type a model ID. |
+| This AWS account cannot call this Bedrock model | Check `bedrock:InvokeModel` for the model, its AWS Marketplace subscription, and the account's model access. |
+| Bedrock base_url must name one AWS region | Type a region such as `us-east-1`, or an endpoint URL that contains the region. |
+| A run stops with `cost_limit_unpriced_route` | The run or routine has a dollar limit, which a Bedrock model can't honour. Remove the dollar limit and use token or step limits. |
+
+Daita never shows AWS error text, which can contain account IDs and ARNs. To
+see AWS's own message, run the same call with the AWS CLI, for example
+`aws bedrock list-foundation-models --region us-east-1`.
