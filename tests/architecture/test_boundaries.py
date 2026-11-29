@@ -1916,6 +1916,7 @@ def test_native_stream_grammars_end_inside_provider_adapters():
     owners = {
         "response.output_text.delta": (provider_root / "openai" / "stream.py",),
         "content_block_delta": (provider_root / "anthropic" / "stream.py",),
+        "contentBlockDelta": (provider_root / "bedrock" / "stream.py",),
         "generate_content_stream": (
             provider_root / "gemini" / "adapter.py",
             provider_root / "gemini" / "stream.py",
@@ -1959,6 +1960,13 @@ def test_substantial_provider_families_are_cohesive_packages():
             "usage.py",
         },
         "gemini": {"__init__.py", "adapter.py", "messages.py", "stream.py"},
+        "bedrock": {
+            "__init__.py",
+            "adapter.py",
+            "identity.py",
+            "messages.py",
+            "stream.py",
+        },
         "openai_compatible": {
             "__init__.py",
             "adapter.py",
@@ -2023,6 +2031,7 @@ def test_provider_definitions_are_the_only_generic_provider_catalog():
         "codex",
         "claude-code",
         "grok-build",
+        "bedrock",
     ):
         assert f'provider_name == "{provider}"' not in factory
 

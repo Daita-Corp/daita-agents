@@ -56,7 +56,11 @@ from daita.host.settings import read_setting, write_setting
 from daita.jobs import Job
 from daita.llm import ModelSensitivity
 from daita.llm.models import ToolCall, ToolResultBlock
-from daita.llm.provider_definitions import SUBSCRIPTION_CLIENTS
+from daita.llm.provider_definitions import (
+    SUBSCRIPTION_CLIENTS,
+    AuthenticationMode,
+    provider_definition,
+)
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
@@ -115,6 +119,14 @@ SUBSCRIPTION_VALIDATION_ERRORS = {
     "invalid_request": "The {client} client rejected this model configuration.",
     "output_limit": (
         "The model exhausted its validation output budget before proposing the tool."
+    ),
+}
+PLATFORM_IDENTITY_ERRORS = {
+    "authentication_error": (
+        "AWS refused this computer's credentials or this model. Run "
+        "`aws sso login` or check ~/.aws, and confirm the account can call "
+        "{model} (IAM bedrock:InvokeModel, its AWS Marketplace subscription, "
+        "and model access)."
     ),
 }
 MODEL_SETUP_ERRORS = {
@@ -411,6 +423,13 @@ class PresentationController:
                 login_command=login_command,
                 model=model,
             )
+        definition = provider_definition(provider)
+        if (
+            definition is not None
+            and definition.authentication is AuthenticationMode.PLATFORM_IDENTITY
+            and code in PLATFORM_IDENTITY_ERRORS
+        ):
+            return PLATFORM_IDENTITY_ERRORS[code].format(model=model)
         if code in VALIDATION_ERRORS:
             return VALIDATION_ERRORS[code].format(model=model)
         if code in MODEL_SETUP_ERRORS:
@@ -1610,7 +1629,13 @@ class PresentationController:
                 + (
                     "configured"
                     if candidate.secret_reference is not None
-                    else "not required"
+                    else (
+                        "AWS credentials on this computer"
+                        if (definition := provider_definition(provider)) is not None
+                        and definition.authentication
+                        is AuthenticationMode.PLATFORM_IDENTITY
+                        else "not required"
+                    )
                 ),
             ]
         )

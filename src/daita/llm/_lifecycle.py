@@ -606,6 +606,13 @@ class AttemptLifecycle:
         self._phase_deadline = None
         self.phase = "setup"
 
+    def count_unavailable(self) -> None:
+        """The provider refused to count this model: continue without a count."""
+        self._require_phase("count")
+        self.values["count_state"] = "unsupported"
+        self._phase_deadline = None
+        self.phase = "setup"
+
     def dispatch(self) -> None:
         self._require_phase("admitted", "setup")
         self.check_execution()

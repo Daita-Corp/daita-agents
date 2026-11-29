@@ -725,6 +725,7 @@ assert {item.strip() for item in requires_python.split(",")} == {
 requirements = tuple(distribution.requires or ())
 assert any(item.startswith("openai") for item in requirements)
 assert any(item.startswith("anthropic") for item in requirements)
+assert any(item.startswith("botocore") for item in requirements)
 assert any(item.startswith("google-genai") for item in requirements)
 assert any(item.startswith("asyncpg") for item in requirements)
 assert any(item.startswith("sqlglot") for item in requirements)

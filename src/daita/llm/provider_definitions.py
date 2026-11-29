@@ -36,11 +36,14 @@ class AuthenticationMode(str, Enum):
     CODEX_SUBSCRIPTION = "codex_subscription"
     OFFICIAL_CLIENT = "official_client"
     LOCAL = "local"
+    # The platform's own credential chain resolves identity; nothing is saved.
+    PLATFORM_IDENTITY = "platform_identity"
 
 
 class EndpointMode(str, Enum):
     FIXED = "fixed"
     OPTIONAL_OVERRIDE = "optional_override"
+    REQUIRED = "required"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,10 +84,19 @@ class ProviderDefinition:
     model_reasoning_efforts: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    # Platforms serving other vendors' models map a native model ID to the
+    # reviewed `vendor:model` it runs, or None when no reviewed model matches.
+    reviewed_model: Callable[[str], str | None] | None = None
 
     def reasoning_efforts_for(self, model: str | None) -> tuple[str, ...]:
         if model is None:
             return self.reasoning_efforts
+        if self.reviewed_model is not None:
+            vendor_model = self.reviewed_model(model)
+            if vendor_model is None:
+                return ()
+            vendor, _, name = vendor_model.partition(":")
+            return reasoning_efforts(vendor, name)
         return self.model_reasoning_efforts.get(model, self.reasoning_efforts)
 
     @property
@@ -97,6 +109,8 @@ class ProviderDefinition:
     def construct(self, values: ProviderConstruction) -> ManagedModelProvider:
         if self.endpoint is EndpointMode.FIXED and values.base_url is not None:
             raise ValueError(f"{self.id} uses its fixed endpoint")
+        if self.endpoint is EndpointMode.REQUIRED and values.base_url is None:
+            raise ValueError(f"{self.id} requires an endpoint")
         if self.authentication is not AuthenticationMode.CODEX_SUBSCRIPTION:
             if values.subscription_credential is not None:
                 raise ValueError(
@@ -114,6 +128,9 @@ class ProviderDefinition:
                 raise ValueError(
                     f"{self.id} uses the official client's subscription login"
                 )
+        elif self.authentication is AuthenticationMode.PLATFORM_IDENTITY:
+            if values.api_key is not None:
+                raise ValueError(f"{self.id} uses the platform's own credentials")
         if (
             values.reasoning_effort is not None
             and values.reasoning_effort not in self.reasoning_efforts_for(values.model)
@@ -224,6 +241,24 @@ def _claude_code(values: ProviderConstruction) -> ManagedModelProvider:
         values.model,
         max_output_tokens=values.max_output_tokens,
     )
+
+
+def _bedrock(values: ProviderConstruction) -> ManagedModelProvider:
+    from .providers.bedrock import BedrockProvider
+
+    assert values.base_url is not None
+    return BedrockProvider(
+        values.model,
+        base_url=values.base_url,
+        max_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
+    )
+
+
+def _bedrock_reviewed_model(model: str) -> str | None:
+    from .providers.bedrock.identity import reviewed_model_id
+
+    return reviewed_model_id(model)
 
 
 def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
@@ -354,6 +389,19 @@ PROVIDER_DEFINITIONS = (
         True,
         subscription_client="Grok Build",
         subscription_login_command="grok login",
+    ),
+    ProviderDefinition(
+        "bedrock",
+        "Amazon Bedrock",
+        AuthenticationMode.PLATFORM_IDENTITY,
+        EndpointMode.REQUIRED,
+        _bedrock,
+        _no_parallel_override,
+        False,
+        False,
+        True,
+        False,
+        reviewed_model=_bedrock_reviewed_model,
     ),
 )
 
@@ -499,6 +547,12 @@ def admit_model_selection(
         raise ValueError(f"{provider_name} uses its fixed endpoint")
     if definition is None and endpoint is None:
         raise ValueError("custom providers require an explicit base URL")
+    if (
+        definition is not None
+        and definition.endpoint is EndpointMode.REQUIRED
+        and endpoint is None
+    ):
+        raise ValueError(f"{provider_name} requires an explicit base URL")
     provider_id = f"{provider_name}:{model_name}"
     if len(provider_id) > 256:
         raise ValueError("model identity exceeds its 256 character bound")

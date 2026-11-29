@@ -21,6 +21,20 @@ model loop. Unknown provider names already use the custom OpenAI-compatible path
 and must supply an HTTP(S) base URL; that path does not confer built-in identity
 or privileges.
 
+## Platform identity
+
+`AuthenticationMode.PLATFORM_IDENTITY` routes save no credential: the platform's
+own credential chain resolves identity when the client is built, and setup rejects
+any key. Amazon Bedrock is the first such route. It needs an endpoint
+(`EndpointMode.REQUIRED`) that names its region, for example
+`https://bedrock-runtime.us-east-1.amazonaws.com`, and reads AWS credentials from
+`~/.aws` (default profile, SSO cache or `credential_process`) or an instance or
+container role. The background host receives only `PATH`, so environment
+variables such as `AWS_PROFILE` do not reach it. A platform that serves other
+vendors' models sets `ProviderDefinition.reviewed_model` to map a native model ID
+to the reviewed `vendor:model` it runs; that mapping supplies reasoning levels
+without a per-platform model list.
+
 ## Reasoning effort
 
 A provider that accepts a reasoning level lists its native values in

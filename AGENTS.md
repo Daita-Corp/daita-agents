@@ -482,7 +482,7 @@ pipx install daita-agents
 daita
 ```
 
-Default production dependencies are `openai`, `anthropic`, `google-genai`,
+Default production dependencies are `openai`, `anthropic`, `botocore`, `google-genai`,
 `asyncpg`, `sqlglot`, `keyring`, `rich`, `textual`, `XlsxWriter`, `httpx`,
 `httpx2`, exact `mcp==2.2.0` and exact `duckdb==1.5.5`; `pyproject.toml` is the
 authoritative list. `dev` supplies test and quality tools; `analysis` supplies

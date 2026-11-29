@@ -61,6 +61,22 @@ fail the request on newer accounts; one step's reasoning is dropped instead. Cac
 accounted and priced, and count in full toward input tokens. OpenAI and Gemini are
 unchanged and render the start message's trailing context block joined by a newline.
 
+The Amazon Bedrock adapter (`providers/bedrock/`) calls Converse and ConverseStream
+through `botocore`, whose blocking calls run in worker threads; a streamed reader
+stops when the native scope closes the event stream. Identity is the AWS credential
+chain (`AuthenticationMode.PLATFORM_IDENTITY`): no secret is saved, and the required
+endpoint names the region, so a request never moves regions. Model facts are
+derived by rule in `identity.py`, never from a Bedrock model table: a Bedrock ID
+maps to a reviewed Anthropic model for its reasoning levels, Claude counts input
+with `CountTokens` on the foundation ID, and a model that refuses counting continues
+with usage-based progress (`AttemptLifecycle.count_unavailable`). Claude caches the
+system prompt, tools and conversation tail; Nova caches only the system prompt,
+because it rejects a cache point after a tool result. Reasoning uses adaptive
+thinking with `output_config.effort` in `additionalModelRequestFields`. Bedrock
+usage is unpriced, so cost-limited requests are refused. AWS error text never
+leaves the adapter: failures become fixed messages, which keeps account IDs and ARNs
+out of transcripts.
+
 The router owns model retries. API SDK retries are disabled on owned clients and
 on borrowed-client request views without changing or closing the caller's client.
 Every retried attempt receives the remaining logical-request allowance. Unknown

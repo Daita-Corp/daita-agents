@@ -1,6 +1,7 @@
 """Export the built-in model-provider adapters."""
 
 from .anthropic import AnthropicMessagesProvider, AnthropicProvider
+from .bedrock import BedrockProvider
 from .codex import CodexSubscriptionProvider
 from .gemini import GeminiProvider
 from .grok import GrokProvider
@@ -15,6 +16,7 @@ from .subscription_cli import (
 __all__ = [
     "AnthropicMessagesProvider",
     "AnthropicProvider",
+    "BedrockProvider",
     "ClaudeCodeSubscriptionProvider",
     "CodexSubscriptionProvider",
     "GeminiProvider",

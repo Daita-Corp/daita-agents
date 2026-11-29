@@ -214,6 +214,7 @@ class ModelSetupScreen(Screen[bool]):
             elif definition is not None and definition.authentication in {
                 AuthenticationMode.OFFICIAL_CLIENT,
                 AuthenticationMode.LOCAL,
+                AuthenticationMode.PLATFORM_IDENTITY,
             }:
                 api_key = None
             else:
@@ -278,7 +279,8 @@ class ModelSetupScreen(Screen[bool]):
         )
         accepts_base_url = custom or (
             definition is not None
-            and definition.endpoint is EndpointMode.OPTIONAL_OVERRIDE
+            and definition.endpoint
+            in {EndpointMode.OPTIONAL_OVERRIDE, EndpointMode.REQUIRED}
         )
 
         self.query_one("#model-provider-id", Input).display = custom
