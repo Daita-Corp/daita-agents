@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import importlib
 import io
 import json
 import os
@@ -366,8 +367,8 @@ def _table(filename: str, content: bytes) -> list[Mapping[str, object]]:
             data = next((v for v in data.values() if isinstance(v, list)), [])
         return [row for row in data if isinstance(row, Mapping)]
     if suffix == ".parquet":
-        from pyarrow import parquet  # type: ignore[import-untyped]
-
+        # pyarrow ships with the analysis runtime, not every type-checked install.
+        parquet = importlib.import_module("pyarrow.parquet")
         return parquet.read_table(io.BytesIO(content)).to_pylist()
     if suffix == ".xlsx":
         from openpyxl import load_workbook

@@ -306,7 +306,11 @@ The background-job cases (`tests/live/jobs/test_jobs.py`) show a real model
 finishing a two-part job through `checklist_write` and `delegate`, a job that
 resumes after a restart, a job that asks with `ask_user` and uses the answer,
 and a job that performs one approved write against the real `postgres-large`
-fixture. The two-part cases check the real table totals. Enable them with `DAITA_RUN_LIVE_JOBS=1`;
+fixture. The two-part cases check the real table totals. One more case caps the
+model's output (`DAITA_LIVE_JOBS_TINY_OUTPUT_TOKENS`, default 200, with OpenAI
+reasoning off) so the first reply is cut off, usually inside a tool call, and
+checks the run ends as `output_limit` and the job continues in a new run instead
+of failing. Enable them with `DAITA_RUN_LIVE_JOBS=1`;
 choose the model with `DAITA_LIVE_JOBS_MODEL_ID` and, under API billing, its key
 with `DAITA_LIVE_JOBS_LLM_API_KEY`.
 
