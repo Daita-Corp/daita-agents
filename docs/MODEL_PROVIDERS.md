@@ -55,8 +55,11 @@ A provider whose account can list its own models sets
 base_url=)` (host route `GET /model/discovery`) returns `DiscoveredModel` rows
 for setup only: it never runs during a run, nothing is cached on disk, and rows
 are untrusted display data that never grant a profile. Limits are prefilled
-only from a reviewed model the row maps to, and are saved as ordinary
-`profile_limits`; any other model asks for limits. `Agent.model_access_warning`
+from a reviewed model the row maps to, otherwise from models.dev
+(`published_limits`, fetched during setup only: 10-second timeout, no
+redirects, a 32 MB bound, range-checked values, and any failure returns
+nothing). They are shown before saving and saved as ordinary
+`profile_limits`; a model neither source knows asks for limits. `Agent.model_access_warning`
 (`GET /model/access`) warns before validation when the platform reports no
 access agreement. The setup screen offers "Choose from account" and turns a
 typed region into the endpoint through `ProviderDefinition.endpoint_template`.

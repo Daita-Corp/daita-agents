@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TypeGuard
 
@@ -9,6 +12,11 @@ from .provider_definitions import ProviderDefinition, provider_definition
 
 MAX_DISCOVERED_MODELS = 500
 _MAX_NAME = 120
+MODELS_DEV_URL = "https://models.dev/api.json"
+MODELS_DEV_SOURCE = "models.dev"
+_MODELS_DEV_SECONDS = 10.0
+_MODELS_DEV_MAX_BYTES = 32 * 1_024 * 1_024
+_MAX_CONTEXT_TOKENS = 10_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +57,53 @@ def admissible_model_id(value: object) -> TypeGuard[str]:
     )
 
 
+async def published_limits(provider_key: str) -> dict[str, tuple[int, int]]:
+    """Context and output limits models.dev publishes for one provider's IDs.
+
+    Setup-time help only: values are untrusted, range-checked, shown to the
+    person before saving, and any failure returns nothing so setup asks.
+    """
+
+    try:
+        body = await asyncio.wait_for(_fetch_models_dev(), _MODELS_DEV_SECONDS)
+        provider = json.loads(body).get(provider_key)
+        models = provider.get("models") if isinstance(provider, Mapping) else None
+    except Exception:
+        return {}
+    if not isinstance(models, Mapping):
+        return {}
+    limits: dict[str, tuple[int, int]] = {}
+    for model_id, entry in models.items():
+        limit = entry.get("limit") if isinstance(entry, Mapping) else None
+        if not admissible_model_id(model_id) or not isinstance(limit, Mapping):
+            continue
+        context, output = limit.get("context"), limit.get("output")
+        if (
+            type(context) is int
+            and type(output) is int
+            and 1_024 <= context <= _MAX_CONTEXT_TOKENS
+            and 1 <= output <= context
+        ):
+            limits[model_id] = (context, output)
+    return limits
+
+
+async def _fetch_models_dev() -> bytes:
+    import httpx
+
+    body = bytearray()
+    async with httpx.AsyncClient(
+        timeout=_MODELS_DEV_SECONDS, follow_redirects=False
+    ) as client:
+        async with client.stream("GET", MODELS_DEV_URL) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > _MODELS_DEV_MAX_BYTES:
+                    raise ValueError("models.dev response exceeds its bound")
+    return bytes(body)
+
+
 def _definition_with_discovery(provider: str) -> ProviderDefinition:
     definition = provider_definition(provider)
     if definition is None or definition.model_discovery is None:
@@ -78,6 +133,8 @@ async def model_access_warning(
 
 __all__ = [
     "MAX_DISCOVERED_MODELS",
+    "MODELS_DEV_SOURCE",
+    "published_limits",
     "DiscoveredModel",
     "admissible_model_id",
     "clean_label",

@@ -7,7 +7,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ...._installation import repair_guidance
-from ...discovery import DiscoveredModel, admissible_model_id, clean_label
+from ...discovery import (
+    MODELS_DEV_SOURCE,
+    DiscoveredModel,
+    admissible_model_id,
+    clean_label,
+    published_limits,
+)
 from ...profiles import reviewed_model_profile
 from .adapter import _CREDENTIAL_FAILURES, _CREDENTIAL_HINT, _error_identity
 from .identity import (
@@ -67,21 +73,29 @@ def _foundation_ids(profile: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _limits(model_id: str) -> tuple[str | None, int | None, int | None]:
+def _limits(
+    model_id: str, published: Mapping[str, tuple[int, int]]
+) -> tuple[str | None, int | None, int | None]:
     reviewed = reviewed_model_id(model_id)
     profile = None if reviewed is None else reviewed_model_profile(reviewed)
-    if profile is None:
+    if profile is not None:
+        return reviewed, profile.context_window_tokens, profile.max_output_tokens
+    # Daita's reviewed facts win; otherwise models.dev, by ID then foundation ID.
+    found = published.get(model_id) or published.get(base_model_id(model_id))
+    if found is None:
         return None, None, None
-    return reviewed, profile.context_window_tokens, profile.max_output_tokens
+    return MODELS_DEV_SOURCE, found[0], found[1]
 
 
 def discovered_rows(
     foundation: Sequence[Mapping[str, Any]],
     system: Sequence[Mapping[str, Any]],
     application: Sequence[Mapping[str, Any]] = (),
+    published: Mapping[str, tuple[int, int]] | None = None,
 ) -> tuple[DiscoveredModel, ...]:
     """Keep chat models this region can call, preferring inference profiles."""
 
+    published = {} if published is None else published
     usable: dict[str, Mapping[str, Any]] = {}
     for model in foundation:
         model_id = model.get("modelId")
@@ -115,7 +129,7 @@ def discovered_rows(
             ):
                 continue
             wrapped.update(item["modelId"] for item in joined)
-            limits_from, context, output = _limits(model_id)
+            limits_from, context, output = _limits(model_id, published)
             rank = (
                 0
                 if kind == "APPLICATION"
@@ -144,7 +158,7 @@ def discovered_rows(
             "inferenceTypesSupported", ()
         ):
             continue
-        limits_from, context, output = _limits(model_id)
+        limits_from, context, output = _limits(model_id, published)
         ranked.append(
             (
                 3,
@@ -170,7 +184,9 @@ def discovered_rows(
     return tuple(row for _, row in ranked)
 
 
-def _list_blocking(region: str, profile: str | None) -> tuple[DiscoveredModel, ...]:
+def _list_blocking(
+    region: str, profile: str | None
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
     client = _control_client(region, profile)
     try:
         foundation = client.list_foundation_models(byOutputModality="TEXT")
@@ -179,9 +195,7 @@ def _list_blocking(region: str, profile: str | None) -> tuple[DiscoveredModel, .
             application = _profiles(client, "APPLICATION")
         except Exception:
             application = []  # Optional: many identities may not list these.
-        return discovered_rows(
-            foundation.get("modelSummaries", ()), system, application
-        )
+        return list(foundation.get("modelSummaries", ())), system, application
     finally:
         client.close()
 
@@ -192,10 +206,12 @@ async def list_models(
     _, region = bedrock_endpoint(base_url)
     if profile is not None:
         profile = profile_from_document(profile_document(profile))
+    limits = asyncio.ensure_future(published_limits("amazon-bedrock"))
     try:
-        return await asyncio.wait_for(
+        foundation, system, application = await asyncio.wait_for(
             asyncio.to_thread(_list_blocking, region, profile), _DISCOVERY_SECONDS
         )
+        return discovered_rows(foundation, system, application, await limits)
     except ImportError:
         raise
     except Exception as error:
@@ -212,6 +228,8 @@ async def list_models(
             f"Amazon Bedrock could not list models in {region}. "
             "Enter a model ID instead."
         ) from None
+    finally:
+        limits.cancel()  # No-op once awaited; stops the lookup after a failure.
 
 
 def _access_blocking(region: str, model: str, profile: str | None) -> str | None:

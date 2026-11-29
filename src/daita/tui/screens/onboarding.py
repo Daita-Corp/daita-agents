@@ -11,6 +11,7 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
+from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
     AuthenticationMode,
@@ -200,8 +201,10 @@ class ModelSetupScreen(Screen[bool]):
             ) and (
                 context is None or output is None
             ):
+                (context_input if context is None else output_input).focus()
                 raise ValueError(
-                    "This model requires explicit context-window and output-token limits."
+                    "Daita doesn't know this model's limits. Enter its context "
+                    "window and maximum output tokens from the provider's model page."
                 )
             base_url_input = self.query_one("#model-base-url", Input)
             base_url = (
@@ -487,7 +490,7 @@ class ModelSetupScreen(Screen[bool]):
                                 row.vendor,
                                 row.model_id,
                                 "older model" if row.older else "",
-                                ("" if row.limits_from is None else "reviewed limits"),
+                                _limits_label(row.limits_from),
                             )
                             if part
                         ),
@@ -508,6 +511,21 @@ class ModelSetupScreen(Screen[bool]):
             if value is not None:
                 self.query_one(selector, Input).value = str(value)
         await self._choose_reasoning(provider)
+        if row.limits_from is None:
+            note = "enter its context window and output limit from its Bedrock page"
+            self.query_one("#model-context", Input).focus()
+        elif row.limits_from == MODELS_DEV_SOURCE:
+            note = "limits filled in from models.dev; check them before saving"
+        else:
+            note = "limits filled in from Daita's reviewed model"
+        help_text.update(
+            sanitize_terminal_text(
+                f"{row.model_id} · {note}",
+                maximum=240,
+                preserve_lines=False,
+                fallback="model",
+            )
+        )
         try:
             warning = await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
                 provider=provider,
@@ -555,6 +573,14 @@ class ModelSetupScreen(Screen[bool]):
                 fallback="model",
             )
         )
+
+
+def _limits_label(source: str | None) -> str:
+    if source is None:
+        return "enter limits"
+    if source == MODELS_DEV_SOURCE:
+        return "limits from models.dev"
+    return "reviewed limits"
 
 
 def _endpoint(provider: str, value: str) -> str | None:

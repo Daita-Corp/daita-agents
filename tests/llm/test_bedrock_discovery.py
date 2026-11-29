@@ -10,7 +10,13 @@ from botocore.exceptions import (  # type: ignore[import-untyped]
     NoCredentialsError,
 )
 
-from daita.llm.discovery import discover_models, model_access_warning
+from daita import llm
+from daita.llm.discovery import (
+    MODELS_DEV_SOURCE,
+    discover_models,
+    model_access_warning,
+    published_limits,
+)
 from daita.llm.providers.bedrock import discovery
 from daita.tui.screens.onboarding import _endpoint
 
@@ -90,6 +96,15 @@ SYSTEM = [
     _profile("us.amazon.nova-lite-v1:0", "amazon.nova-lite-v1:0", "US Nova Lite"),
     _profile("us.stability.image", "stability.image-v1", "Image model"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _offline_published_limits(monkeypatch):
+    # Unit tests never reach models.dev; the lookup has its own tests below.
+    async def none(_provider_key: str) -> dict[str, tuple[int, int]]:
+        return {}
+
+    monkeypatch.setattr(discovery, "published_limits", none)
 
 
 def test_discovery_keeps_callable_chat_models_and_prefers_profiles():
@@ -222,3 +237,54 @@ def test_setup_turns_a_typed_region_into_the_runtime_endpoint():
     assert (
         _endpoint("ollama", "http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
     )
+
+
+def test_published_limits_fill_models_daita_has_not_reviewed():
+    rows = discovery.discovered_rows(
+        FOUNDATION,
+        SYSTEM,
+        published={
+            # Only the foundation ID is published for the profile below.
+            "amazon.nova-lite-v1:0": (300_000, 10_000),
+            "deepseek.v3.2": (163_840, 81_920),
+            # Reviewed facts win over published ones.
+            "us.anthropic.claude-opus-5-5": (1, 1),
+        },
+    )
+    by_id = {row.model_id: row for row in rows}
+
+    nova = by_id["us.amazon.nova-lite-v1:0"]
+    assert (nova.limits_from, nova.context_window_tokens) == (
+        MODELS_DEV_SOURCE,
+        300_000,
+    )
+    assert by_id["deepseek.v3.2"].max_output_tokens == 81_920
+    assert by_id["us.anthropic.claude-opus-5-5"].limits_from == (
+        "anthropic:claude-opus-5-5"
+    )
+    assert by_id["meta.llama3-8b-instruct-v1:0"].limits_from is None
+
+
+async def test_published_limits_are_range_checked_and_fail_quietly(monkeypatch):
+    body = (
+        b'{"amazon-bedrock": {"models": {'
+        b'"good.model": {"limit": {"context": 200000, "output": 8000}},'
+        b'"output.above.context": {"limit": {"context": 4096, "output": 9000}},'
+        b'"tiny.context": {"limit": {"context": 10, "output": 5}},'
+        b'"text.limits": {"limit": {"context": "200000", "output": 8000}},'
+        b'"bad id": {"limit": {"context": 200000, "output": 8000}}'
+        b"}}}"
+    )
+
+    async def fetched() -> bytes:
+        return body
+
+    monkeypatch.setattr(llm.discovery, "_fetch_models_dev", fetched)
+    assert await published_limits("amazon-bedrock") == {"good.model": (200_000, 8_000)}
+    assert await published_limits("not-a-provider") == {}
+
+    async def unreachable() -> bytes:
+        raise OSError("offline")
+
+    monkeypatch.setattr(llm.discovery, "_fetch_models_dev", unreachable)
+    assert await published_limits("amazon-bedrock") == {}

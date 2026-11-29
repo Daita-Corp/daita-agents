@@ -7,8 +7,9 @@
   models your AWS account can use in it: the list comes live from the account, not from Daita, so new Bedrock
   models appear without a Daita release. Calls go through Bedrock Converse
   using the AWS credentials on the computer (default profile, SSO login,
-  `credential_process` or an instance role); Daita saves no AWS key. Reviewed
-  Claude models get their limits and reasoning levels filled in. Bedrock costs
+  `credential_process` or an instance role); Daita saves no AWS key. Model
+  limits are filled in from Daita's reviewed models or, for other models, from
+  models.dev during setup; reviewed Claude models also get reasoning levels. Bedrock costs
   are not priced, so dollar-limited runs and routines are refused on Bedrock.
   `botocore` is now a default dependency, loaded only when a Bedrock route is
   used. A route can name an AWS profile, such as an SSO profile; the name is

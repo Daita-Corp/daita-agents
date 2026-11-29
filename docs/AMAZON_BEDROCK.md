@@ -39,9 +39,12 @@ variables you set in a shell, such as `AWS_PROFILE`, `AWS_REGION` or
    example `prod`. Leave it blank to use the default profile.
 5. Select **Choose from account**. Daita lists the models your account can use
    in that region. The list is searchable.
-6. Pick a model. If Daita has reviewed that model, its context window and
-   output limit are filled in for you. Otherwise, enter them from the model's
-   page in the Bedrock console.
+6. Pick a model. Its context window and output limit are filled in for you:
+   from Daita's own reviewed models where it has one, otherwise from
+   [models.dev](https://models.dev), a public catalog of model limits. The list
+   shows which source each model's limits come from. Check them before saving.
+   A model neither source knows asks you to enter them from its page in the
+   Bedrock console.
 7. Pick a reasoning level if one is offered.
 8. Select **Validate and save**. Daita makes one small tool call to check that
    the model works before saving.
@@ -59,6 +62,16 @@ setup and save with **AWS profile** blank; Daita removes the saved name.
 
 When an SSO session expires, run `aws sso login --profile <name>` again. Daita
 reports an expired session as missing or expired AWS credentials.
+
+### Where filled-in limits come from
+
+While it lists your models, setup also downloads `https://models.dev/api.json`
+(about 7 MB). The request carries nothing about you or your account. If
+models.dev can't be reached within 10 seconds, setup still lists your models
+and asks for the limits it couldn't fill in. models.dev is a third-party
+catalog: its limits are checked for sane ranges and shown before you save, but
+Daita doesn't verify them against AWS. If a long run fails with "exceeds the
+model's context window", lower the saved context window.
 
 ### What the list shows
 
