@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.4 (2026-11-29)
+
+Home revision unchanged (4). No home is migrated by this release.
 
 - **Amazon Bedrock as a model source.** Choose **Amazon Bedrock** in model
   setup, type a region (and optionally an AWS profile), and pick from the
@@ -14,22 +16,22 @@
   `botocore` is now a default dependency, loaded only when a Bedrock route is
   used. A route can name an AWS profile, such as an SSO profile; the name is
   saved in the OS keychain like an API key, so the home format is unchanged.
-  See [Amazon Bedrock](docs/AMAZON_BEDROCK.md).
+  See [Amazon Bedrock](docs/AMAZON_BEDROCK.md) (#167).
 - **Model thinking is kept out of answers.** Amazon Nova v1 models write
   their reasoning as `<thinking>` text whenever tools are available. Bedrock
   answers now leave it out, while streaming and in the saved conversation, and
   keep it beside the answer. The **Model thinking** switch in Bedrock model
-  setup shows it above each answer; it is hidden by default.
+  setup shows it above each answer; it is hidden by default (#167).
 - **Model validation leaves room for a short preamble.** Setup's validation
   call now allows 256 output tokens instead of 16 for models without
   reasoning, so a model that writes a sentence before calling the validation
-  tool is no longer rejected as out of budget.
+  tool is no longer rejected as out of budget (#167).
 - **Scheduled routines can use skills again.** Since 1.3.0 a routine run saw
   no skills and failed any `skill_view` call, because the check for pinned
   skill versions outlived the pinned skills themselves. A routine run now
   lists and loads the current skills, as a chat run does. Listing a skill
   counts toward the run's sensitivity, so a routine can now be classified
-  higher than before; skills saved without a label are restricted.
+  higher than before; skills saved without a label are restricted (#162).
 - **Far fewer store reads before a run's first model call.** Preparing a run
   read the source list and each source's read scope again and again, each on
   its own connection, and read each source's catalog extent separately. A
@@ -39,13 +41,26 @@
   still check permissions live. `AgentLoop` takes an optional
   `preparation_scope` for this, and `SQLStateStore.source_snapshot` provides
   it. Whether native analysis is available is now checked once per process
-  instead of hashing the Python executable on every run.
+  instead of hashing the Python executable on every run (#163).
 - **Removed the unused pinned-skill API.** `RunSessionOptions` no longer has
   `retained_skill_bindings`, `SkillStore` no longer has
   `retain_current_skill` or `read_retained_skill`, and `skill_view` no longer
   takes `content_digest`. Nothing has set or read pinned skills since 1.3.0.
   Retained skills already in a home are still validated with the rest of the
-  home; the home format is unchanged.
+  home; the home format is unchanged (#164).
+- **A job's runs can hand tables to each other.** A job run may use an
+  artifact saved by any run of the same job as a `python_execute` input;
+  other retained artifacts are still refused. Each main run's payload lists
+  `saved_artifacts`, the newest 20 across the job's runs. A reply while
+  checklist items are open ends only that run, and the job continues (#166).
+- **Jobs stop waiting on errors that won't clear.** An exhausted credit
+  balance or spend limit, which OpenAI sends as HTTP 429, is now a
+  `billing_error`: it is not retried and the job fails at once instead of
+  being held forever. Twelve rate-limit holds in a row (about an hour) fail
+  the job as `job_run_rate_limit_error`, and a hold no longer uses up one of
+  the job's runs. A tool call cut off at the output cap, a provider timeout
+  and `token_budget_insufficient` now continue the job in a new run instead
+  of failing it (#166).
 
 ## 1.3.3 (2026-11-21)
 
