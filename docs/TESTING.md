@@ -12,7 +12,9 @@ unit/integration directory hierarchy.
   I/O, writes, folder sources and local files, and remote-tool contracts;
   `tests/data/folder` runs the source contract kit against attached and session
   folders. The live folder-query suite is gated by
-  `DAITA_RUN_LIVE_FOLDER_QUERY=1`.
+  `DAITA_RUN_LIVE_FOLDER_QUERY=1`. `tests/data/http` covers HTTP API sources
+  against a local server; its live `api_fetch` case is gated by
+  `DAITA_RUN_LIVE_API_FETCH=1`.
 - `tests/artifacts`, `jobs`, `routines`, and `distribution` cover durable work
   and outputs.
 - `tests/memory`, `skills`, `semantics`, `learning`, `storage`, `security`, and

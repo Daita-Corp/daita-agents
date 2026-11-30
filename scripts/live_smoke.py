@@ -180,6 +180,12 @@ CASES: tuple[SmokeCase, ...] = (
         resource="postgres-large",
     ),
     SmokeCase(
+        "data/api_fetch",
+        "tests/live/data/test_api_fetch.py::"
+        "test_live_model_fetches_pages_and_totals_them",
+        {"DAITA_RUN_LIVE_API_FETCH": "1"},
+    ),
+    SmokeCase(
         "workspace/edit",
         "tests/live/workspace/test_text_edit.py::"
         "test_live_model_reads_edits_approves_and_replaces_exact_bound_file",
