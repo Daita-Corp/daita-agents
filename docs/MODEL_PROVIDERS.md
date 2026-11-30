@@ -21,6 +21,58 @@ model loop. Unknown provider names already use the custom OpenAI-compatible path
 and must supply an HTTP(S) base URL; that path does not confer built-in identity
 or privileges.
 
+## Platform identity
+
+User setup is in [Amazon Bedrock](AMAZON_BEDROCK.md).
+
+`AuthenticationMode.PLATFORM_IDENTITY` routes save no credential: the platform's
+own credential chain resolves identity when the client is built, and setup rejects
+any key. Amazon Bedrock is the first such route. It needs an endpoint
+(`EndpointMode.REQUIRED`) that names its region, for example
+`https://bedrock-runtime.us-east-1.amazonaws.com`, and reads AWS credentials from
+`~/.aws` (default profile, SSO cache or `credential_process`) or an instance or
+container role. The background host receives only `PATH`, so environment
+variables such as `AWS_PROFILE` do not reach it.
+
+A platform identity route may still save a credential when its definition sets
+`profile_credential`. That hook turns a profile name from setup into a small
+versioned document (Bedrock: `{"v": 1, "kind": "aws_profile", "profile": …}`),
+saved through the route's ordinary `secret_reference` in an agent-owned keychain
+entry, exactly like an API key. The factory resolves it and passes it to the
+constructor, which decodes it strictly and fails closed on an unknown version
+or kind. The profile reaches botocore as `Session(profile=…)`, never through the
+process environment, so agents in one host don't affect each other. The saved
+format is unchanged: identity routes simply admit an owned keychain reference
+instead of requiring none. A platform that serves other
+vendors' models sets `ProviderDefinition.reviewed_model` to map a native model ID
+to the reviewed `vendor:model` it runs; that mapping supplies reasoning levels
+without a per-platform model list.
+
+## Model discovery
+
+A provider whose account can list its own models sets
+`ProviderDefinition.model_discovery`. `Agent.discover_models(provider=,
+base_url=)` (host route `GET /model/discovery`) returns `DiscoveredModel` rows
+for setup only: it never runs during a run, nothing is cached on disk, and rows
+are untrusted display data that never grant a profile. Limits are prefilled
+from a reviewed model the row maps to, otherwise from models.dev
+(`published_limits`, fetched during setup only: 10-second timeout, no
+redirects, a 32 MB bound, range-checked values, and any failure returns
+nothing). They are shown before saving and saved as ordinary
+`profile_limits`; a model neither source knows asks for limits. `Agent.model_access_warning`
+(`GET /model/access`) warns before validation when the platform reports no
+access agreement. The setup screen offers "Choose from account" and turns a
+typed region into the endpoint through `ProviderDefinition.endpoint_template`.
+
+Bedrock discovery reads `ListFoundationModels` and `ListInferenceProfiles` in
+the endpoint's region. It keeps active and legacy streaming models with text in
+and text out, drops models that output speech, prefers inference profiles over
+bare IDs and keeps a bare ID only when it supports on-demand calls. The
+calling identity needs `bedrock:ListFoundationModels` and
+`bedrock:ListInferenceProfiles`; `bedrock:GetFoundationModelAvailability` is
+optional. AWS reports `AVAILABLE` for some models an account still cannot call,
+so the access check only ever warns.
+
 ## Reasoning effort
 
 A provider that accepts a reasoning level lists its native values in

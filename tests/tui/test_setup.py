@@ -5,10 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from textual.widgets import Label
+
 from daita import AgentConfig, MCPToolSelection
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.adapters.models import SourceHealth
 from daita.host.client import RemoteAgent
+from daita.llm.discovery import DiscoveredModel
 from daita.llm.models import FinishReason, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
 from daita.tui.screens.chat import welcome_text
@@ -1259,3 +1262,77 @@ async def test_attaching_a_source_confirms_the_connection_or_says_it_could_not(
             app.exit(0)
     finally:
         await opened.close()
+
+
+@pytest.mark.tui_driven
+async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    requests: list[tuple[str, str, str | None]] = []
+
+    async def discover_models(
+        *, provider: str, base_url: str, profile: str | None = None
+    ):
+        requests.append((provider, base_url, profile))
+        return (
+            DiscoveredModel(
+                model_id="us.anthropic.claude-opus-5-5",
+                name="US Anthropic Claude Opus 5.5",
+                vendor="Anthropic",
+                limits_from="anthropic:claude-opus-5-5",
+                context_window_tokens=1_000_000,
+                max_output_tokens=128_000,
+            ),
+        )
+
+    async def model_access_warning(
+        *, provider: str, base_url: str, model: str, profile: str | None = None
+    ):
+        return "AWS reports no agreement for this model yet."
+
+    thinking = {"shown": False}
+    async with app.run_test(size=(90, 30)) as pilot:
+        # Stubbed: the test must not write the real host settings file.
+        app.controller.show_model_thinking = lambda: thinking["shown"]  # type: ignore[method-assign]
+        app.controller.set_show_model_thinking = lambda shown: thinking.update(shown=shown)  # type: ignore[method-assign]
+        app.controller.discover_models = discover_models  # type: ignore[method-assign]
+        app.controller.model_access_warning = model_access_warning  # type: ignore[method-assign]
+        await app.push_screen(ModelSetupScreen())
+        await pilot.pause()
+        setup = app.screen
+        assert isinstance(setup, ModelSetupScreen)
+
+        setup._apply_provider_selection("bedrock", None)
+        await pilot.pause()
+        assert setup.query_one("#model-secret", Input).display is False
+        assert setup.query_one("#discover-models", Button).display is True
+        switch = setup.query_one("#model-thinking", Button)
+        assert switch.display is True and "hidden" in str(switch.label)
+        assert await pilot.click("#model-thinking") is True
+        await pilot.pause()
+        assert thinking["shown"] is True and "shown" in str(switch.label)
+        setup.query_one("#model-base-url", Input).value = "us-east-1"
+        assert setup.query_one("#model-profile", Input).display is True
+        setup.query_one("#model-profile", Input).value = "prod-sso"
+        assert await pilot.click("#discover-models") is True
+
+        await asyncio.wait_for(pilot.pause(), timeout=5)
+        model_picker = app.screen
+        assert isinstance(model_picker, SelectionScreen)
+        options = model_picker.query_one("#picker-options", OptionList)
+        assert await pilot.click(options, offset=(2, 0)) is True
+        await asyncio.wait_for(pilot.pause(), timeout=5)
+        if isinstance(app.screen, SelectionScreen):  # the reasoning-level picker
+            await pilot.press("escape")
+            await asyncio.wait_for(pilot.pause(), timeout=5)
+
+        assert app.screen is setup
+        assert requests == [
+            ("bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com", "prod-sso")
+        ]
+        assert setup.query_one("#model-id", Input).value == (
+            "us.anthropic.claude-opus-5-5"
+        )
+        assert setup.query_one("#model-context", Input).value == "1000000"
+        assert setup.query_one("#model-output", Input).value == "128000"
+        assert "no agreement" in str(setup.query_one("#onboard-error", Label).render())
+        app.exit(0)

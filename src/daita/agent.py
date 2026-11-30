@@ -69,6 +69,7 @@ from .hosting.embedded import (
 from .hosting.execution_governor import CoordinatorDiagnostics
 from .hosting.home_upgrade import AgentHomeStatus
 from .jobs.models import Job, JobState
+from .llm.discovery import DiscoveredModel
 from .llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from .llm.protocols import ModelProvider
 from .llm.routing import ModelRoute
@@ -359,6 +360,32 @@ class Agent:
             model=model,
         )
 
+    async def discover_models(
+        self, *, provider: str, base_url: str, profile: str | None = None
+    ) -> tuple[DiscoveredModel, ...]:
+        """List the models the account on this computer can choose.
+
+        Results are untrusted display data and never grant a profile.
+        """
+
+        return await self._embedded.discover_models(
+            provider=provider, base_url=base_url, profile=profile
+        )
+
+    async def model_access_warning(
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
+    ) -> str | None:
+        """Return a warning when the platform reports no access agreement."""
+
+        return await self._embedded.model_access_warning(
+            provider=provider, base_url=base_url, model=model, profile=profile
+        )
+
     async def authenticate_model_subscription(
         self,
         *,
@@ -385,13 +412,15 @@ class Agent:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> ModelRoute:
         """Validate and persist one model route for the next open.
 
         Omit subscription_credential to reuse the current primary subscription
         login for the same provider. Supply a new credential to replace it.
         reasoning_effort pins a provider-native reasoning level for every run;
-        None keeps the provider's default.
+        None keeps the provider's default. profile names a local platform
+        profile, such as an AWS profile, for providers that use one.
         """
 
         credential = api_key
@@ -408,6 +437,7 @@ class Agent:
                 context_window_tokens=context_window_tokens,
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
+                profile=profile,
             )
         finally:
             credential = None

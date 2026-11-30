@@ -25,6 +25,7 @@ from daita.adapters import postgresql
 from daita.artifacts import renderers
 from daita.domains.data import sql
 from daita.llm.providers.anthropic import AnthropicMessagesProvider
+from daita.llm.providers.bedrock.adapter import _new_runtime_client
 from daita.llm.providers.gemini import GeminiProvider
 from daita.llm.providers.openai import OpenAIResponsesProvider
 from daita.llm.providers.openai_compatible import OpenAICompatibleProvider
@@ -96,6 +97,7 @@ def test_default_distribution_contains_every_supported_production_dependency():
     assert set(project["dependencies"]) == {
         "anthropic>=0.116.0,<1.0.0",
         "asyncpg>=0.30.0,<1.0.0",
+        "botocore>=1.43.46,<2.0.0",
         "google-genai>=2.22.0,<3.0.0",
         "keyring>=25.0.0,<26.0.0",
         "openai>=2.45.0,<3.0.0",
@@ -377,6 +379,12 @@ def _missing_import(module: str, action: Callable[[], object]) -> ImportError:
             ).client,
         ),
         ("anthropic", lambda: AnthropicMessagesProvider("test-model").client),
+        (
+            "botocore",
+            lambda: _new_runtime_client(
+                "us-east-1", "https://bedrock-runtime.us-east-1.amazonaws.com"
+            ),
+        ),
         ("google", lambda: GeminiProvider("test-model").client),
         ("keyring", lambda: KeychainSecretProvider().client),
         ("sqlglot", lambda: sql._load_sqlglot("sqlite")),
@@ -500,6 +508,8 @@ blocked = {
     "anthropic",
     "anyio",
     "asyncpg",
+    "boto3",
+    "botocore",
     "google",
     "httpx",
     "httpx2",

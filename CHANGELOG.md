@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Amazon Bedrock as a model source.** Choose **Amazon Bedrock** in model
+  setup, type a region (and optionally an AWS profile), and pick from the
+  models your AWS account can use in it: the list comes live from the account, not from Daita, so new Bedrock
+  models appear without a Daita release. Calls go through Bedrock Converse
+  using the AWS credentials on the computer (default profile, SSO login,
+  `credential_process` or an instance role); Daita saves no AWS key. Model
+  limits are filled in from Daita's reviewed models or, for other models, from
+  models.dev during setup; reviewed Claude models also get reasoning levels. Bedrock costs
+  are not priced, so dollar-limited runs and routines are refused on Bedrock.
+  `botocore` is now a default dependency, loaded only when a Bedrock route is
+  used. A route can name an AWS profile, such as an SSO profile; the name is
+  saved in the OS keychain like an API key, so the home format is unchanged.
+  See [Amazon Bedrock](docs/AMAZON_BEDROCK.md).
+- **Model thinking is kept out of answers.** Amazon Nova v1 models write
+  their reasoning as `<thinking>` text whenever tools are available. Bedrock
+  answers now leave it out, while streaming and in the saved conversation, and
+  keep it beside the answer. The **Model thinking** switch in Bedrock model
+  setup shows it above each answer; it is hidden by default.
+- **Model validation leaves room for a short preamble.** Setup's validation
+  call now allows 256 output tokens instead of 16 for models without
+  reasoning, so a model that writes a sentence before calling the validation
+  tool is no longer rejected as out of budget.
 - **Scheduled routines can use skills again.** Since 1.3.0 a routine run saw
   no skills and failed any `skill_view` call, because the check for pinned
   skill versions outlived the pinned skills themselves. A routine run now

@@ -58,6 +58,7 @@ from ..hosting.embedded import (
 )
 from ..hosting.home_upgrade import AgentHomeStatus
 from ..jobs.models import Job, JobState
+from ..llm.discovery import DiscoveredModel
 from ..llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from ..llm.routing import ModelRoute
 from ..llm.subscription_auth import CodexDevicePrompt
@@ -539,10 +540,31 @@ class RemoteAgent:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> ModelRoute:
         route = await self._call("configure_model", locals())
         await self._refresh()
         return typing.cast(ModelRoute, route)
+
+    async def discover_models(
+        self, *, provider: str, base_url: str, profile: str | None = None
+    ) -> tuple[DiscoveredModel, ...]:
+        return typing.cast(
+            "tuple[DiscoveredModel, ...]",
+            await self._call("discover_models", locals()),
+        )
+
+    async def model_access_warning(
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
+    ) -> str | None:
+        return typing.cast(
+            "str | None", await self._call("model_access_warning", locals())
+        )
 
     # Runs
 

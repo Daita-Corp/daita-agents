@@ -74,7 +74,9 @@ _ONE_ATTEMPT_RETRY_POLICY = RetryPolicy(
 _MODEL_VALIDATION_TOOL_NAME = "daita_validate_tool_support"
 
 
-_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 16
+# Room for a short preamble before the tool call: Claude Sonnet 4.6 on Bedrock
+# spent ~40 tokens on one before calling the validation tool (2026-11-29).
+_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 256
 
 
 _REASONING_MODEL_VALIDATION_MAX_OUTPUT_TOKENS = 25_000
@@ -949,7 +951,20 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
             raise ValueError(
                 "persisted provider credential reference belongs to another agent"
             )
-        if not requires_credential and reference is not None:
+        definition = provider_definition(provider_name)
+        optional_credential = (
+            definition is not None and definition.profile_credential is not None
+        )
+        if (
+            not requires_credential
+            and reference is not None
+            and not (
+                optional_credential
+                and _credential_reference_is_owned(
+                    reference, agent_id=agent_id, provider=provider_name
+                )
+            )
+        ):
             raise ValueError(
                 "local or client-owned subscription configuration cannot contain "
                 "a credential"

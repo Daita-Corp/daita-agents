@@ -362,3 +362,58 @@ def test_interrupted_transcript_never_marks_unanswered_tool_done():
     )[-1].tool_card
     assert card is not None and card.state == "unknown"
     assert card.details is not None and "outcome is unknown" in card.details.summary
+
+
+def test_saved_model_thinking_shows_only_when_asked():
+    from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
+    from daita.loop.models import RunInput, Transcript
+    from daita.tui.projection import project_transcript
+
+    run = RunInput(
+        id="run-thinking", agent_id="agent", message="hi", created_at=datetime.now(UTC)
+    )
+    transcript = Transcript(
+        run,
+        (
+            run.start_message(),
+            CanonicalMessage(
+                role=MessageRole.ASSISTANT,
+                content=(TextBlock("Hello!"),),
+                provider_id="bedrock:us.amazon.nova-pro-v1:0",
+                provider_metadata={"thinking": ["Greet them."]},
+            ),
+        ),
+    )
+
+    def shown(show_thinking: bool) -> list[tuple[str, str]]:
+        return [
+            (block.kind, block.text)
+            for block in project_transcript(
+                transcript,
+                run_id=run.id,
+                tool_pairs=transcript.tool_pairs,
+                show_thinking=show_thinking,
+            )
+            if block.kind != "user"
+        ]
+
+    assert shown(False) == [("assistant", "Hello!")]
+    assert shown(True) == [("notice", "Thinking: Greet them."), ("assistant", "Hello!")]
+
+
+def test_model_thinking_setting_is_saved_for_the_host():
+    from daita.host.paths import host_paths
+    from daita.host.settings import read_setting
+    from daita.tui.controller import PresentationController
+    from tests.support.host import remove_root, short_root
+    from tests.support.workspace import workspace_for
+
+    root = short_root()
+    try:
+        controller = PresentationController(root=root, workspace=workspace_for(root))
+        assert controller.show_model_thinking() is False
+        controller.set_show_model_thinking(True)
+        assert read_setting(host_paths(root), "show_model_thinking") is True
+        assert controller.show_model_thinking() is True
+    finally:
+        remove_root(root)

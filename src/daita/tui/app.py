@@ -643,7 +643,13 @@ class DaitaApp(App[int]):
             )
             for run in runs
         }
-        await screen.set_blocks(project_conversation(runs, tool_pairs=evidence))
+        await screen.set_blocks(
+            project_conversation(
+                runs,
+                tool_pairs=evidence,
+                show_thinking=self.controller.show_model_thinking(),
+            )
+        )
 
     def _reset_context_usage(self) -> None:
         self._context_input_tokens = None
@@ -986,6 +992,8 @@ class DaitaApp(App[int]):
                     approval_handler=self.handle_approval,
                 )
                 self._reset_context_usage()
+            # The model-thinking switch may have changed what answers show.
+            await self._replace_conversation_transcript()
             await self._refresh_status()
             await self._show_home_guidance()
             return

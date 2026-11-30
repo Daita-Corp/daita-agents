@@ -39,7 +39,7 @@ def test_reviewed_reasoning_models_are_marked_as_reasoning(provider_id):
 
 @pytest.mark.parametrize(
     ("supports_reasoning", "expected_output_tokens"),
-    ((False, 16), (True, 25_000)),
+    ((False, 256), (True, 25_000)),
 )
 async def test_model_validation_reserves_output_for_reasoning(
     supports_reasoning,

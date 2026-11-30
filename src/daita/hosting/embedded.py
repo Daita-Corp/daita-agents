@@ -192,6 +192,7 @@ from ..jobs.capabilities import (
 from ..jobs.models import LIVE_JOB_STATES, TERMINAL_JOB_STATES, Job, JobState
 from ..jobs.owner import JobOwner
 from ..jobs.supervisor import JobRunExecutor, JobSupervisor
+from ..llm.discovery import DiscoveredModel, discover_models, model_access_warning
 from ..llm.models import (
     CanonicalMessage,
     ModelCallPolicy,
@@ -2295,6 +2296,26 @@ class EmbeddedAgent:
             raise ValueError("model must be non-empty text")
         return reviewed_model_profile(f"{provider}:{model}") is None
 
+    @staticmethod
+    async def discover_models(
+        *, provider: str, base_url: str, profile: str | None = None
+    ) -> tuple[DiscoveredModel, ...]:
+        """List the models this computer's account reports for one endpoint."""
+
+        return await discover_models(
+            provider=provider, base_url=base_url, profile=profile
+        )
+
+    @staticmethod
+    async def model_access_warning(
+        *, provider: str, base_url: str, model: str, profile: str | None = None
+    ) -> str | None:
+        """Warn before validation when the platform reports no access agreement."""
+
+        return await model_access_warning(
+            provider=provider, base_url=base_url, model=model, profile=profile
+        )
+
     async def authenticate_model_subscription(
         self,
         *,
@@ -2329,6 +2350,7 @@ class EmbeddedAgent:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> ModelRoute:
         """Validate and atomically persist one non-secret model route.
 
@@ -2372,6 +2394,11 @@ class EmbeddedAgent:
                     "credential during onboarding"
                 )
             credential_value = None
+        if profile is not None:
+            if definition is None or definition.profile_credential is None:
+                raise ValueError(f"{provider_name} does not use a named profile")
+            # Saved like an API key: a keychain entry this agent owns.
+            credential_value = definition.profile_credential(profile)
         if (
             credential_value is not None
             and len(credential_value.encode("utf-8")) > 64 * 1_024
@@ -2407,7 +2434,7 @@ class EmbeddedAgent:
                         reference = candidate.secret_reference
                 if reference is None:
                     raise ValueError("Codex requires a Daita subscription login")
-            elif requires_credential:
+            elif requires_credential or credential_value is not None:
                 reference = SecretReference.keychain(
                     _credential_account(
                         self.identity.id,

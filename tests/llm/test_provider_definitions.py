@@ -61,7 +61,7 @@ import daita.llm.provider_definitions
 import daita.tui.models
 
 loaded = sorted(
-    name for name in ("anthropic", "google", "google.genai", "openai")
+    name for name in ("anthropic", "botocore", "google", "google.genai", "openai")
     if name in sys.modules
 )
 if loaded:
@@ -77,7 +77,9 @@ if loaded:
     assert completed.returncode == 0, completed.stderr
 
 
-@pytest.mark.parametrize("provider", sorted(BUILTIN_PROVIDER_IDS - {"ollama"}))
+@pytest.mark.parametrize(
+    "provider", sorted(BUILTIN_PROVIDER_IDS - {"ollama", "bedrock"})
+)
 def test_fixed_builtin_endpoints_reject_overrides(provider):
     with pytest.raises(ValueError, match="fixed endpoint"):
         admit_model_selection(provider, "model", "https://override.invalid")
@@ -92,6 +94,19 @@ def test_local_and_custom_endpoint_rules_come_from_definitions():
     )
     with pytest.raises(ValueError, match="explicit base URL"):
         admit_model_selection("synthetic-compatible", "model", None)
+    with pytest.raises(ValueError, match="explicit base URL"):
+        admit_model_selection("bedrock", "amazon.nova-lite-v1:0", None)
+    # Bedrock identity comes from the AWS credential chain, never a saved key.
+    assert admit_model_selection(
+        "bedrock",
+        "us.anthropic.claude-opus-5-5",
+        "https://bedrock-runtime.us-east-1.amazonaws.com",
+    ) == (
+        "bedrock",
+        "us.anthropic.claude-opus-5-5",
+        "https://bedrock-runtime.us-east-1.amazonaws.com",
+        False,
+    )
 
 
 async def test_synthetic_compatible_provider_flows_through_host_and_factory(

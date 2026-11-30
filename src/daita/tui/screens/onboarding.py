@@ -11,6 +11,7 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
+from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
     AuthenticationMode,
@@ -109,6 +110,12 @@ class ModelSetupScreen(Screen[bool]):
             yield Input(placeholder="Model ID (optional override)", id="model-id")
             yield Input(placeholder="API key", id="model-secret", password=True)
             yield Input(placeholder="Base URL", id="model-base-url")
+            yield Input(
+                placeholder="AWS profile (optional; blank uses the default)",
+                id="model-profile",
+            )
+            yield Button("Choose from account", id="discover-models")
+            yield Button("Model thinking: hidden", id="model-thinking")
             yield Input(placeholder="Context window tokens", id="model-context")
             yield Input(placeholder="Max output tokens", id="model-output")
             yield Static("", id="model-login-status", markup=False)
@@ -131,6 +138,19 @@ class ModelSetupScreen(Screen[bool]):
             self.run_worker(
                 self._choose_provider(),
                 name="model-provider-selection",
+                group="model-setup-interaction",
+                exclusive=True,
+            )
+            return
+        if event.button.id == "model-thinking":
+            controller = self.app.controller  # type: ignore[attr-defined]
+            controller.set_show_model_thinking(not controller.show_model_thinking())
+            self._refresh_provider_fields()
+            return
+        if event.button.id == "discover-models":
+            self.run_worker(
+                self._choose_discovered_model(),
+                name="model-discovery",
                 group="model-setup-interaction",
                 exclusive=True,
             )
@@ -187,12 +207,14 @@ class ModelSetupScreen(Screen[bool]):
             ) and (
                 context is None or output is None
             ):
+                (context_input if context is None else output_input).focus()
                 raise ValueError(
-                    "This model requires explicit context-window and output-token limits."
+                    "Daita doesn't know this model's limits. Enter its context "
+                    "window and maximum output tokens from the provider's model page."
                 )
             base_url_input = self.query_one("#model-base-url", Input)
             base_url = (
-                (base_url_input.value.strip() or None)
+                _endpoint(provider, base_url_input.value)
                 if base_url_input.display
                 else None
             )
@@ -214,6 +236,7 @@ class ModelSetupScreen(Screen[bool]):
             elif definition is not None and definition.authentication in {
                 AuthenticationMode.OFFICIAL_CLIENT,
                 AuthenticationMode.LOCAL,
+                AuthenticationMode.PLATFORM_IDENTITY,
             }:
                 api_key = None
             else:
@@ -228,6 +251,7 @@ class ModelSetupScreen(Screen[bool]):
                 context_window_tokens=context,
                 max_output_tokens=output,
                 reasoning_effort=self._reasoning_effort,
+                profile=self._profile_name(),
             )
         except Exception as error:
             self.query_one("#model-help", Static).update(
@@ -253,6 +277,8 @@ class ModelSetupScreen(Screen[bool]):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         self.query_one("#choose-provider", Button).disabled = busy
+        self.query_one("#discover-models", Button).disabled = busy
+        self.query_one("#model-thinking", Button).disabled = busy
         self.query_one("#model-reconnect", Button).disabled = busy
         for field in self.query(Input):
             field.disabled = busy
@@ -278,13 +304,32 @@ class ModelSetupScreen(Screen[bool]):
         )
         accepts_base_url = custom or (
             definition is not None
-            and definition.endpoint is EndpointMode.OPTIONAL_OVERRIDE
+            and definition.endpoint
+            in {EndpointMode.OPTIONAL_OVERRIDE, EndpointMode.REQUIRED}
         )
 
         self.query_one("#model-provider-id", Input).display = custom
         self.query_one("#model-id", Input).display = provider is not None
         self.query_one("#model-secret", Input).display = requires_api_key
-        self.query_one("#model-base-url", Input).display = accepts_base_url
+        base_url_input = self.query_one("#model-base-url", Input)
+        base_url_input.display = accepts_base_url
+        base_url_input.placeholder = (
+            "AWS region (for example us-east-1) or endpoint URL"
+            if definition is not None and definition.endpoint_template is not None
+            else "Base URL"
+        )
+        self.query_one("#discover-models", Button).display = (
+            definition is not None and definition.model_discovery is not None
+        )
+        self.query_one("#model-profile", Input).display = (
+            definition is not None and definition.profile_credential is not None
+        )
+        thinking = self.query_one("#model-thinking", Button)
+        thinking.display = definition is not None and definition.separates_thinking
+        if thinking.display:
+            # A display preference for every agent on this computer.
+            shown = self.app.controller.show_model_thinking()  # type: ignore[attr-defined]
+            thinking.label = f"Model thinking: {'shown' if shown else 'hidden'}"
         self.query_one("#model-context", Input).display = requires_limits
         self.query_one("#model-output", Input).display = requires_limits
         saved_subscription = bool(
@@ -316,6 +361,7 @@ class ModelSetupScreen(Screen[bool]):
                 "#model-provider-id",
                 "#model-secret",
                 "#model-base-url",
+                "#model-profile",
                 "#model-context",
                 "#model-output",
             ):
@@ -387,6 +433,14 @@ class ModelSetupScreen(Screen[bool]):
             )
             self.query_one("#model-provider-id", Input).focus()
             return
+        definition = provider_definition(provider)
+        if definition is not None and definition.model_discovery is not None:
+            self._apply_provider_selection(provider, None)
+            self.query_one("#model-help", Static).update(
+                "Enter an AWS region, then choose a model from your account."
+            )
+            self.query_one("#model-base-url", Input).focus()
+            return
         if model_options:
             chosen = await self.app._await_modal(  # type: ignore[attr-defined]
                 SelectionScreen(title="Select a model", options=model_options)
@@ -399,6 +453,113 @@ class ModelSetupScreen(Screen[bool]):
             self._apply_provider_selection(provider, model)
         else:
             self._apply_provider_selection(provider, None)
+        await self._choose_reasoning(provider)
+
+    async def _choose_discovered_model(self) -> None:
+        provider = self._provider
+        if provider is None:
+            return
+        base_url = _endpoint(provider, self.query_one("#model-base-url", Input).value)
+        error = self.query_one("#onboard-error", Label)
+        if base_url is None:
+            error.update("Enter an AWS region first.")
+            return
+        help_text = self.query_one("#model-help", Static)
+        error.update("")
+        help_text.update("Listing the models this account can use…")
+        self._set_busy(True)
+        try:
+            rows = await self.app.controller.discover_models(  # type: ignore[attr-defined]
+                provider=provider, base_url=base_url, profile=self._profile_name()
+            )
+        except Exception as failure:
+            help_text.update("Type a model ID instead, or fix the error and retry.")
+            error.update(
+                sanitize_terminal_text(
+                    str(failure),
+                    maximum=512,
+                    preserve_lines=False,
+                    fallback="Models could not be listed.",
+                )
+            )
+            return
+        finally:
+            if self.is_mounted:
+                self._set_busy(False)
+        if not rows:
+            help_text.update("No usable models were listed. Type a model ID instead.")
+            return
+        by_id = {row.model_id: row for row in rows}
+        chosen = await self.app._await_modal(  # type: ignore[attr-defined]
+            SelectionScreen(
+                title=f"Select a model ({len(rows)} available)",
+                options=tuple(
+                    PickerOption(
+                        row.model_id,
+                        row.name,
+                        " · ".join(
+                            part
+                            for part in (
+                                row.vendor,
+                                row.model_id,
+                                "older model" if row.older else "",
+                                _limits_label(row.limits_from),
+                            )
+                            if part
+                        ),
+                    )
+                    for row in rows
+                ),
+            )
+        )
+        if chosen is None or chosen[0] not in by_id:
+            return
+        row = by_id[chosen[0]]
+        self._apply_provider_selection(provider, row.model_id)
+        self.query_one("#model-base-url", Input).value = base_url
+        for selector, value in (
+            ("#model-context", row.context_window_tokens),
+            ("#model-output", row.max_output_tokens),
+        ):
+            if value is not None:
+                self.query_one(selector, Input).value = str(value)
+        await self._choose_reasoning(provider)
+        if row.limits_from is None:
+            note = "enter its context window and output limit from its Bedrock page"
+            self.query_one("#model-context", Input).focus()
+        elif row.limits_from == MODELS_DEV_SOURCE:
+            note = "limits filled in from models.dev; check them before saving"
+        else:
+            note = "limits filled in from Daita's reviewed model"
+        help_text.update(
+            sanitize_terminal_text(
+                f"{row.model_id} · {note}",
+                maximum=240,
+                preserve_lines=False,
+                fallback="model",
+            )
+        )
+        try:
+            warning = await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
+                provider=provider,
+                base_url=base_url,
+                model=row.model_id,
+                profile=self._profile_name(),
+            )
+        except Exception:
+            warning = None  # Advisory only.
+        if warning is not None and self.is_mounted:
+            error.update(
+                sanitize_terminal_text(
+                    warning, maximum=512, preserve_lines=False, fallback=""
+                )
+            )
+
+    def _profile_name(self) -> str | None:
+        field = self.query_one("#model-profile", Input)
+        return (field.value.strip() or None) if field.display else None
+
+    async def _choose_reasoning(self, provider: str) -> None:
         levels = reasoning_efforts(provider, self._model)
         if levels:
             effort = await self.app._await_modal(  # type: ignore[attr-defined]
@@ -425,6 +586,30 @@ class ModelSetupScreen(Screen[bool]):
                 fallback="model",
             )
         )
+
+
+def _limits_label(source: str | None) -> str:
+    if source is None:
+        return "enter limits"
+    if source == MODELS_DEV_SOURCE:
+        return "limits from models.dev"
+    return "reviewed limits"
+
+
+def _endpoint(provider: str, value: str) -> str | None:
+    """Build a required endpoint from a typed region, or keep a typed URL."""
+
+    text = value.strip()
+    if not text:
+        return None
+    definition = provider_definition(provider)
+    if (
+        definition is not None
+        and definition.endpoint_template is not None
+        and "://" not in text
+    ):
+        return definition.endpoint_template.format(region=text.lower())
+    return text
 
 
 class SourceSetupScreen(Screen[bool]):

@@ -498,6 +498,35 @@ Under API billing, choose the model with `DAITA_COMBINED_QUERY_LIVE_MODEL_ID`
 the provider's ordinary key, and cap each run with
 `DAITA_COMBINED_QUERY_LIVE_MAX_COST_USD` (default `$0.50`).
 
+### Real Amazon Bedrock route
+
+`tests/live/llm/test_bedrock.py` checks that discovery lists the chosen model,
+then saves a Bedrock route through `Agent.configure_model` (its own live tool
+validation), reopens the agent, attaches a SQLite source and asks one question
+that needs it. It checks that the saved route has no credential reference and
+that the answer is the source's count. Translation, streaming, counting and
+error mapping stay with `tests/llm/test_bedrock_converse.py`, and the discovery
+rules with `tests/llm/test_bedrock_discovery.py`.
+
+Run only after authorizing Bedrock cost on the AWS account in `~/.aws`:
+
+```bash
+DAITA_RUN_LIVE_BEDROCK=1 \
+.venv/bin/python -m pytest tests/live/llm/test_bedrock.py \
+  -o addopts="--tb=short -q --strict-markers"
+```
+
+`DAITA_LIVE_BEDROCK_REGION` (default `us-east-1`) and
+`DAITA_LIVE_BEDROCK_MODEL` (default `us.anthropic.claude-sonnet-4-6`) choose the
+route. `DAITA_LIVE_BEDROCK_PROFILE` names an AWS profile; the test then checks
+that the route saved a keychain reference, and deletes that entry afterwards.
+To try a named profile without editing `~/.aws`, point `AWS_CONFIG_FILE` at a
+temporary file whose profile uses `credential_process = aws configure
+export-credentials --profile default --format process`. Use a model the account can already call: a model whose agreement is
+missing may start an AWS Marketplace subscription. Bedrock routes are unpriced,
+so the run is bounded by tokens (150,000), not dollars. Collection does not
+contact AWS or read credentials.
+
 ### Real remote MCP reads
 
 `tests/live/mcp/test_interoperability.py` uses the production SDK transport against

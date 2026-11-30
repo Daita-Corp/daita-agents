@@ -37,6 +37,7 @@ from .pricing import (
 from .protocols import ModelProvider, StreamingModelProvider
 from .providers import (
     AnthropicProvider,
+    BedrockProvider,
     GeminiProvider,
     GrokProvider,
     OllamaProvider,
@@ -55,6 +56,7 @@ from .routing import (
 
 __all__ = [
     "AnthropicProvider",
+    "BedrockProvider",
     "CanonicalMessage",
     "CostBasis",
     "CostComponent",

@@ -29,8 +29,10 @@ access, budgets, and actions you authorize.
   deletes, and admit specific remote MCP actions. Durable receipts support
   inspection and recovery when an outcome is uncertain.
 
-Daita works with OpenAI, Anthropic, Gemini, Grok, Ollama, endpoints compatible
-with OpenAI's API, and [supported model subscriptions](docs/SUBSCRIPTION_MODEL_SOURCES.md).
+Daita works with OpenAI, Anthropic, Gemini, Grok, Ollama,
+[Amazon Bedrock](docs/AMAZON_BEDROCK.md) through your own AWS account, endpoints
+compatible with OpenAI's API, and
+[supported model subscriptions](docs/SUBSCRIPTION_MODEL_SOURCES.md).
 
 ## Quick start
 

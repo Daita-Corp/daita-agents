@@ -56,7 +56,11 @@ from daita.host.settings import read_setting, write_setting
 from daita.jobs import Job
 from daita.llm import ModelSensitivity
 from daita.llm.models import ToolCall, ToolResultBlock
-from daita.llm.provider_definitions import SUBSCRIPTION_CLIENTS
+from daita.llm.provider_definitions import (
+    SUBSCRIPTION_CLIENTS,
+    AuthenticationMode,
+    provider_definition,
+)
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
@@ -115,6 +119,14 @@ SUBSCRIPTION_VALIDATION_ERRORS = {
     "invalid_request": "The {client} client rejected this model configuration.",
     "output_limit": (
         "The model exhausted its validation output budget before proposing the tool."
+    ),
+}
+PLATFORM_IDENTITY_ERRORS = {
+    "authentication_error": (
+        "AWS refused this computer's credentials or this model. Run "
+        "`aws sso login` or check ~/.aws, and confirm the account can call "
+        "{model} (IAM bedrock:InvokeModel, its AWS Marketplace subscription, "
+        "and model access)."
     ),
 }
 MODEL_SETUP_ERRORS = {
@@ -348,6 +360,7 @@ class PresentationController:
         context_window_tokens: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        profile: str | None = None,
     ) -> None:
         agent = self.require_agent()
         try:
@@ -360,6 +373,7 @@ class PresentationController:
                 context_window_tokens=context_window_tokens,
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
+                profile=profile,
             )
         except AgentModelConfigurationError as error:
             raise UserInputError(
@@ -371,6 +385,25 @@ class PresentationController:
         return self.require_agent().model_requires_explicit_limits(
             provider=provider,
             model=model,
+        )
+
+    async def discover_models(
+        self, *, provider: str, base_url: str, profile: str | None = None
+    ) -> Any:
+        return await self.require_agent().discover_models(
+            provider=provider, base_url=base_url, profile=profile
+        )
+
+    async def model_access_warning(
+        self,
+        *,
+        provider: str,
+        base_url: str,
+        model: str,
+        profile: str | None = None,
+    ) -> str | None:
+        return await self.require_agent().model_access_warning(
+            provider=provider, base_url=base_url, model=model, profile=profile
         )
 
     async def authenticate_model_subscription(
@@ -411,6 +444,13 @@ class PresentationController:
                 login_command=login_command,
                 model=model,
             )
+        definition = provider_definition(provider)
+        if (
+            definition is not None
+            and definition.authentication is AuthenticationMode.PLATFORM_IDENTITY
+            and code in PLATFORM_IDENTITY_ERRORS
+        ):
+            return PLATFORM_IDENTITY_ERRORS[code].format(model=model)
         if code in VALIDATION_ERRORS:
             return VALIDATION_ERRORS[code].format(model=model)
         if code in MODEL_SETUP_ERRORS:
@@ -1565,6 +1605,15 @@ class PresentationController:
             for _call, output in await self.require_agent().tool_evidence(run_id)
         )
 
+    def show_model_thinking(self) -> bool:
+        try:
+            return read_setting(host_paths(self.root), "show_model_thinking")
+        except ValueError:
+            return False  # a malformed host.toml is never rewritten
+
+    def set_show_model_thinking(self, shown: bool) -> None:
+        write_setting(host_paths(self.root), "show_model_thinking", shown)
+
     def background_offer_due(self) -> bool:
         """Offer the login service once, and only while it is not installed."""
 
@@ -1608,9 +1657,19 @@ class PresentationController:
                 ),
                 "  Credential "
                 + (
-                    "configured"
-                    if candidate.secret_reference is not None
-                    else "not required"
+                    (
+                        "named AWS profile on this computer"
+                        if candidate.secret_reference is not None
+                        else "AWS credentials on this computer"
+                    )
+                    if (definition := provider_definition(provider)) is not None
+                    and definition.authentication
+                    is AuthenticationMode.PLATFORM_IDENTITY
+                    else (
+                        "configured"
+                        if candidate.secret_reference is not None
+                        else "not required"
+                    )
                 ),
             ]
         )
