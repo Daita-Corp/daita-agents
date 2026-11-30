@@ -1605,6 +1605,15 @@ class PresentationController:
             for _call, output in await self.require_agent().tool_evidence(run_id)
         )
 
+    def show_model_thinking(self) -> bool:
+        try:
+            return read_setting(host_paths(self.root), "show_model_thinking")
+        except ValueError:
+            return False  # a malformed host.toml is never rewritten
+
+    def set_show_model_thinking(self, shown: bool) -> None:
+        write_setting(host_paths(self.root), "show_model_thinking", shown)
+
     def background_offer_due(self) -> bool:
         """Offer the login service once, and only while it is not installed."""
 

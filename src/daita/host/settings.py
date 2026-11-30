@@ -16,6 +16,8 @@ DEFAULTS: Final = {
     "notifications": True,
     # Offer the background service after the first routine (§12.2).
     "background_offer": True,
+    # Show thinking a model wrote apart from its answer, such as Nova's.
+    "show_model_thinking": False,
 }
 _TABLE: Final = re.compile(r"^[ \t]*\[", re.MULTILINE)
 

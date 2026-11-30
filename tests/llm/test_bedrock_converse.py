@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -496,3 +496,106 @@ def test_profile_documents_are_versioned_and_fail_closed():
     ):
         with pytest.raises(ValueError):
             profile_from_document(document)
+
+
+def test_thinking_text_is_split_from_the_answer():
+    from daita.llm.providers.bedrock.messages import split_thinking
+
+    assert split_thinking("<thinking> plan </thinking>\n\nThe answer.") == (
+        "The answer.",
+        ["plan"],
+    )
+    # Nova Micro writes it mid-answer; an unclosed tag runs to the end.
+    assert split_thinking("Hi! <thinking>a</thinking>Done. <thinking>cut") == (
+        "Hi! Done.",
+        ["a", "cut"],
+    )
+    assert split_thinking("No tags here.") == ("No tags here.", [])
+
+
+def test_streamed_thinking_is_held_back_even_when_tags_split_across_chunks():
+    from daita.llm.providers.bedrock.messages import ThinkingFilter
+
+    stream = ["<thin", "king> secret ", "plan </thi", "nking>\n\nThe ", "answer", "."]
+    filtered = ThinkingFilter()
+    visible = "".join(filtered.feed(chunk) for chunk in stream) + filtered.flush()
+
+    assert visible.strip() == "The answer."
+    assert "secret" not in visible
+
+
+async def test_nova_thinking_is_kept_apart_from_the_answer():
+    client = _StubRuntime(
+        responses=[
+            {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"text": "<thinking>Greet them.</thinking>\n\nHello!"}
+                        ],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 5, "outputTokens": 9},
+            },
+            {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"text": "<thinking>only this</thinking>"}],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 5, "outputTokens": 4},
+            },
+        ]
+    )
+    provider = _provider("us.amazon.nova-pro-v1:0", client)
+
+    response = await provider.generate(ModelRequest(messages=(_question(),)))
+    assert response.text == "Hello!"
+    assert _thinking(response.provider_metadata) == ["Greet them."]
+    # A reply that is only thinking keeps its text rather than failing.
+    only = await provider.generate(ModelRequest(messages=(_question(),)))
+    assert only.text == "<thinking>only this</thinking>"
+
+
+async def test_streamed_nova_answer_never_shows_its_thinking():
+    events = _EventStream(
+        [
+            {
+                "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {"text": "<thinking>"},
+                }
+            },
+            {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "plan"}}},
+            {
+                "contentBlockDelta": {
+                    "contentBlockIndex": 0,
+                    "delta": {"text": "</thinking>Hi."},
+                }
+            },
+            {"messageStop": {"stopReason": "end_turn"}},
+            {"metadata": {"usage": {"inputTokens": 3, "outputTokens": 5}}},
+        ]
+    )
+    provider = _provider("us.amazon.nova-lite-v1:0", _StubRuntime(stream=events))
+
+    received = [
+        event async for event in provider.stream(ModelRequest(messages=(_question(),)))
+    ]
+
+    deltas = "".join(e.text for e in received if isinstance(e, ModelTextDelta))
+    assert deltas == "Hi."
+    completed = received[-1]
+    assert isinstance(completed, ModelStreamCompleted)
+    assert completed.response.text == "Hi."
+    assert _thinking(completed.response.provider_metadata) == ["plan"]
+
+
+def _thinking(metadata: Mapping[str, object]) -> list[object]:
+    value = metadata["thinking"]
+    assert isinstance(value, Sequence) and not isinstance(value, str)
+    return list(value)

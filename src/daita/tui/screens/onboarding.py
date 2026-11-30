@@ -115,6 +115,7 @@ class ModelSetupScreen(Screen[bool]):
                 id="model-profile",
             )
             yield Button("Choose from account", id="discover-models")
+            yield Button("Model thinking: hidden", id="model-thinking")
             yield Input(placeholder="Context window tokens", id="model-context")
             yield Input(placeholder="Max output tokens", id="model-output")
             yield Static("", id="model-login-status", markup=False)
@@ -140,6 +141,11 @@ class ModelSetupScreen(Screen[bool]):
                 group="model-setup-interaction",
                 exclusive=True,
             )
+            return
+        if event.button.id == "model-thinking":
+            controller = self.app.controller  # type: ignore[attr-defined]
+            controller.set_show_model_thinking(not controller.show_model_thinking())
+            self._refresh_provider_fields()
             return
         if event.button.id == "discover-models":
             self.run_worker(
@@ -272,6 +278,7 @@ class ModelSetupScreen(Screen[bool]):
         self._busy = busy
         self.query_one("#choose-provider", Button).disabled = busy
         self.query_one("#discover-models", Button).disabled = busy
+        self.query_one("#model-thinking", Button).disabled = busy
         self.query_one("#model-reconnect", Button).disabled = busy
         for field in self.query(Input):
             field.disabled = busy
@@ -317,6 +324,12 @@ class ModelSetupScreen(Screen[bool]):
         self.query_one("#model-profile", Input).display = (
             definition is not None and definition.profile_credential is not None
         )
+        thinking = self.query_one("#model-thinking", Button)
+        thinking.display = definition is not None and definition.separates_thinking
+        if thinking.display:
+            # A display preference for every agent on this computer.
+            shown = self.app.controller.show_model_thinking()  # type: ignore[attr-defined]
+            thinking.label = f"Model thinking: {'shown' if shown else 'hidden'}"
         self.query_one("#model-context", Input).display = requires_limits
         self.query_one("#model-output", Input).display = requires_limits
         saved_subscription = bool(

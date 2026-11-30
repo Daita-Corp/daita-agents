@@ -53,9 +53,12 @@ from .identity import (
     profile_from_document,
 )
 from .messages import (
+    THINKING_METADATA_KEY,
+    bounded_thinking,
     converse_input,
     plain_reasoning_block,
     reasoning_continuation,
+    split_thinking,
 )
 
 _STOP_REASONS = {
@@ -538,7 +541,18 @@ class _ResponseParts:
         finish = _STOP_REASONS.get(native_stop)
         if finish is None:
             raise ValueError("unknown or malformed stop reason")
-        text = "".join(self.text).strip() or None
+        raw_text = "".join(self.text).strip()
+        answer, thoughts = split_thinking(raw_text)
+        if not answer and not self.calls:
+            # A reply that is only thinking still has to say something.
+            answer, thoughts = raw_text, []
+        text = answer or None
+        for block in self.reasoning:
+            reasoning = block.get("reasoningText")
+            if isinstance(reasoning, Mapping):
+                reasoning_text = reasoning.get("text")
+                if isinstance(reasoning_text, str) and reasoning_text.strip():
+                    thoughts.append(reasoning_text)
         if finish is FinishReason.LENGTH and (self.calls or text is None):
             raise ModelProviderError(
                 ProviderErrorCode.OUTPUT_LIMIT,
@@ -553,6 +567,9 @@ class _ResponseParts:
             if self.reasoning
             else {}
         )
+        if thoughts:
+            # Hidden from the answer; the TUI shows it when asked to.
+            metadata[THINKING_METADATA_KEY] = bounded_thinking(thoughts)
         return with_request_admission(
             ModelResponse(
                 finish_reason=finish,

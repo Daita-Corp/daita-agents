@@ -1289,7 +1289,11 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
     ):
         return "AWS reports no agreement for this model yet."
 
+    thinking = {"shown": False}
     async with app.run_test(size=(90, 30)) as pilot:
+        # Stubbed: the test must not write the real host settings file.
+        app.controller.show_model_thinking = lambda: thinking["shown"]  # type: ignore[method-assign]
+        app.controller.set_show_model_thinking = lambda shown: thinking.update(shown=shown)  # type: ignore[method-assign]
         app.controller.discover_models = discover_models  # type: ignore[method-assign]
         app.controller.model_access_warning = model_access_warning  # type: ignore[method-assign]
         await app.push_screen(ModelSetupScreen())
@@ -1301,6 +1305,11 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
         await pilot.pause()
         assert setup.query_one("#model-secret", Input).display is False
         assert setup.query_one("#discover-models", Button).display is True
+        switch = setup.query_one("#model-thinking", Button)
+        assert switch.display is True and "hidden" in str(switch.label)
+        assert await pilot.click("#model-thinking") is True
+        await pilot.pause()
+        assert thinking["shown"] is True and "shown" in str(switch.label)
         setup.query_one("#model-base-url", Input).value = "us-east-1"
         assert setup.query_one("#model-profile", Input).display is True
         setup.query_one("#model-profile", Input).value = "prod-sso"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import Mapping
 
 from ...._json import FrozenJsonObject, canonical_json
@@ -201,3 +202,73 @@ def _invalid_continuation() -> ModelProviderError:
         ProviderErrorCode.INVALID_REQUEST,
         "Bedrock reasoning continuation metadata is malformed",
     )
+
+
+_THINKING_OPEN = "<thinking>"
+_THINKING_CLOSE = "</thinking>"
+_THINKING = re.compile(r"<thinking>(.*?)(?:</thinking>|\Z)", re.DOTALL)
+# Kept in message metadata so the TUI can show it on request; bounded.
+THINKING_METADATA_KEY = "thinking"
+_MAX_THINKING_CHARACTERS = 8_000
+
+
+def split_thinking(text: str) -> tuple[str, list[str]]:
+    """Separate <thinking>…</thinking> text a model wrote into its answer.
+
+    Nova v1 writes its chain of thought this way whenever tools are offered,
+    and AWS documents no switch for it. An unclosed tag runs to the end.
+    """
+
+    thoughts = [match.strip() for match in _THINKING.findall(text) if match.strip()]
+    return _THINKING.sub("", text).strip(), thoughts
+
+
+def bounded_thinking(thoughts: list[str]) -> list[str]:
+    kept: list[str] = []
+    remaining = _MAX_THINKING_CHARACTERS
+    for thought in thoughts:
+        if remaining <= 0:
+            break
+        kept.append(thought[:remaining])
+        remaining -= len(kept[-1])
+    return kept
+
+
+class ThinkingFilter:
+    """Hold back streamed <thinking> text; return only answer text."""
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._inside = False
+
+    def feed(self, fragment: str) -> str:
+        self._pending += fragment
+        visible: list[str] = []
+        while self._pending:
+            tag = _THINKING_CLOSE if self._inside else _THINKING_OPEN
+            index = self._pending.find(tag)
+            if index >= 0:
+                if not self._inside:
+                    visible.append(self._pending[:index])
+                self._pending = self._pending[index + len(tag) :]
+                self._inside = not self._inside
+                continue
+            # Keep a suffix that could be the start of a split tag.
+            keep = next(
+                (
+                    size
+                    for size in range(min(len(tag) - 1, len(self._pending)), 0, -1)
+                    if tag.startswith(self._pending[-size:])
+                ),
+                0,
+            )
+            ready = self._pending[: len(self._pending) - keep]
+            if not self._inside:
+                visible.append(ready)
+            self._pending = self._pending[len(ready) :]
+            break
+        return "".join(visible)
+
+    def flush(self) -> str:
+        rest, self._pending = self._pending, ""
+        return "" if self._inside else rest

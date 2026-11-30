@@ -111,6 +111,9 @@ class ProviderDefinition:
     # Platform identity routes that can name a local profile: turns the name
     # typed in setup into the credential document saved in the keychain.
     profile_credential: Callable[[str], str] | None = None
+    # The adapter moves thinking a model writes out of its answers, so setup
+    # offers to show it.
+    separates_thinking: bool = False
 
     def reasoning_efforts_for(self, model: str | None) -> tuple[str, ...]:
         if model is None:
@@ -453,6 +456,7 @@ PROVIDER_DEFINITIONS = (
         endpoint_template="https://bedrock-runtime.{region}.amazonaws.com",
         model_discovery=_BedrockDiscovery(),
         profile_credential=_bedrock_profile_credential,
+        separates_thinking=True,
     ),
 )
 

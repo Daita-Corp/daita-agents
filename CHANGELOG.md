@@ -15,6 +15,11 @@
   used. A route can name an AWS profile, such as an SSO profile; the name is
   saved in the OS keychain like an API key, so the home format is unchanged.
   See [Amazon Bedrock](docs/AMAZON_BEDROCK.md).
+- **Model thinking is kept out of answers.** Amazon Nova v1 models write
+  their reasoning as `<thinking>` text whenever tools are available. Bedrock
+  answers now leave it out, while streaming and in the saved conversation, and
+  keep it beside the answer. The **Model thinking** switch in Bedrock model
+  setup shows it above each answer; it is hidden by default.
 - **Model validation leaves room for a short preamble.** Setup's validation
   call now allows 256 output tokens instead of 16 for models without
   reasoning, so a model that writes a sentence before calling the validation

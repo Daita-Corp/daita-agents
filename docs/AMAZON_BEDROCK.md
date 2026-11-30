@@ -99,6 +99,24 @@ Validating may start an AWS Marketplace subscription for that model, or be
 refused. Some models also need account-level access from AWS. If validation
 says the account can't call the model, pick another one or contact AWS.
 
+## Model thinking
+
+Some models write out their reasoning before answering. Amazon Nova Lite, Pro
+and Micro (the first-generation Nova models) write it as `<thinking>…</thinking>`
+text whenever tools are available, which is on every Daita run. AWS has no
+setting to turn this off. Claude and Nova 2 models return reasoning separately.
+
+Daita keeps that thinking out of the answer, both while it streams and in the
+saved conversation, and stores it alongside the answer instead. To see it, open
+model setup (`/model`), choose **Amazon Bedrock**, and select **Model thinking:
+hidden** to switch it to **shown**: each answer then shows a "Thinking:" note
+above it. Select it again to hide it. The switch takes effect at once, without
+saving the model, and applies to every agent on this computer.
+
+The model writes its thinking either way, so it still counts as output tokens
+and AWS bills for it. For less of it, choose a Nova 2 model over a
+first-generation Nova model.
+
 ## IAM policy
 
 The identity Daita uses needs these actions:

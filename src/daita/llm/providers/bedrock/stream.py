@@ -27,7 +27,7 @@ from .._fields import (
     required_text as _required_text,
     safe_structural_token as _safe_structural_token,
 )
-from .messages import plain_reasoning_block
+from .messages import ThinkingFilter, plain_reasoning_block
 
 if TYPE_CHECKING:
     from .adapter import BedrockProvider, _BedrockRuntimeClient
@@ -91,6 +91,7 @@ async def decode_converse_stream(
     stop_reason: str | None = None
     usage_value: object | None = None
     tool_count = 0
+    thinking = ThinkingFilter()
     source = native_events(lambda: _open_events(client, arguments))
     async with attempt.stream(source) as native_stream:
         while True:
@@ -143,8 +144,11 @@ async def decode_converse_stream(
                             index, _StreamedBlock("text")
                         ).fragments.append(text)
                         if text:
+                            # Hidden thinking still proves the model is working.
                             attempt.progress(text)
-                            yield ModelTextDelta(text)
+                            visible = thinking.feed(text)
+                            if visible:
+                                yield ModelTextDelta(visible)
                     elif "toolUse" in delta:
                         tool_block = blocks.get(index)
                         fragment = _field(delta["toolUse"], "input")
@@ -189,6 +193,8 @@ async def decode_converse_stream(
 
         if stop_reason is None:
             raise _malformed(provider, "terminal_completion_missing", None)
+        if rest := thinking.flush():
+            yield ModelTextDelta(rest)
         try:
             parts = _ResponseParts(provider)
             for index in sorted(blocks):

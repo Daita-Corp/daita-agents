@@ -435,6 +435,7 @@ def project_transcript(
     run_id: str,
     tool_pairs: ToolPairs,
     tools_expanded: bool = False,
+    show_thinking: bool = False,
 ) -> tuple[TranscriptBlock, ...]:
     """Project one run; ``tool_pairs`` is its executed evidence, in call order."""
 
@@ -459,6 +460,21 @@ def project_transcript(
                     TranscriptBlock("user", f"{run_id}:user:{len(blocks)}", text)
                 )
         elif message.role is MessageRole.ASSISTANT:
+            if show_thinking:
+                thinking = _saved_thinking(message.provider_metadata)
+                if thinking:
+                    blocks.append(
+                        TranscriptBlock(
+                            "notice",
+                            f"{run_id}:thinking:{len(blocks)}",
+                            sanitize_terminal_text(
+                                f"Thinking: {thinking}",
+                                maximum=MAX_RENDER_CHARACTERS,
+                                preserve_lines=True,
+                                fallback="",
+                            ),
+                        )
+                    )
             text_parts = [
                 getattr(block, "text", "")
                 for block in message.content
@@ -514,11 +530,21 @@ def project_transcript(
     return tuple(blocks)
 
 
+def _saved_thinking(metadata: Mapping[str, object]) -> str:
+    """Join the thinking an adapter kept apart from a model's answer."""
+
+    value = metadata.get("thinking")
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        return ""
+    return "\n\n".join(item for item in value if isinstance(item, str) and item)
+
+
 def project_conversation(
     runs: Sequence[ConversationRun],
     *,
     tool_pairs: Mapping[str, ToolPairs],
     tools_expanded: bool = False,
+    show_thinking: bool = False,
 ) -> tuple[TranscriptBlock, ...]:
     """Project every persisted run in one conversation in turn order.
 
@@ -533,6 +559,7 @@ def project_conversation(
                 run_id=run.transcript.run.id,
                 tool_pairs=tool_pairs[run.transcript.run.id],
                 tools_expanded=tools_expanded,
+                show_thinking=show_thinking,
             )
         )
         if run.result is not None and run.result.kind is not LoopExitKind.COMPLETED:
