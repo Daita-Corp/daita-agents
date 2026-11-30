@@ -1147,6 +1147,28 @@ class CatalogDataView:
             return None
         return registration.adapter_id
 
+    async def source_outbound_sensitivity(
+        self, agent_id: str, source_id: str
+    ) -> ModelSensitivity | None:
+        """The most sensitive request a person allowed this source to receive.
+
+        Only sources that send model-written requests outward store one; any
+        other source, or a missing or unknown value, answers None.
+        """
+
+        registration = await self._sources.load_source(agent_id, source_id)
+        if (
+            registration is None
+            or registration.id != source_id
+            or not self._available(registration, agent_id)
+        ):
+            return None
+        value = registration.configuration.get("maximum_outbound_sensitivity")
+        try:
+            return None if not isinstance(value, str) else ModelSensitivity(value)
+        except ValueError:
+            return None
+
     async def source_schemas(self, agent_id: str, source_id: str) -> tuple[str, ...]:
         """The source's configured schemas in search order; empty when it has none."""
 

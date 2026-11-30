@@ -31,6 +31,8 @@ from . import (
     EffectReceipt,
     EffectResolutionDecision,
     FolderSource,
+    HttpAuth,
+    HttpSource,
     LocalFileAccess,
     LocalWorkspace,
     LoopLimits,
@@ -242,6 +244,32 @@ def build_parser() -> argparse.ArgumentParser:
         default="require",
     )
     attach.add_argument("--source-name")
+    attach.add_argument("--url", help="HTTP API base URL (attach http)")
+    attach.add_argument(
+        "--auth",
+        choices=tuple(item.value for item in HttpAuth),
+        default=HttpAuth.NONE.value,
+        help="how the HTTP API credential is sent",
+    )
+    attach.add_argument(
+        "--auth-name", help="header or query parameter that carries the credential"
+    )
+    attach.add_argument(
+        "--secret-ref", help="HTTP API credential: env:NAME or keychain:ACCOUNT"
+    )
+    attach.add_argument(
+        "--post-path",
+        action="append",
+        dest="post_paths",
+        help="HTTP API path that may take a read-style POST; repeat for more",
+    )
+    attach.add_argument(
+        "--download-host",
+        action="append",
+        dest="download_hosts",
+        help="other host the API links files on (GET only, no credential)",
+    )
+    attach.add_argument("--requests-per-minute", type=int, default=60)
 
     sources = commands.add_parser("sources", help="list attached sources")
     sources.add_argument("name")
@@ -1709,7 +1737,7 @@ async def _execute(args: argparse.Namespace) -> object:
 
 def _source_from_attach_args(
     args: argparse.Namespace,
-) -> SQLiteSource | PostgreSQLSource | FolderSource:
+) -> SQLiteSource | PostgreSQLSource | FolderSource | HttpSource:
     if args.kind == "sqlite":
         if args.path is None:
             raise ValueError("attach sqlite requires a path")
@@ -1718,6 +1746,24 @@ def _source_from_attach_args(
         if args.path is None:
             raise ValueError("attach folder requires a path")
         return FolderSource(args.path, name=args.source_name)
+    if args.kind == "http":
+        if args.path is None or args.url is None:
+            raise ValueError("attach http requires a download folder path and --url")
+        return HttpSource(
+            args.url,
+            args.path.expanduser().absolute(),
+            name=args.source_name,
+            credential=(
+                None
+                if args.secret_ref is None
+                else SecretReference.parse(args.secret_ref)
+            ),
+            auth=HttpAuth(args.auth),
+            auth_name=args.auth_name,
+            post_paths=tuple(args.post_paths or ()),
+            download_hosts=tuple(args.download_hosts or ()),
+            requests_per_minute=args.requests_per_minute,
+        )
     if args.kind != "postgresql":
         raise ValueError(f"attach {args.kind} has no command-line form")
     if args.path is not None:

@@ -8,6 +8,7 @@ from hashlib import sha256
 from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject, canonical_json
+from ...adapters.http import HttpFetchError
 from ...adapters.local_file_query import LocalFileQueryError
 from ...adapters.local_workspace import LocalWorkspaceError
 from ...adapters.registry import SourceOperation, SourceTypeRegistry
@@ -75,6 +76,8 @@ TEXT_READ_CAPABILITY_ID = "data.read_text"
 TEXT_READ_OUTPUT_KIND = "data.read_text_result"
 PATH_QUERY_CAPABILITY_ID = "data.query_files"
 PATH_QUERY_OUTPUT_KIND = "data.query_files_result"
+FETCH_CAPABILITY_ID = "data.fetch"
+FETCH_OUTPUT_KIND = "data.fetch_result"
 # Folder-source reads whose results carry their own binding provenance.
 SOURCE_FILE_CAPABILITY_IDS = frozenset(
     {FILE_SEARCH_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID, PATH_QUERY_CAPABILITY_ID}
@@ -112,8 +115,11 @@ _CAPABILITY_OPERATIONS = {
     FILE_SEARCH_CAPABILITY_ID: SourceOperation.FILE_SEARCH,
     TEXT_READ_CAPABILITY_ID: SourceOperation.TEXT_READ,
     PATH_QUERY_CAPABILITY_ID: SourceOperation.PATH_QUERY,
+    FETCH_CAPABILITY_ID: SourceOperation.FETCH,
     **{item: SourceOperation.RELATIONAL_WRITE for item in _WRITE_CAPABILITIES},
 }
+# Results that carry their own classification and binding provenance.
+_SELF_CLASSIFIED_CAPABILITIES = SOURCE_FILE_CAPABILITY_IDS | {FETCH_CAPABILITY_ID}
 # Combined-query inputs each need SQL_READ or TABULAR_READ, checked per input.
 _SOURCE_CAPABILITIES = frozenset().union(
     _CATALOG_CAPABILITIES,
@@ -223,6 +229,10 @@ class DataDomainCatalog(ReadScopedCatalogReader, RelationalWriteScopeReader, Pro
         self, agent_id: str, source_id: str
     ) -> tuple[str, ...]: ...
 
+    async def source_outbound_sensitivity(
+        self, agent_id: str, source_id: str
+    ) -> ModelSensitivity | None: ...
+
     async def source_read_access(
         self, agent_id: str, source_ids: tuple[str, ...]
     ) -> Mapping[str, frozenset[str] | None]: ...
@@ -272,6 +282,7 @@ class DataCapabilityDomain:
         combined_query_available: bool = False,
         source_files_available: bool = False,
         path_query_available: bool = False,
+        fetch_available: bool = False,
         write_backends: Mapping[str, WriteDescriber] | None = None,
     ) -> None:
         if declarations.domain_owner_id != self.domain_owner_id:
@@ -286,6 +297,8 @@ class DataCapabilityDomain:
             expected_ids -= {FILE_SEARCH_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID}
         if not path_query_available:
             expected_ids -= {PATH_QUERY_CAPABILITY_ID}
+        if not fetch_available:
+            expected_ids -= {FETCH_CAPABILITY_ID}
         if declared_ids != expected_ids:
             raise ValueError(
                 "data declarations must exactly match supported native capabilities"
@@ -457,6 +470,8 @@ class DataCapabilityDomain:
             arguments = await self._prepare_combined_query(run, call, arguments)
         if capability.id in SOURCE_FILE_CAPABILITY_IDS:
             arguments = await self._prepare_source_file_call(run, capability, arguments)
+        if capability.id == FETCH_CAPABILITY_ID:
+            arguments = await self._prepare_fetch(run, arguments, request_sensitivity)
         if capability.id in _RELATIONAL_READ_CAPABILITIES:
             arguments = await self._validate_sql(
                 run,
@@ -674,6 +689,8 @@ class DataCapabilityDomain:
             return CapabilityFailure(error.code, error.message, error.details)
         if isinstance(error, LocalFileQueryError):
             return CapabilityFailure(error.code, error.message, error.details)
+        if isinstance(error, HttpFetchError):
+            return CapabilityFailure(error.code, error.message, error.details)
         return None
 
     async def _prepare_source_file_call(
@@ -736,6 +753,75 @@ class DataCapabilityDomain:
             access = await self._read_access_in_run(run, source_id)
             if access is not None:
                 prepared["_resource_ids"] = tuple(sorted(access))
+        return FrozenJsonObject.from_mapping(prepared)
+
+    async def _prepare_fetch(
+        self,
+        run: RunInput,
+        arguments: FrozenJsonObject,
+        request_sensitivity: ModelSensitivity,
+    ) -> FrozenJsonObject:
+        """Bind one API fetch before any network I/O.
+
+        A fetch adds files to the source, so the run must be able to read all of
+        it; and what the request carries must fit the most sensitive data the
+        person allowed this API to receive.
+        """
+
+        source_id = cast(str, arguments["source_id"])
+        adapter_id = await self._catalog.source_adapter_id(run.agent_id, source_id)
+        if adapter_id is None or not self._source_types.supports(
+            adapter_id, SourceOperation.FETCH
+        ):
+            raise CapabilityInputError(
+                "source_operation_unsupported",
+                "The selected source is not an API source.",
+                {"source_id": source_id},
+            )
+        if ("path" in arguments) == ("url" in arguments):
+            raise CapabilityInputError(
+                "fetch_target_invalid",
+                "api_fetch takes exactly one of path or url.",
+            )
+        if arguments.get("method", "GET") == "POST" and "url" in arguments:
+            raise CapabilityInputError(
+                "post_not_declared",
+                "A POST must name one of the source's declared paths, not a url.",
+            )
+        if "body" in arguments and arguments.get("method", "GET") != "POST":
+            raise CapabilityInputError(
+                "fetch_body_invalid", "Only a POST takes a body."
+            )
+        if await self._read_access_in_run(run, source_id) is not None:
+            raise CapabilityInputError(
+                "fetch_requires_full_read",
+                "Fetching needs permission to read this whole source in this run.",
+                {"source_id": source_id},
+                recovery=ToolRecovery(
+                    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+                    "The person must allow reading the whole source.",
+                ),
+            )
+        ceiling = await self._catalog.source_outbound_sensitivity(
+            run.agent_id, source_id
+        )
+        if ceiling is None or request_sensitivity.routing_rank > ceiling.routing_rank:
+            raise CapabilityInputError(
+                "fetch_outbound_sensitivity_exceeded",
+                "This conversation holds data more sensitive than this API may "
+                "receive, so no request is sent.",
+                {
+                    "effective_sensitivity": request_sensitivity.value,
+                    "maximum_sensitivity": None if ceiling is None else ceiling.value,
+                },
+                recovery=ToolRecovery(
+                    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+                    "Fetch in a conversation without the more sensitive data, or "
+                    "the person can raise the source's outbound limit.",
+                ),
+            )
+        prepared = arguments.to_dict()
+        prepared["_adapter_id"] = adapter_id
         return FrozenJsonObject.from_mapping(prepared)
 
     async def _read_access_in_run(
@@ -1307,7 +1393,7 @@ class DataCapabilityDomain:
         arguments: FrozenJsonObject,
         output: ToolOutput,
     ) -> ToolOutput:
-        if capability.id in SOURCE_FILE_CAPABILITY_IDS:
+        if capability.id in _SELF_CLASSIFIED_CAPABILITIES:
             if output.sensitivity is None or not output.sensitivity_provenance:
                 raise CapabilityInputError(
                     "result_classification_unavailable",

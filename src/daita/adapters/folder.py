@@ -328,7 +328,7 @@ class FolderResourceAdapter:
             return SourceHealth(
                 agent_id=self._registration.agent_id,
                 source_id=self._registration.id,
-                adapter_id=FOLDER_ADAPTER_ID,
+                adapter_id=self._registration.adapter_id,
                 healthy=not self._closed and revision is not None,
                 checked_at=checked_at,
                 source_revision=revision,
@@ -677,11 +677,28 @@ async def _describe(
 class FolderBackend:
     """Serve every folder operation for the session and attached folders."""
 
-    def __init__(self, context: SourceBackendContext) -> None:
+    def __init__(
+        self,
+        context: SourceBackendContext,
+        *,
+        adapter_id: str = FOLDER_ADAPTER_ID,
+        folder_of: Callable[[SourceRegistration], FolderSource] | None = None,
+    ) -> None:
+        """Serve one source type whose data is a contained local folder.
+
+        ``folder_of`` maps a stored registration of ``adapter_id`` to the folder
+        it reads; only the built-in folder type also serves the session folder.
+        """
+
         self._store = context.store
         self._home = context.home
-        self._session = context.session_workspace
-        self._session_source_id = context.session_source_id
+        live = adapter_id == FOLDER_ADAPTER_ID
+        self._session = context.session_workspace if live else None
+        self._session_source_id = context.session_source_id if live else None
+        self._adapter_id = adapter_id
+        self._folder_of = (
+            folder_source_from_registration if folder_of is None else folder_of
+        )
         self._clock = context.clock
         self._attached: dict[str, LocalWorkspaceBackend] = {}
         self._lock = asyncio.Lock()
@@ -703,13 +720,13 @@ class FolderBackend:
         if (
             registration is None
             or registration.detached_at is not None
-            or registration.adapter_id != FOLDER_ADAPTER_ID
+            or registration.adapter_id != self._adapter_id
             or self._home is None
         ):
             raise LocalWorkspaceError(
                 "workspace_unavailable", "The folder source is unavailable."
             )
-        source = folder_source_from_registration(registration)
+        source = self._folder_of(registration)
         async with self._lock:
             if self._closed:
                 raise LocalWorkspaceError(
@@ -725,6 +742,12 @@ class FolderBackend:
                 )
                 self._attached[source_id] = backend
         return backend, source
+
+    async def attached_folder(self, agent_id: str, source_id: str) -> FolderSource:
+        """The admitted folder of one stored source, after its root checks."""
+
+        _, source = await self._attached_backend(agent_id, source_id)
+        return source
 
     async def _path_admission(
         self,
@@ -1088,13 +1111,13 @@ class FolderBackend:
         if (
             registration is None
             or not registration.active
-            or registration.adapter_id != FOLDER_ADAPTER_ID
+            or registration.adapter_id != self._adapter_id
             or self._home is None
         ):
             raise ResourceAdapterError(
                 source_id, "folder_unavailable", "The folder source is unavailable."
             )
-        source = folder_source_from_registration(registration)
+        source = self._folder_of(registration)
         try:
             backend = await LocalWorkspaceBackend.open(
                 source.workspace(),

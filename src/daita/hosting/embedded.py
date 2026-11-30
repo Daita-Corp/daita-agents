@@ -166,6 +166,7 @@ from ..domains.data import (
     source_file_declarations,
 )
 from ..domains.data.controller import DATA_DOMAIN_OWNER_ID
+from ..domains.data.fetch import fetch_declarations
 from ..domains.data.key_read import (
     KeyEndpoint,
     KeyRead,
@@ -1503,6 +1504,15 @@ class EmbeddedAgent:
             if source_backends[SourceOperation.FILE_SEARCH]
             else None
         )
+        api_fetch = (
+            fetch_declarations(
+                identity.id,
+                source_backends[SourceOperation.FETCH],
+                request_refresh=request_refresh,
+            )
+            if source_backends[SourceOperation.FETCH]
+            else None
+        )
         memory_lock = asyncio.Lock()
         skill_lock = asyncio.Lock()
         available_sources = tuple(
@@ -1589,6 +1599,7 @@ class EmbeddedAgent:
             relational_export,
             relational_write,
             source_files,
+            api_fetch,
         )
         memory_declarations = _domain_declarations(MEMORY_DOMAIN_OWNER_ID, memory)
         skill_declaration_bundle = _domain_declarations(SKILL_DOMAIN_OWNER_ID, skills)
@@ -1617,6 +1628,7 @@ class EmbeddedAgent:
                 capability.id == PATH_QUERY_CAPABILITY_ID
                 for capability in relational_query.capabilities
             ),
+            fetch_available=api_fetch is not None,
             write_backends=source_backends[SourceOperation.RELATIONAL_WRITE],
         )
         skill_domain = SkillCapabilityDomain(
@@ -1717,6 +1729,7 @@ class EmbeddedAgent:
             *(relational_export.executors if relational_export is not None else ()),
             *relational_write.executors,
             *(source_files.executors if source_files is not None else ()),
+            *(api_fetch.executors if api_fetch is not None else ()),
             *memory.executors,
             *skills.executors,
             *semantics.executors,

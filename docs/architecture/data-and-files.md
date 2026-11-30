@@ -207,9 +207,9 @@ no wake time.
 freshness checks, and I/O. One composed `SourceTypeRegistry` per agent maps each
 `adapter_id` to its factory, credential fields, read capacity, SQL dialect and
 operation backends, and its `SourceFreshness` (probe interval bounds and the full-check period). `SourceOperation` names those backends: `SQL_READ`,
-`TABULAR_READ`, `TABULAR_EXPORT`, `PROFILE`, `RELATIONAL_WRITE`, `FILE_SEARCH`, `TEXT_READ`, `PATH_QUERY`, `LIVE_LOOKUP` and `CHANGE_PROBE`;
-every operation except `TABULAR_READ`, `FILE_SEARCH`, `TEXT_READ`, `LIVE_LOOKUP` and
-`CHANGE_PROBE`
+`TABULAR_READ`, `TABULAR_EXPORT`, `PROFILE`, `RELATIONAL_WRITE`, `FILE_SEARCH`, `TEXT_READ`, `PATH_QUERY`, `LIVE_LOOKUP`, `CHANGE_PROBE` and `FETCH`;
+every operation except `TABULAR_READ`, `FILE_SEARCH`, `TEXT_READ`, `LIVE_LOOKUP`,
+`CHANGE_PROBE` and `FETCH`
 requires an SQL dialect the read policy in `domains/data/sql` supports, checked at registration.
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
@@ -382,6 +382,46 @@ A native write in a scheduled or job run asks a person at the time, exactly as a
 foreground write does; the card carries the routine or job title. Full request
 sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
 a statement's own `RETURNING`, chunking, automatic retry and replay are not supported.
+
+## HTTP API sources
+
+The `http` source type (`adapters/http.py`) is a person-declared API plus a
+download folder. Its registration stores the base URL, the folder, the auth
+mode and the credential as a `SecretReference` URI (`credential_ref`, a declared
+credential field), the read-style POST paths, the GET-only download hosts, a
+per-source request pace and `maximum_outbound_sensitivity`. It adds no stored
+record shape: an HTTP source is an ordinary `SourceRegistration`, and its
+catalog rows are the folder's FOLDER and FILE resources.
+
+Every operation except `FETCH` is the folder backend over the download folder:
+`FolderBackend` takes an `adapter_id` and a `folder_of` mapping, and only the
+built-in folder type serves the session folder. Discovery, probes, path
+admission and private-state refusal are therefore exactly the attached-folder
+rules. The type is registered only with local file authority, like folders.
+
+`FETCH` backs `api_fetch` (`data.fetch`, `domains/data/fetch.py`), a READ
+capability. The data domain binds it before any I/O: the source must declare
+`FETCH`, the call names exactly one of `path` or `url`, a POST names a path and
+a body needs a POST, the run must read the whole source (a fetch adds files),
+and the run's request sensitivity must not exceed the source's
+`maximum_outbound_sensitivity`, the same rule as an MCP binding's outbound
+ceiling. The backend then rechecks the stored read scope and admits the target
+from the stored registration only: the base host under its path, or a
+download host over https; a POST only on a declared path. Redirects are
+followed by hand, at most five, each target admitted again; a redirected POST
+is never resent. The credential is resolved at the backend, sent only to the
+base host, and scrubbed from error excerpts; results and receipts carry the URL
+without it.
+
+The response streams to a private partial file in the folder (descriptor
+relative, `O_NOFOLLOW`, `O_EXCL`) under the response limit, then is linked to
+its final name, which never overwrites. `records_path` keeps the exact JSON
+beside an NDJSON file of its records; a ZIP keeps the archive and extracts its
+data members under the extraction limits. A `.fetch` receipt beside the first
+file records the URL, method, body hash, status, content type, time and each
+file's hash. The result is self-classified with the source's sensitivity and
+labeled `untrusted_external_data`. After a fetch the executor asks the keeper to
+read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 
 ## Local computer files and artifacts
 

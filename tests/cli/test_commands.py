@@ -23,6 +23,8 @@ from daita import (
     ApprovalDecision,
     ApprovalRequest,
     FolderSource,
+    HttpAuth,
+    HttpSource,
     PostgreSQLSource,
     Skill,
     SkillSummary,
@@ -490,6 +492,49 @@ def test_attach_parser_builds_folder_source(tmp_path: Path):
     assert isinstance(source, FolderSource)
     assert Path(source.root) == tmp_path
     assert source.name == "Drop"
+
+
+def test_attach_parser_builds_http_source(tmp_path: Path):
+    args = cli.build_parser().parse_args(
+        [
+            "attach",
+            "atlas",
+            "http",
+            str(tmp_path / "downloads"),
+            "--url",
+            "https://api.usaspending.gov/api/v2/",
+            "--auth",
+            "header",
+            "--auth-name",
+            "X-Api-Key",
+            "--secret-ref",
+            "env:SPENDING_API_KEY",
+            "--post-path",
+            "/bulk_download/awards/",
+            "--download-host",
+            "files.usaspending.gov",
+            "--source-name",
+            "USAspending",
+        ]
+    )
+
+    source = cli._source_from_attach_args(args)
+
+    assert isinstance(source, HttpSource)
+    assert source.base_url == "https://api.usaspending.gov/api/v2"
+    assert Path(source.folder) == tmp_path / "downloads"
+    assert source.auth is HttpAuth.HEADER and source.auth_name == "X-Api-Key"
+    assert source.credential == SecretReference.environment("SPENDING_API_KEY")
+    assert source.post_paths == ("/bulk_download/awards/",)
+    assert source.download_hosts == ("files.usaspending.gov",)
+    assert source.name == "USAspending"
+
+
+def test_attach_http_requires_a_folder_and_url(tmp_path: Path):
+    args = cli.build_parser().parse_args(["attach", "atlas", "http", str(tmp_path)])
+
+    with pytest.raises(ValueError, match="requires a download folder path and --url"):
+        cli._source_from_attach_args(args)
 
 
 def test_sources_lists_catalog_status_beside_the_existing_keys() -> None:

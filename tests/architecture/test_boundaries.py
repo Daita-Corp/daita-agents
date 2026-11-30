@@ -348,7 +348,10 @@ def test_local_workspace_backend_is_explicit_and_conditionally_composed():
     assert "SessionFolderSource.for_workspace(identity.id, workspace)" in compose_text
     assert "session_workspace=workspace_backend" in compose_text
     assert "SourceTypeRegistry(source_types, local_files=not hosted)" in compose_text
-    assert "relational_write,\n            source_files,\n        )" in compose_text
+    assert (
+        "relational_write,\n            source_files,\n            api_fetch,\n        )"
+        in compose_text
+    )
 
 
 def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
@@ -725,6 +728,8 @@ def test_public_surface_is_focused():
         "OutcomeReference",
         "OutcomeState",
         "FolderSource",
+        "HttpAuth",
+        "HttpSource",
         "PostgreSQLSource",
         "RelationalWriteReadiness",
         "RelationalWriteScope",
@@ -982,6 +987,7 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
 _FOLDER_LITERAL_FILES = frozenset(
     {
         "adapters/folder.py",  # folder adapter owns its adapter id
+        "adapters/http.py",  # HTTP source's "folder" configuration key
         "adapters/registry.py",  # built-in SourceType registration
         "catalog/models.py",  # ResourceKind.FOLDER resource vocabulary
         "cli.py",  # per-type `daita attach` flow

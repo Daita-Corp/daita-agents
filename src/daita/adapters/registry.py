@@ -41,6 +41,8 @@ class SourceOperation(str, Enum):
     LIVE_LOOKUP = "live_lookup"
     # A cheap read that says whether the catalog may be out of date.
     CHANGE_PROBE = "change_probe"
+    # One bounded request to a declared API whose response the source saves.
+    FETCH = "fetch"
 
 
 # Operations whose validation and execution depend on the type's SQL dialect.
@@ -50,6 +52,7 @@ _SQL_OPERATIONS = frozenset(SourceOperation) - {
     SourceOperation.TEXT_READ,
     SourceOperation.LIVE_LOOKUP,
     SourceOperation.CHANGE_PROBE,
+    SourceOperation.FETCH,
 }
 
 
@@ -294,8 +297,17 @@ def _postgresql_read_capacity(host_capacity: HostCapacityLimits) -> int:
     return host_capacity.postgresql_read_capacity
 
 
+def _http_operations(
+    context: SourceBackendContext,
+) -> Mapping[SourceOperation, object]:
+    from .http import http_backends
+
+    return http_backends(context)
+
+
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
     from .folder import folder_source_from_registration
+    from .http import http_source_from_registration
     from .postgresql import postgresql_source_from_registration
     from .sqlite import sqlite_source_from_registration
 
@@ -357,6 +369,28 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                         }
                     ),
                     create_backends=_folder_operations,
+                    freshness=SourceFreshness(5.0, 300.0, _DAY),
+                ),
+                # An API whose responses are saved to, and read from, a folder.
+                SourceType(
+                    adapter_id="http",
+                    label="HTTP API",
+                    from_registration=http_source_from_registration,
+                    credential_fields=("credential_ref",),
+                    read_capacity=_folder_read_capacity,
+                    sql_dialect="duckdb",
+                    operations=frozenset(
+                        {
+                            SourceOperation.SQL_READ,
+                            SourceOperation.PATH_QUERY,
+                            SourceOperation.FILE_SEARCH,
+                            SourceOperation.TEXT_READ,
+                            SourceOperation.LIVE_LOOKUP,
+                            SourceOperation.CHANGE_PROBE,
+                            SourceOperation.FETCH,
+                        }
+                    ),
+                    create_backends=_http_operations,
                     freshness=SourceFreshness(5.0, 300.0, _DAY),
                 ),
             )
