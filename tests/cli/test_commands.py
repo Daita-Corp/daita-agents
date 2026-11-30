@@ -223,6 +223,13 @@ def test_current_parser_keeps_the_existing_one_shot_surface_green():
                 "--schema",
                 "--ssl-mode",
                 "--source-name",
+                "--url",
+                "--auth",
+                "--auth-name",
+                "--secret-ref",
+                "--post-path",
+                "--download-host",
+                "--requests-per-minute",
             }
         ),
     )
