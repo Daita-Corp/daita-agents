@@ -205,6 +205,12 @@ def _data(block: ToolResultBlock) -> dict[str, Any]:
     return cast(dict[str, Any], _plain(block)["data"])
 
 
+def _thawed(result: Any) -> dict[str, Any]:
+    """A backend result's data as plain JSON values."""
+
+    return cast(dict[str, Any], thaw_json(result.data))
+
+
 async def _results(agent: Agent, run_id: str) -> dict[str, ToolResultBlock]:
     transcript = await agent.transcript(run_id)
     return {
@@ -477,8 +483,8 @@ async def test_redirects_downloads_zips_and_errors(tmp_path: Path, api: _Api) ->
                 agent_id=agent.id, run_id="run", source_id=source.id, **values
             )
 
-        moved = await backend.fetch(request(path="/moved"))
-        paths = {item["path"]: item for item in moved.data["files"]}
+        moved = _thawed(await backend.fetch(request(path="/moved")))
+        paths = {item["path"]: item for item in moved["files"]}
         assert any(path.endswith(".zip") for path in paths)
         extracted = [item for item in paths.values() if item["format"] == "csv"]
         assert len(extracted) == 2
@@ -487,8 +493,10 @@ async def test_redirects_downloads_zips_and_errors(tmp_path: Path, api: _Api) ->
         # The download host never receives the credential.
         assert api.seen[-1]["key"] is None
 
-        table = await backend.fetch(request(path="/table.csv", save_as="tables/ab"))
-        assert table.data["files"][0]["path"] == "tables/ab.csv"
+        table = _thawed(
+            await backend.fetch(request(path="/table.csv", save_as="tables/ab"))
+        )
+        assert table["files"][0]["path"] == "tables/ab.csv"
         with pytest.raises(HttpFetchError) as exists:
             await backend.fetch(request(path="/table.csv", save_as="tables/ab.csv"))
         assert exists.value.code == "file_exists"
