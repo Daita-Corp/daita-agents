@@ -756,6 +756,9 @@ class OpenAIResponsesProvider:
         except ModelProviderError:
             raise
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            if _cut_at_output_cap(response, status):
+                # The cap cut a tool call's arguments short; the reply is not malformed.
+                raise _output_limit() from error
             raise _OpenAIResponseDecodeFailure("response_item_invalid") from error
 
         try:
@@ -782,17 +785,9 @@ class OpenAIResponsesProvider:
             finish_reason = FinishReason.LENGTH
         elif normalized_text is not None:
             finish_reason = FinishReason.STOP
+        elif _cut_at_output_cap(response, status):
+            raise _output_limit()
         else:
-            incomplete_details = _field(response, "incomplete_details", None)
-            incomplete_reason = _optional_text(
-                _field(incomplete_details, "reason", None),
-                "incomplete reason",
-            )
-            if status == "incomplete" and incomplete_reason == "max_output_tokens":
-                raise ModelProviderError(
-                    ProviderErrorCode.OUTPUT_LIMIT,
-                    "OpenAI exhausted the output token limit",
-                )
             raise _OpenAIResponseDecodeFailure("terminal_content_missing")
 
         try:
@@ -1026,13 +1021,15 @@ def _normalize_error(error: Exception) -> ModelProviderError:
         or "timeout" in name
     ):
         normalized = ProviderErrorCode.TIMEOUT
+    elif quota_failure:
+        # OpenAI sends exhausted credits as a 429, but waiting cannot restore them.
+        normalized = ProviderErrorCode.BILLING_ERROR
     elif status in {401, 403} or "authentication" in name or "permission" in name:
         normalized = ProviderErrorCode.AUTHENTICATION_ERROR
     elif (
         status == 429
         or "ratelimit" in name
         or "rate_limit" in name
-        or quota_failure
         or code in {"rate_limit_error", "rate_limit_exceeded", "slow_down"}
     ):
         normalized = ProviderErrorCode.RATE_LIMIT_ERROR
@@ -1074,7 +1071,9 @@ def _normalize_error(error: Exception) -> ModelProviderError:
 def _code_from_provider_value(value: str | None) -> ProviderErrorCode:
     if value in {"authentication_error", "invalid_api_key", "permission_denied"}:
         return ProviderErrorCode.AUTHENTICATION_ERROR
-    if value in _QUOTA_ERROR_CODES or value in {
+    if value in _QUOTA_ERROR_CODES:
+        return ProviderErrorCode.BILLING_ERROR
+    if value in {
         "rate_limit_error",
         "rate_limit_exceeded",
         "slow_down",
@@ -1120,6 +1119,19 @@ def _openai_failure_diagnostic(
             if response_id is None
             else "sha256:" + sha256(response_id.encode("utf-8")).hexdigest()
         ),
+    )
+
+
+def _cut_at_output_cap(response: object, status: str | None) -> bool:
+    details = _safe_field(response, "incomplete_details")
+    return status == "incomplete" and (
+        _safe_field(details, "reason") == "max_output_tokens"
+    )
+
+
+def _output_limit() -> ModelProviderError:
+    return ModelProviderError(
+        ProviderErrorCode.OUTPUT_LIMIT, "OpenAI exhausted the output token limit"
     )
 
 

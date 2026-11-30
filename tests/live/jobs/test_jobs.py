@@ -42,6 +42,7 @@ _LIMITS = LoopLimits(
     max_wall_time_seconds=600,
     max_estimated_cost_usd=cost_cap(Decimal("1.00"), _MODEL),
 )
+_TINY_OUTPUT_TOKENS = int(os.environ.get("DAITA_LIVE_JOBS_TINY_OUTPUT_TOKENS", "200"))
 _TWO_PARTS = (
     "Compare the orders and the refunds tables. These are two independent "
     "parts: hand each table's summary (row count and total amount) to its own "
@@ -56,8 +57,15 @@ def _api_key() -> str:
     return key
 
 
-def _provider() -> tuple[Any, Any]:
-    return live_provider(_MODEL, api_key=_api_key, max_output_tokens=4_096)
+def _provider(
+    max_output_tokens: int = 4_096, reasoning_effort: str | None = None
+) -> tuple[Any, Any]:
+    return live_provider(
+        _MODEL,
+        api_key=_api_key,
+        max_output_tokens=max_output_tokens,
+        reasoning_effort=reasoning_effort,
+    )
 
 
 def _sales_database(path: Path) -> None:
@@ -70,8 +78,14 @@ def _sales_database(path: Path) -> None:
             """)
 
 
-async def _sales_agent(root: Path, name: str) -> tuple[Agent, Callable[[], Any]]:
-    profile, provider = _provider()
+async def _sales_agent(
+    root: Path,
+    name: str,
+    *,
+    max_output_tokens: int = 4_096,
+    reasoning_effort: str | None = None,
+) -> tuple[Agent, Callable[[], Any]]:
+    profile, provider = _provider(max_output_tokens, reasoning_effort)
     database = root / "sales.db"
     root.mkdir(parents=True, exist_ok=True)
     _sales_database(database)
@@ -215,6 +229,39 @@ async def test_live_job_asks_and_uses_the_answer(
         assert done.run_count >= 2
         assert [item.text for item in done.answers] == ["The refunds table, please."]
         assert done.final_summary and "7.5" in done.final_summary, done.final_summary
+    finally:
+        await agent.close()
+
+
+async def test_live_job_cut_off_by_the_output_cap_continues_instead_of_failing(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    # A cap this small cuts off the model's first reply, so that run ends at the
+    # cap and the job must carry on in a new run. Without reasoning (OpenAI's
+    # "none"), the cut lands in the tool call or text rather than the reasoning.
+    agent, _open = await _sales_agent(
+        tmp_path / "root",
+        "live-output-cap",
+        max_output_tokens=_TINY_OUTPUT_TOKENS,
+        reasoning_effort="none" if _MODEL.startswith("openai:") else None,
+    )
+    try:
+        job = await agent.start_job(_TWO_PARTS)
+        seen = await wait_for_job(
+            agent,
+            job.job_id,
+            lambda current: current.run_count >= 2
+            or current.state is not JobState.RUNNING,
+            timeout=_JOB_TIMEOUT,
+        )
+        await agent.cancel_job(job.job_id)
+        runs = await agent.conversation_runs(job.job_id)
+        reasons = [run.result.reason for run in runs if run.result is not None]
+        _record(record_property, seen)
+        record_property("run_end_reasons", reasons)
+        assert seen.failure_code is None, seen.failure_code
+        assert seen.run_count >= 2, seen.state
+        assert {"output_limit", "model_output_limit"} & set(reasons), reasons
     finally:
         await agent.close()
 

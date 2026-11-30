@@ -74,6 +74,7 @@ from .models import (
     LoopExitKind,
     LoopLimits,
     RunInput,
+    RunOrigin,
     ToolBatchCertainty,
     ToolBatchInterruption,
     ToolBatchOutcome,
@@ -892,6 +893,7 @@ class AgentLoop:
                             new_warnings=tuple(
                                 item for item in warnings if item not in noted_warnings
                             ),
+                            job_continues=run.origin is RunOrigin.JOB,
                         )
                         noted_warnings.update(warnings)
                     tool_message = CanonicalMessage(

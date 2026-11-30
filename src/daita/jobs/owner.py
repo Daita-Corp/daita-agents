@@ -57,6 +57,7 @@ from .models import (
 JOB_INBOX_SENSITIVITY = ModelSensitivity.RESTRICTED
 _LIMIT_QUESTION = "The job reached its limits. Raise them and continue?"
 _CONFLICT_RETRIES = 8
+_OPEN_ITEMS = frozenset({ChecklistStatus.PENDING, ChecklistStatus.IN_PROGRESS})
 
 
 class JobStore(Protocol):
@@ -454,14 +455,20 @@ class JobOwner:
         failure_code: str | None = None,
         final_text: str | None = None,
         sensitivity: ModelSensitivity = ModelSensitivity.PUBLIC,
+        refund_run: bool = False,
     ) -> Job | None:
-        """Charge one main run and apply its outcome; ``done`` delivers it."""
+        """Charge one main run and apply its outcome; ``done`` delivers it.
+
+        ``refund_run`` gives back the run ``begin_run`` counted, for a run the
+        provider refused rather than one the job spent.
+        """
 
         def change(job: Job) -> Job | None:
             if job.current_run_id != run_id:
                 return None
             charged = replace(
                 job,
+                run_count=job.run_count - 1 if refund_run else job.run_count,
                 tokens_used=job.tokens_used + tokens,
                 sensitivity=_higher(job.sensitivity, sensitivity),
                 updated_at=max(self._clock(), job.updated_at),
@@ -469,6 +476,10 @@ class JobOwner:
             if job.state is not JobState.RUNNING or state is None:
                 return charged
             if state is JobState.DONE:
+                if any(item.status in _OPEN_ITEMS for item in job.checklist):
+                    # A reply with open items ends only this run; the next run
+                    # sees them and this reply as the previous run's message.
+                    return charged
                 return replace(
                     charged,
                     state=JobState.DONE,

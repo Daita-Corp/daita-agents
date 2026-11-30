@@ -1696,6 +1696,7 @@ class EmbeddedAgent:
                 scope_names=lambda agent_id, scope: run_scope_names(
                     data_view, agent_id, scope
                 ),
+                transcript_loader=store.load,
             )
         )
         base_domains = (
@@ -2108,6 +2109,9 @@ class EmbeddedAgent:
             machine_scope=machine_run_scope,
             subrun_scope=subrun_scope,
             load_transcript=store.load,
+            list_artifacts=lambda conversation_id, limit: artifact_store.list_refs(
+                conversation_id=conversation_id, limit=limit, newest_first=True
+            ),
             model_routes=model_routes,
             per_run_max_tokens=limits.max_total_tokens,
             per_run_max_cost_usd=limits.max_estimated_cost_usd,

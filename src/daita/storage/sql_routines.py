@@ -1012,11 +1012,11 @@ def finalize_occurrence(
         charged_tokens = result.usage.total_tokens
         charged_cost = estimate.amount_usd or Decimal("0")
         dollar_capped = scope.per_run_max_cost_usd is not None
-        # A provider quota rejection bills nothing for the rejected request.
-        rate_limited = (
-            result.kind is LoopExitKind.FAILED
-            and result.reason == ProviderErrorCode.RATE_LIMIT_ERROR.value
-        )
+        # A rate-limit or out-of-credits rejection bills nothing for the request.
+        rate_limited = result.kind is LoopExitKind.FAILED and result.reason in {
+            ProviderErrorCode.RATE_LIMIT_ERROR.value,
+            ProviderErrorCode.BILLING_ERROR.value,
+        }
         # Without a dollar ceiling, an unpriced route (a subscription or a
         # model with no price schedule) is complete when it reported tokens.
         unpriced_with_known_tokens = (

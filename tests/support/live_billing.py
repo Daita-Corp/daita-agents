@@ -102,6 +102,7 @@ def live_provider(
     api_key: Callable[[], str],
     max_output_tokens: int,
     require_streaming: bool = False,
+    reasoning_effort: str | None = None,
 ) -> tuple[ModelProfile, ManagedModelProvider]:
     """Construct one reviewed live provider for the selected billing mode.
 
@@ -119,13 +120,17 @@ def live_provider(
         if require_streaming and not profile.supports_streaming:
             pytest.fail(f"{selected} does not have reviewed streaming support")
         return profile, create_llm_provider(
-            selected, api_key=api_key(), max_output_tokens=output
+            selected,
+            api_key=api_key(),
+            max_output_tokens=output,
+            reasoning_effort=reasoning_effort,
         )
     return profile, create_llm_provider(
         selected,
         subscription_credential=_stored_credential(),
         credential_updater=_store_credential,
         max_output_tokens=output,
+        reasoning_effort=reasoning_effort,
     )
 
 

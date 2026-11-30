@@ -57,7 +57,7 @@ from ...loop.analysis import (
     ProgrammaticReadBroker,
     ProgrammaticReadResult,
 )
-from ...loop.models import RunInput, RunOrigin
+from ...loop.models import RunInput, RunOrigin, Transcript
 from ...loop.session import RunSession
 from ...observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 from ...scope import EffectiveSourceScope
@@ -134,9 +134,11 @@ class AnalysisCapabilityDomain:
         scope_names: (
             Callable[[str, EffectiveSourceScope], Awaitable[Mapping[str, str]]] | None
         ) = None,
+        transcript_loader: Callable[[str], Awaitable[Transcript]] | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._scope_names = scope_names
+        self._transcript_loader = transcript_loader
         self._evidence_owner = evidence_owner
         self._artifacts = artifacts
         self._limits = limits
@@ -383,6 +385,24 @@ class AnalysisCapabilityDomain:
             and scope.allows(self.declarations.capabilities[0])
         )
 
+    async def _saved_by_same_job(self, run: RunInput, artifact_id: object) -> bool:
+        """A job's runs hand data to each other through the artifacts they save."""
+
+        scope = run.execution_scope
+        if (
+            scope is None
+            or scope.job_id is None
+            or self._artifacts is None
+            or self._transcript_loader is None
+        ):
+            return False
+        try:
+            ref = await self._artifacts.find_ref(str(artifact_id))
+            maker = (await self._transcript_loader(ref.run_id)).run.execution_scope
+        except (ArtifactError, KeyError):
+            return False
+        return maker is not None and maker.job_id == scope.job_id
+
     def normalize_arguments(
         self, capability: Capability, arguments: Mapping[str, object]
     ) -> Mapping[str, object]:
@@ -423,14 +443,17 @@ class AnalysisCapabilityDomain:
             )
         inputs: object = arguments.get("inputs", {})
         if run.origin is not RunOrigin.USER and isinstance(inputs, Mapping):
-            if any(
-                isinstance(value, Mapping) and value.get("kind") == "artifact"
-                for value in inputs.values()
-            ):
-                raise CapabilityInputError(
-                    "analysis_input_not_admitted",
-                    "Scheduled analysis accepts only current-run read results, not retained artifact inputs.",
-                )
+            for value in inputs.values():
+                if (
+                    isinstance(value, Mapping)
+                    and value.get("kind") == "artifact"
+                    and not await self._saved_by_same_job(run, value.get("artifact_id"))
+                ):
+                    raise CapabilityInputError(
+                        "analysis_input_not_admitted",
+                        "Scheduled analysis accepts only current-run read results "
+                        "and artifacts saved by runs of the same job.",
+                    )
         if len(str(arguments["code"]).encode()) > self._limits.code_bytes:
             raise CapabilityInputError(
                 "analysis_code_limited",
