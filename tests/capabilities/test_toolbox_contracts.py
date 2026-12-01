@@ -202,6 +202,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             "job_list",
             "routine_list",
             "skill_view",
+            "url_fetch",
         }
         for name in registry.tool_names:
             view, capability, owner = registry.resolve_tool_owner(name)
@@ -209,7 +210,11 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             assert view.presentation.load_mode in ToolLoadMode
             assert view.presentation.text_trust is ToolTextTrust.CODE
             assert owner
-            if capability.operational_effect is not OperationalEffect.NONE:
+            # Only an approved access change may be pinned.
+            if capability.operational_effect not in {
+                OperationalEffect.NONE,
+                OperationalEffect.CHANGE_INFRASTRUCTURE,
+            }:
                 assert view.presentation.load_mode is ToolLoadMode.ON_DEMAND
             assert (view.presentation.load_mode is ToolLoadMode.PINNED) == (
                 name in expected_pinned

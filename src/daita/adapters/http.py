@@ -1042,6 +1042,143 @@ class HttpFetchBackend:
             ) from None
 
 
+URL_FETCH_MAX_BYTES = 128 * 1024
+
+
+def url_fetch_host(url: str) -> str:
+    """The host a keyless ``url_fetch`` of ``url`` reaches, or HttpFetchError."""
+
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises on an invalid port
+    except ValueError:
+        raise HttpFetchError("fetch_url_invalid", "The URL is not valid.") from None
+    host = (parts.hostname or "").lower()
+    if not host or parts.username is not None or parts.password is not None:
+        raise HttpFetchError(
+            "fetch_url_invalid", "The URL must name a host and carry no credentials."
+        )
+    if not (
+        parts.scheme == "https" or (parts.scheme == "http" and host in _LOOPBACK_HOSTS)
+    ):
+        raise HttpFetchError(
+            "fetch_url_invalid", "The URL must use https (http only on loopback)."
+        )
+    return host
+
+
+async def fetch_url_text(
+    url: str,
+    *,
+    max_bytes: int = URL_FETCH_MAX_BYTES,
+    limits: HttpFetchLimits | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, object]:
+    """GET one keyless URL and return its text body, cut to ``max_bytes``.
+
+    Redirects stay on the URL's host: another host needs its own approval.
+    """
+
+    import httpx
+
+    from .._version import __version__
+
+    limits = HttpFetchLimits() if limits is None else limits
+    host = url_fetch_host(url)
+    current = urlunsplit(urlsplit(url)._replace(fragment=""))
+    headers = {"Accept": _ACCEPT, "User-Agent": f"daita-agents/{__version__}"}
+    timeout = httpx.Timeout(
+        limits.read_timeout_seconds, connect=limits.connect_timeout_seconds
+    )
+    try:
+        async with (
+            asyncio.timeout(limits.max_fetch_seconds),
+            httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=False,
+                transport=transport,
+                trust_env=transport is None,
+            ) as client,
+        ):
+            for _ in range(_MAX_REDIRECTS + 1):
+                request = client.build_request("GET", current, headers=headers)
+                response = await client.send(request, stream=True)
+                try:
+                    status = response.status_code
+                    if status in _REDIRECTS:
+                        location = urljoin(
+                            current, response.headers.get("location", "")
+                        )
+                        if url_fetch_host(location) != host:
+                            raise HttpFetchError(
+                                "fetch_redirect_not_allowed",
+                                "The URL redirected to another host; fetch that "
+                                "URL to ask the person about it.",
+                                {"location": location},
+                            )
+                        current = location
+                        continue
+                    if status >= 400:
+                        raise HttpFetchError(
+                            "fetch_http_status",
+                            f"The URL answered HTTP {status}.",
+                            {
+                                "status": status,
+                                "body_excerpt": await _excerpt(
+                                    response, limits.max_error_excerpt_bytes
+                                ),
+                            },
+                        )
+                    media_type = (
+                        response.headers.get("content-type", "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
+                    if not (
+                        media_type.startswith("text/")
+                        or media_type.endswith(("json", "xml"))
+                        or _response_format(media_type, current)
+                        in {"json", "csv", "tsv", "ndjson"}
+                    ):
+                        raise HttpFetchError(
+                            "fetch_response_not_text",
+                            "The response is not text. Connect the API as a source "
+                            "to download files.",
+                            {"content_type": media_type},
+                        )
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > max_bytes:
+                            break
+                    return {
+                        "url": current,
+                        "status": status,
+                        "content_type": media_type,
+                        "body": bytes(body[:max_bytes]).decode(
+                            "utf-8", errors="replace"
+                        ),
+                        "truncated": len(body) > max_bytes,
+                        "trust_classification": "untrusted_external_data",
+                    }
+                finally:
+                    await response.aclose()
+            raise HttpFetchError(
+                "fetch_redirect_invalid", "The URL redirected too many times."
+            )
+    except TimeoutError:
+        raise HttpFetchError(
+            "fetch_timeout", "The URL did not answer within the fetch time limit."
+        ) from None
+    except httpx.HTTPError as error:
+        raise HttpFetchError(
+            "fetch_connection_failed",
+            "The URL could not be reached.",
+            {"reason": type(error).__name__},
+        ) from None
+
+
 def _authorize(
     source: HttpSource, secret: str, headers: dict[str, str], url: str
 ) -> str:
@@ -1529,6 +1666,9 @@ __all__ = [
     "HttpFetchError",
     "HttpFetchLimits",
     "HttpSource",
+    "URL_FETCH_MAX_BYTES",
+    "fetch_url_text",
     "http_folder_of",
     "http_source_from_registration",
+    "url_fetch_host",
 ]

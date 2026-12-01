@@ -2364,8 +2364,14 @@ class CapabilityRegistry:
                 if capability_id not in self._capabilities:
                     raise ValueError(f"missing capability: {capability_id}")
                 capability = self._capabilities[capability_id]
+                # An approved access change (no receipt) may be pinned so a
+                # plain request reaches it; every other effect loads on demand.
                 if (
-                    capability.operational_effect is not OperationalEffect.NONE
+                    capability.operational_effect
+                    not in {
+                        OperationalEffect.NONE,
+                        OperationalEffect.CHANGE_INFRASTRUCTURE,
+                    }
                     and view.presentation.load_mode is not ToolLoadMode.ON_DEMAND
                 ):
                     raise ValueError(f"effectful tool must be on demand: {view.name}")

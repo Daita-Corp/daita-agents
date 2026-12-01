@@ -1,4 +1,4 @@
-"""The agent connects a source a person asks for, with their approval and key."""
+"""The agent reaches an API a person names: url_fetch, or source_connect with a key."""
 
 from __future__ import annotations
 
@@ -47,6 +47,12 @@ def api() -> Iterator[tuple[str, list[str | None]]]:
 
         def do_GET(self) -> None:
             seen.append(self.headers.get("X-Api-Key"))
+            if self.path.endswith("/moved"):
+                self.send_response(302)
+                self.send_header("Location", "https://elsewhere.example/data")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             body = json.dumps({"results": [{"amount": 5}, {"amount": 7}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -146,7 +152,8 @@ async def test_one_request_connects_the_api_and_continues_with_it(
                 _stop("The awards total 12."),
             )
         )
-        result = await agent.run(f"Use {base} with my key and total the awards.")
+        request_text = f"Use {base} with my key and total the awards."
+        result = await agent.run(request_text)
         assert result.kind is LoopExitKind.COMPLETED, result.reason
         assert result.final_text == "The awards total 12."
 
@@ -165,6 +172,8 @@ async def test_one_request_connects_the_api_and_continues_with_it(
         assert seen == [_KEY]
         runs = await agent.conversation_runs(result.conversation_id)
         assert len(runs) == 2
+        # The follow-up run carries the person's own words, nothing written for them.
+        assert [run.transcript.run.message for run in runs] == [request_text] * 2
         for run in runs:
             assert _KEY not in repr(run.transcript)
         first = await _blocks(agent, runs[0].result.run_id)  # type: ignore[union-attr]
@@ -297,12 +306,109 @@ async def test_a_plain_request_reaches_the_tools_without_searching(
             for block in message.content
         )
 
-    # Connecting has an effect, so it stays on demand but is named in the prompt.
+    # A keyless URL is one pinned tool away; connecting a keyed API is named.
+    assert "url_fetch" in {tool.name for tool in before.tools}
+    assert "call url_fetch" in prompt(before)
     assert "toolbox_load source_connect" in prompt(before)
     assert "source_connect" not in {tool.name for tool in before.tools}
     # Reading an attached API is a read, so it is callable outright.
     assert "api_fetch" not in {tool.name for tool in before.tools}
     assert "api_fetch" in {tool.name for tool in after.tools}
+
+
+async def test_a_url_path_is_not_mistaken_for_a_key(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def deny(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.DENY
+
+    provider = ToolboxAwareMockModelProvider((), provider_id="mock:connect")
+    agent = await _agent(tmp_path, provider, MemoryKeychain(), deny)
+    try:
+        connect = {
+            **_CONNECT,
+            "settings": {
+                **_CONNECT["settings"],
+                "url": f"{api[0]}/v2/references/toptier_agencies",
+            },
+        }
+        provider.replace_script((_call("c", "source_connect", connect), _stop("ok")))
+        await agent.run("Connect it.")
+        assert len(asked) == 1
+    finally:
+        await agent.close()
+
+
+async def test_url_fetch_reads_a_keyless_api_in_the_same_run(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    base, seen = api
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    provider = MockModelProvider(
+        (
+            _call("a", "url_fetch", {"url": f"{base}/awards?page=1"}),
+            _call("b", "url_fetch", {"url": f"{base}/awards?page=2"}),
+            _stop("The awards total 24."),
+        ),
+        provider_id="mock:connect",
+    )
+    agent = await _agent(tmp_path, provider, MemoryKeychain(), approve)
+    try:
+        result = await agent.run(f"Total the awards at {base}/awards.")
+        assert result.final_text == "The awards total 24."
+        # One card for the host covers the second page.
+        (card,) = asked
+        assert card.tool_name == "url_fetch"
+        assert card.arguments.to_dict()["host"] == "127.0.0.1"
+        assert len(seen) == 2
+        blocks = await _blocks(agent, result.run_id)
+        for call_id in ("a", "b"):
+            data = blocks[call_id].output.to_dict()["data"]
+            assert json.loads(data["body"])["results"][1]["amount"] == 7
+        # Nothing was attached, and there was no follow-up run.
+        sources = await agent.list_sources()
+        assert not [item for item in sources if item.adapter_id == "http"]
+        assert len(await agent.conversation_runs(result.conversation_id)) == 1
+    finally:
+        await agent.close()
+
+
+async def test_url_fetch_refuses_keys_and_other_hosts_before_reaching_them(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    base, seen = api
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    provider = MockModelProvider(
+        (
+            _call("k", "url_fetch", {"url": f"{base}/awards?api_key={_KEY}"}),
+            _call("r", "url_fetch", {"url": f"{base}/moved"}),
+            _stop("ok"),
+        ),
+        provider_id="mock:connect",
+    )
+    agent = await _agent(tmp_path, provider, MemoryKeychain(), approve)
+    try:
+        result = await agent.run("Read it.")
+        blocks = await _blocks(agent, result.run_id)
+        assert "url_secret_in_query" in repr(blocks["k"].output)
+        # The redirect left the approved host, so it was not followed.
+        assert "fetch_redirect_not_allowed" in repr(blocks["r"].output)
+        assert len(asked) == 1 and len(seen) == 1
+    finally:
+        await agent.close()
 
 
 def test_machine_runs_never_see_the_tool() -> None:

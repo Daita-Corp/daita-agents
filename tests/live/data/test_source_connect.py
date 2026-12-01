@@ -1,11 +1,11 @@
-"""Authorized live-model coverage for ``source_connect``.
+"""Authorized live-model coverage for reaching an API a person names.
 
-One live ``Agent.run`` from a single request: "use this API with my key and
-total it". The model declares the API with ``source_connect``, the approval
-card takes the key privately, the request continues in a follow-up run that
-fetches and totals the data, and the key never reaches the model. Declaration
-checks, secret handling and the hand-off are deterministic contracts in
-``tests/data/test_source_connect.py``.
+"Use this API with my key and total it": the model declares the API with
+``source_connect``, the approval card takes the key privately, the request
+continues in a follow-up run that fetches and totals the data, and the key never
+reaches the model. A keyless API named in plain words is read with ``url_fetch``
+in the same run. Declaration checks, secret handling and the hand-off are
+deterministic contracts in ``tests/data/test_source_connect.py``.
 """
 
 from __future__ import annotations
@@ -201,7 +201,7 @@ async def test_live_model_connects_an_api_from_one_request_and_uses_it(
 async def test_live_model_reaches_a_keyless_api_from_plain_words(
     tmp_path: Path, api: _Api
 ) -> None:
-    """The wording names no tool, key or endpoint; the model must still connect."""
+    """The wording names no tool or key; the model must still reach the API."""
 
     api.open = True
     asked: list[ApprovalRequest] = []
@@ -238,8 +238,11 @@ async def test_live_model_reaches_a_keyless_api_from_plain_words(
             await provider.close()
 
     assert result.kind is LoopExitKind.COMPLETED, result.reason
-    (card,) = [item for item in asked if item.tool_name == "source_connect"]
-    assert card.secret_label is None
+    # A person allowed the read; url_fetch asks once for the host, however
+    # many pages it reads.
+    assert asked
+    assert len([item for item in asked if item.tool_name == "url_fetch"]) <= 1
+    assert all(item.secret_label is None for item in asked)
     assert api.keys
     assert result.final_text is not None
     assert _TOTAL in result.final_text.replace(",", "")

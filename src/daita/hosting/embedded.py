@@ -423,8 +423,8 @@ _MAX_DISCOVERED_AGENTS = 100
 MACHINE_RUN_EXCLUDED_OWNERS = frozenset(
     {ROUTINE_DOMAIN_OWNER_ID, JOB_DOMAIN_OWNER_ID, SOURCE_CONNECT_DOMAIN_OWNER_ID}
 )
-# A run's sources are fixed when it starts; each connected source hands the
-# request to one follow-up run, at most this many times per request.
+# A run's sources are fixed when it starts (invariant 6); after source_connect
+# the person's request runs again with the new source, at most this many times.
 _MAX_CONNECT_CONTINUATIONS = 2
 
 
@@ -434,14 +434,6 @@ def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
     if origin is RunOrigin.JOB:
         return MACHINE_RUN_EXCLUDED_OWNERS
     return MACHINE_RUN_EXCLUDED_OWNERS | {JOB_RUN_DOMAIN_OWNER_ID}
-
-
-def _continuation_message(connected: list[SourceRegistration]) -> str:
-    names = ", ".join(f'"{item.display_name}"' for item in connected)
-    return (
-        f"[Automatic follow-up] {names} is now connected. Continue my request "
-        "above using it."
-    )
 
 
 _CREDENTIAL_CLEANUP_TIMEOUT_SECONDS = 1.0
@@ -1715,6 +1707,7 @@ class EmbeddedAgent:
             else SourceConnectDomain(
                 _domain_declarations(SOURCE_CONNECT_DOMAIN_OWNER_ID, source_connect),
                 registry,
+                source_connect.approved_hosts,
             )
         )
         if model is not None and context_builder is None:
@@ -2604,23 +2597,25 @@ class EmbeddedAgent:
             files_only=files_only,
             caller_principal_id=caller_principal_id,
         )
-        for _ in range(_MAX_CONNECT_CONTINUATIONS):
-            connected = self._connected_in_run.pop(result.run_id, [])
-            if not connected or result.kind is not LoopExitKind.COMPLETED:
-                break
-            # The new source exists only from the next run on: continue there.
-            result = await self._run(
-                _continuation_message(connected),
-                conversation_id=result.conversation_id,
-                source_scope_ids=(
-                    source_scope_ids + tuple(item.id for item in connected)
-                    if source_scope_ids
-                    else ()
-                ),
-                files_only=False,
-                caller_principal_id=caller_principal_id,
-            )
-        self._connected_in_run.pop(result.run_id, None)
+        try:
+            for _ in range(_MAX_CONNECT_CONTINUATIONS):
+                connected = self._connected_in_run.pop(result.run_id, [])
+                if not connected or result.kind is not LoopExitKind.COMPLETED:
+                    break
+                # The person's own request again, in a run that has the source.
+                result = await self._run(
+                    message,
+                    conversation_id=result.conversation_id,
+                    source_scope_ids=(
+                        source_scope_ids + tuple(item.id for item in connected)
+                        if source_scope_ids
+                        else ()
+                    ),
+                    files_only=False,
+                    caller_principal_id=caller_principal_id,
+                )
+        finally:
+            self._connected_in_run.pop(result.run_id, None)
         return result
 
     async def learn(

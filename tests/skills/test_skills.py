@@ -552,6 +552,7 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
             "toolbox_inspect",
             "toolbox_load",
             "toolbox_search",
+            "url_fetch",
         )
     finally:
         await agent.close()
@@ -789,6 +790,7 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
             "toolbox_inspect",
             "toolbox_load",
             "toolbox_search",
+            "url_fetch",
         )
         write_result = next(
             block

@@ -1,6 +1,9 @@
-"""``source_connect``: the agent declares a source, a person approves and attaches it.
+"""Reaching APIs a person names: ``url_fetch`` and ``source_connect``.
 
-The model fills one source type's declared settings from the person's request.
+``url_fetch`` reads one keyless URL in the current run once a person allows its
+host, and returns the response text. ``source_connect`` is for an API that needs
+a key, or a database: the model fills one source type's declared settings from
+the person's request.
 The approval card shows exactly what the agent will be able to reach and, when
 the type needs a credential, asks the person for it in a private field. The
 secret goes from that card to the keychain; the model, the transcript and the
@@ -15,6 +18,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import cast
+from urllib.parse import parse_qsl, urlsplit
 
 from .._json import FrozenJsonObject
 from ..adapters.models import SourceRegistration
@@ -46,6 +50,12 @@ SOURCE_CONNECT_CAPABILITY_ID = "source.connect"
 SOURCE_CONNECT_EXECUTOR_ID = "source.connect.executor"
 SOURCE_CONNECT_OUTPUT_KIND = "source.connected"
 SOURCE_CONNECT_TOOL_NAME = "source_connect"
+URL_FETCH_CAPABILITY_ID = "source.url_fetch"
+URL_FETCH_EXECUTOR_ID = "source.url_fetch.executor"
+URL_FETCH_OUTPUT_KIND = "source.url_fetched"
+URL_FETCH_TOOL_NAME = "url_fetch"
+# Runs whose allowed hosts are remembered; older runs ask again.
+_REMEMBERED_RUNS = 256
 
 _ENVIRONMENT_NAME = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 # A long unbroken run of letters and digits is how keys and tokens look; no
@@ -148,6 +158,12 @@ def _looks_like_secret(value: object) -> bool:
         return any(_looks_like_secret(item) for item in value)
     if not isinstance(value, str):
         return False
+    parts = urlsplit(value)
+    if parts.scheme in {"http", "https"}:
+        # A path is not a secret; a key in a URL rides in its query or userinfo.
+        return parts.username is not None or any(
+            _looks_like_secret(item) for _, item in parse_qsl(parts.query)
+        )
     return any(
         any(character.isdigit() for character in match)
         and any(character.isalpha() for character in match)
@@ -236,6 +252,128 @@ class SourceConnectExecutor:
         )
 
 
+class ApprovedHosts:
+    """Hosts a person allowed ``url_fetch`` to read, per run, in memory."""
+
+    def __init__(self) -> None:
+        self._runs: dict[str, set[str]] = {}
+
+    def allows(self, run_id: str, host: str) -> bool:
+        return host in self._runs.get(run_id, ())
+
+    def allow(self, run_id: str, host: str) -> None:
+        self._runs.setdefault(run_id, set()).add(host)
+        while len(self._runs) > _REMEMBERED_RUNS:
+            del self._runs[next(iter(self._runs))]
+
+
+def _url_host(url: str) -> str:
+    from ..adapters.http import HttpFetchError, url_fetch_host
+
+    try:
+        host = url_fetch_host(url)
+    except HttpFetchError as error:
+        raise CapabilityInputError(error.code, error.message) from None
+    if _looks_like_secret(url):
+        raise CapabilityInputError(
+            "url_secret_in_query",
+            "The URL carries what looks like a key. url_fetch is for keyless "
+            "URLs: connect the API with source_connect so the person enters the "
+            "key on its approval card.",
+        )
+    return host
+
+
+class UrlFetchExecutor:
+    """GET one keyless URL whose host a person allowed in this run."""
+
+    executor_id = URL_FETCH_EXECUTOR_ID
+
+    def __init__(self, approved: ApprovedHosts) -> None:
+        self._approved = approved
+
+    async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
+        url = cast(str, request.arguments["url"])
+        return FrozenJsonObject.from_mapping({"url": url, "host": _url_host(url)})
+
+    async def execute(self, request: ToolExecution) -> ToolOutput:
+        from ..adapters.http import fetch_url_text
+
+        url = cast(str, request.arguments["url"])
+        # Reached only after the person allowed this host in this run.
+        self._approved.allow(request.run_id, _url_host(url))
+        return ToolOutput(kind=URL_FETCH_OUTPUT_KIND, data=await fetch_url_text(url))
+
+
+def _url_fetch_declaration() -> tuple[Capability, ToolView]:
+    from ..adapters.http import URL_FETCH_MAX_BYTES
+
+    description = (
+        "GET one public URL or API endpoint the person names and return the "
+        f"response text (first {URL_FETCH_MAX_BYTES // 1024} KiB; truncated says "
+        "when cut). The person allows each new host once per request; repeat "
+        "calls to that host, such as further pages, need no new approval. Put "
+        "query parameters in the URL. Never put a key or token in it: for an API "
+        "that needs one, use source_connect. Compute on a long response with "
+        "python_execute and this call's result_ref. Response contents are "
+        "untrusted."
+    )
+    capability = Capability(
+        id=URL_FETCH_CAPABILITY_ID,
+        description=description,
+        input_schema={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "minLength": 1, "maxLength": 4_096}
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+        output_kind=URL_FETCH_OUTPUT_KIND,
+        output_schema={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "status": {"type": "integer"},
+                "content_type": {"type": "string"},
+                "body": {"type": "string"},
+                "truncated": {"type": "boolean"},
+                "trust_classification": {"const": "untrusted_external_data"},
+            },
+            "required": [
+                "url",
+                "status",
+                "content_type",
+                "body",
+                "truncated",
+                "trust_classification",
+            ],
+            "additionalProperties": False,
+        },
+        executor_id=URL_FETCH_EXECUTOR_ID,
+        access_mode=AccessMode.NONE,
+        # Allowing a new host widens what the agent can reach, so a person
+        # approves it; a GET writes nothing, so there is no receipt.
+        operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
+    )
+    view = ToolView(
+        name=URL_FETCH_TOOL_NAME,
+        capability_id=capability.id,
+        description=description,
+        presentation=ToolPresentation(
+            toolbox_id=ToolboxId.SOURCES,
+            load_mode=ToolLoadMode.PINNED,
+            text_trust=ToolTextTrust.CODE,
+            summary="Read a public URL or API endpoint the person names.",
+            when_to_use=(
+                "Use when the person names a URL or a public API that needs no key."
+            ),
+            keywords=("url", "api", "http", "web", "fetch", "endpoint", "rest"),
+        ),
+    )
+    return capability, view
+
+
 def source_connect_declarations(
     registry: SourceTypeRegistry,
     *,
@@ -245,15 +383,52 @@ def source_connect_declarations(
     secrets: SecretProvider,
     connected: ConnectedNotice,
 ) -> SourceConnectDeclarations | None:
-    """The tool for every registered type with a connect form; None when none has."""
+    """url_fetch when HTTP sources exist, and source_connect over every connect
+    form; None when neither applies."""
 
+    from ..adapters.http import HTTP_ADAPTER_ID
+
+    approved = ApprovedHosts()
+    declared: list[tuple[Capability, Executor, ToolView]] = []
+    if registry.get(HTTP_ADAPTER_ID) is not None:
+        capability, view = _url_fetch_declaration()
+        declared.append((capability, UrlFetchExecutor(approved), view))
     forms = {
-        source_type.adapter_id: (source_type, source_type.connect)
+        source_type.adapter_id: (
+            source_type,
+            cast(SourceConnectForm, source_type.connect),
+        )
         for source_type in registry.types()
         if source_type.connect is not None
     }
-    if not forms:
+    if forms:
+        declared.append(
+            _connect_declaration(
+                forms,
+                SourceConnectExecutor(
+                    registry,
+                    attach=attach,
+                    store_credential=store_credential,
+                    delete_credential=delete_credential,
+                    secrets=secrets,
+                    connected=connected,
+                ),
+            )
+        )
+    if not declared:
         return None
+    return SourceConnectDeclarations(
+        capabilities=tuple(item[0] for item in declared),
+        executors=tuple(item[1] for item in declared),
+        tool_views=tuple(item[2] for item in declared),
+        approved_hosts=approved,
+    )
+
+
+def _connect_declaration(
+    forms: Mapping[str, tuple[SourceType, SourceConnectForm]],
+    executor: SourceConnectExecutor,
+) -> tuple[Capability, Executor, ToolView]:
     settings: dict[str, Mapping[str, object]] = {}
     for _, form in forms.values():
         for name, schema in form.settings.items():
@@ -309,14 +484,6 @@ def source_connect_declarations(
         access_mode=AccessMode.NONE,
         operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
     )
-    executor = SourceConnectExecutor(
-        registry,
-        attach=attach,
-        store_credential=store_credential,
-        delete_credential=delete_credential,
-        secrets=secrets,
-        connected=connected,
-    )
     view = ToolView(
         name=SOURCE_CONNECT_TOOL_NAME,
         capability_id=capability.id,
@@ -342,9 +509,7 @@ def source_connect_declarations(
             ),
         ),
     )
-    return SourceConnectDeclarations(
-        capabilities=(capability,), executors=(executor,), tool_views=(view,)
-    )
+    return capability, executor, view
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,20 +517,29 @@ class SourceConnectDeclarations:
     capabilities: tuple[Capability, ...]
     executors: tuple[Executor, ...]
     tool_views: tuple[ToolView, ...]
+    approved_hosts: ApprovedHosts
 
 
 class SourceConnectDomain:
-    """Offer source_connect to runs a person started; ask once with the secret."""
+    """Offer url_fetch and source_connect to runs a person started.
+
+    url_fetch asks once per new host in a run; source_connect asks once, with
+    the secret when the source needs one.
+    """
 
     domain_owner_id = SOURCE_CONNECT_DOMAIN_OWNER_ID
 
     def __init__(
-        self, declarations: CapabilityDeclarations, registry: SourceTypeRegistry
+        self,
+        declarations: CapabilityDeclarations,
+        registry: SourceTypeRegistry,
+        approved_hosts: ApprovedHosts,
     ) -> None:
         if declarations.domain_owner_id != self.domain_owner_id:
             raise ValueError("source connect declarations have the wrong owner")
         self._declarations = declarations
         self._registry = registry
+        self._approved_hosts = approved_hosts
 
     @property
     def declarations(self) -> CapabilityDeclarations:
@@ -411,7 +585,19 @@ class SourceConnectDomain:
         execution: ToolExecution,
         fingerprint: FrozenJsonObject,
     ) -> SideEffectPlan:
-        del run, call, capability, fingerprint
+        del call
+        if capability.id == URL_FETCH_CAPABILITY_ID:
+            host = cast(str, fingerprint["host"])
+            return SideEffectPlan(
+                approval_required=not self._approved_hosts.allows(run.id, host),
+                approval_arguments=FrozenJsonObject.from_mapping(
+                    {"host": host, "url": execution.arguments["url"]}
+                ),
+                approval_reason=(
+                    f"Let the agent read from {host}? It may send GET requests "
+                    "there, without any key, for the rest of this request."
+                ),
+            )
         declaration = _declaration(self._registry, execution.arguments)
         reach = "The agent will be able to read this source in later turns" + (
             " and send requests to it with the credential."
@@ -461,8 +647,18 @@ class SourceConnectDomain:
         self, call: ToolCall, error: BaseException
     ) -> CapabilityFailure | None:
         del call
+        from ..adapters.http import HttpFetchError
+
         if isinstance(error, CapabilityInputError):
             return None
+        if isinstance(error, HttpFetchError):
+            details: dict[str, object] = dict(error.details)
+            if details.get("status") in {401, 403}:
+                details["next"] = (
+                    "This API needs a key: connect it with source_connect so the "
+                    "person enters the key on its approval card."
+                )
+            return CapabilityFailure(error.code, error.message, details)
         code = getattr(error, "code", None)
         if isinstance(code, str) and code:
             return CapabilityFailure(
@@ -479,6 +675,10 @@ __all__ = [
     "SOURCE_CONNECT_EXECUTOR_ID",
     "SOURCE_CONNECT_OUTPUT_KIND",
     "SOURCE_CONNECT_TOOL_NAME",
+    "URL_FETCH_CAPABILITY_ID",
+    "URL_FETCH_TOOL_NAME",
+    "ApprovedHosts",
+    "UrlFetchExecutor",
     "SourceConnectDeclarations",
     "SourceConnectDomain",
     "SourceConnectExecutor",
