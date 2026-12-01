@@ -1123,6 +1123,18 @@ class Agent:
     ) -> None:
         await self._embedded.delete_postgresql_password(reference)
 
+    async def store_source_credential(
+        self, adapter_id: str, secret: str
+    ) -> SecretReference:
+        """Store a source secret in the keychain; detaching the source deletes it."""
+
+        return await self._embedded.store_source_credential(adapter_id, secret)
+
+    async def delete_source_credential(
+        self, adapter_id: str, reference: SecretReference
+    ) -> None:
+        await self._embedded.delete_source_credential(adapter_id, reference)
+
     async def probe_postgresql(
         self,
         *,

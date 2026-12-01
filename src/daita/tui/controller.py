@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,8 @@ from daita import (
     DeliveryInspection,
     DeliveryView,
     FolderSource,
+    HttpAuth,
+    HttpSource,
     LocalFileAccess,
     LocalWorkspace,
     LoopExit,
@@ -186,6 +189,10 @@ SOURCE_REFRESH_ERRORS = {
         "Check that the source is available at its original path, then retry."
     ),
 }
+
+
+# The HTTP API source type's adapter id.
+_HTTP_TYPE = "http"
 
 
 class PresentationController:
@@ -464,6 +471,48 @@ class PresentationController:
 
     async def attach_folder(self, path: Path, *, name: str | None) -> Any:
         return await self.require_agent().attach(FolderSource(path, name=name))
+
+    async def attach_http(
+        self,
+        *,
+        url: str,
+        name: str | None,
+        auth: HttpAuth = HttpAuth.NONE,
+        auth_name: str | None = None,
+        api_key: str | None = None,
+        post_paths: tuple[str, ...] = (),
+        download_hosts: tuple[str, ...] = (),
+    ) -> Any:
+        """Attach an HTTP API, keeping any key in the keychain, never in config.
+
+        The key is stored only after the declaration validates, and deleted again
+        if attaching fails; detaching the source deletes it later.
+        """
+
+        agent = self.require_agent()
+        if auth is not HttpAuth.NONE and not api_key:
+            raise UserInputError("Enter the API key, or choose No key.")
+        # Validate everything before anything reaches the keychain.
+        declared = HttpSource(
+            url,
+            name=name,
+            credential=(
+                None if auth is HttpAuth.NONE else SecretReference.keychain("unsaved")
+            ),
+            auth=auth,
+            auth_name=auth_name,
+            post_paths=post_paths,
+            download_hosts=download_hosts,
+        )
+        credential = None
+        if auth is not HttpAuth.NONE and api_key:
+            credential = await agent.store_source_credential(_HTTP_TYPE, api_key)
+        try:
+            return await agent.attach(replace(declared, credential=credential))
+        except BaseException:
+            if credential is not None:
+                await agent.delete_source_credential(_HTTP_TYPE, credential)
+            raise
 
     async def store_postgresql_password(self, password: str) -> SecretReference:
         return await self.require_agent().store_postgresql_password(password)

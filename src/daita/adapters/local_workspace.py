@@ -36,7 +36,21 @@ from .local_file_query import (
     LocalFileQueryResult,
 )
 
+# Each source that owns its data keeps it in <agent home>/source-data/<source id>.
+SOURCE_DATA_DIRECTORY = "source-data"
 _READ_CHUNK_BYTES = 64 * 1_024
+
+
+def is_source_data_folder(folder: Path, agent_home: Path) -> bool:
+    """Whether ``folder`` is one source's own data folder in this agent home."""
+
+    try:
+        parent = (agent_home / SOURCE_DATA_DIRECTORY).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return Path(os.path.abspath(folder)).parent == parent
+
+
 _MAX_LOGICAL_PATH_CHARACTERS = 2_048
 _MAX_TOKEN_BYTES = 8 * 1_024
 _MAX_QUERY_CHARACTERS = 512
@@ -648,7 +662,15 @@ class LocalWorkspaceBackend:
         clock: Callable[[], datetime] | None = None,
         user_home: Path | None = None,
         known_directories: Mapping[str, Path] | None = None,
+        source_data: bool = False,
     ) -> LocalWorkspaceBackend:
+        """Open one contained workspace.
+
+        ``source_data`` admits exactly one source's own data folder inside the
+        agent home (``<home>/source-data/<source id>``); the rest of the private
+        state stays out of reach, because a workspace never leaves its root.
+        """
+
         if not isinstance(workspace, LocalWorkspace):
             raise TypeError("workspace must be LocalWorkspace")
         if not isinstance(agent_root, Path) or not isinstance(agent_home, Path):
@@ -676,6 +698,7 @@ class LocalWorkspaceBackend:
                 agent_home,
                 user_home,
                 known_directories,
+                source_data,
             )
         )
         try:
@@ -1605,6 +1628,7 @@ def _admit_roots(
     agent_home: Path,
     user_home: Path | None,
     known_directories: Mapping[str, Path] | None,
+    source_data: bool = False,
 ) -> tuple[
     _RootDescriptor,
     tuple[_RootDescriptor, ...],
@@ -1625,9 +1649,21 @@ def _admit_roots(
             "workspace_state_unavailable",
             "Daita state and user paths could not be validated for local file access.",
         ) from error
-    if workspace.access is LocalFileAccess.WORKSPACE and (
-        paths_overlap(workspace.root, state_root)
-        or paths_overlap(workspace.root, state_home)
+    if source_data and not (
+        workspace.access is LocalFileAccess.WORKSPACE
+        and workspace.root.parent == state_home / SOURCE_DATA_DIRECTORY
+    ):
+        raise LocalWorkspaceError(
+            "workspace_state_overlap",
+            "A source data folder must be one source's folder in the agent home.",
+        )
+    if (
+        not source_data
+        and workspace.access is LocalFileAccess.WORKSPACE
+        and (
+            paths_overlap(workspace.root, state_root)
+            or paths_overlap(workspace.root, state_home)
+        )
     ):
         raise LocalWorkspaceError(
             "workspace_state_overlap",
@@ -1660,6 +1696,9 @@ def _admit_roots(
                 "The default Daita state path could not be validated.",
             ) from error
         protected.append(default_state)
+    if source_data:
+        # Its ancestors are private state, but a contained root never reaches them.
+        protected = [path for path in protected if path not in workspace.root.parents]
     protected_paths = tuple(
         dict.fromkeys(sorted(protected, key=lambda item: len(item.parts)))
     )
@@ -3627,6 +3666,8 @@ def _media_type(relative_path: str) -> str:
 
 
 __all__ = [
+    "SOURCE_DATA_DIRECTORY",
+    "is_source_data_folder",
     "LocalBoundFileObservation",
     "LocalBoundFileTarget",
     "LocalFileBinding",

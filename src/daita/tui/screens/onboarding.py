@@ -11,6 +11,7 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
+from ... import HttpAuth
 from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
@@ -633,7 +634,32 @@ class SourceSetupScreen(Screen[bool]):
                 id="source-type",
             )
             yield Input(placeholder="Display name", id="source-name")
+            yield Input(placeholder="API base URL (https://…)", id="http-url")
             yield Input(placeholder="Path or PostgreSQL URL", id="source-path")
+            yield Select(
+                (
+                    ("No key", HttpAuth.NONE.value),
+                    ("Bearer token", HttpAuth.BEARER.value),
+                    ("Key in a header", HttpAuth.HEADER.value),
+                    ("Key in a query parameter", HttpAuth.QUERY.value),
+                ),
+                value=HttpAuth.NONE.value,
+                allow_blank=False,
+                id="http-auth",
+            )
+            yield Input(
+                placeholder="Header or query parameter name, e.g. X-Api-Key",
+                id="http-auth-name",
+            )
+            yield Input(placeholder="API key", id="http-key", password=True)
+            yield Input(
+                placeholder="Paths that may take a POST, comma-separated (optional)",
+                id="http-post-paths",
+            )
+            yield Input(
+                placeholder="Other hosts it links files on, comma-separated (optional)",
+                id="http-download-hosts",
+            )
             yield Input(placeholder="Schemas (comma-separated)", id="pg-schemas")
             yield Button(
                 "Enter connection fields instead of a URL ›",
@@ -660,6 +686,12 @@ class SourceSetupScreen(Screen[bool]):
         "folder": "Folder path",
         "postgresql": "postgresql://user:password@host:5432/database",
     }
+    _HTTP_FIELD_IDS = (
+        "http-url",
+        "http-auth",
+        "http-post-paths",
+        "http-download-hosts",
+    )
     _FIELD_IDS = ("pg-host", "pg-port", "pg-database", "pg-username", "pg-password")
 
     def on_mount(self) -> None:
@@ -669,6 +701,17 @@ class SourceSetupScreen(Screen[bool]):
         if event.select.id == "source-type":
             value = None if event.value is Select.NULL else str(event.value)
             self._show_fields_for(value, separate_fields=False)
+        elif event.select.id == "http-auth":
+            self._show_http_auth_fields()
+
+    def _show_http_auth_fields(self) -> None:
+        http = self.query_one("#source-type", Select).value == "http"
+        auth = self.query_one("#http-auth", Select).value
+        self.query_one("#http-key").display = http and auth != HttpAuth.NONE.value
+        self.query_one("#http-auth-name").display = http and auth in {
+            HttpAuth.HEADER.value,
+            HttpAuth.QUERY.value,
+        }
 
     def _show_fields_for(self, kind: str | None, *, separate_fields: bool) -> None:
         postgresql = kind == "postgresql"
@@ -676,12 +719,15 @@ class SourceSetupScreen(Screen[bool]):
         path.placeholder = self._PATH_PLACEHOLDERS.get(
             kind or "", "Path or PostgreSQL URL"
         )
-        path.display = not separate_fields
+        path.display = not separate_fields and kind != "http"
         self.query_one("#pg-schemas").display = postgresql
         self.query_one("#pg-ssl").display = postgresql
         self.query_one("#pg-fields").display = postgresql and not separate_fields
         for field_id in self._FIELD_IDS:
             self.query_one(f"#{field_id}").display = separate_fields
+        for field_id in self._HTTP_FIELD_IDS:
+            self.query_one(f"#{field_id}").display = kind == "http"
+        self._show_http_auth_fields()
 
     def action_cancel(self) -> None:
         if not self._busy:
@@ -726,6 +772,8 @@ class SourceSetupScreen(Screen[bool]):
                     Path(path_value).expanduser(),
                     name=name,
                 )
+            elif kind == "http":
+                registration = await self._attach_http(name)
             else:
                 raise ValueError("Choose a source type")
             if registration is None:
@@ -758,6 +806,30 @@ class SourceSetupScreen(Screen[bool]):
         label = self.query_one("#onboard-error", Label)
         label.set_class(error, "-error")
         label.update(message)
+
+    async def _attach_http(self, name: str | None) -> Any:
+        url = self.query_one("#http-url", Input).value.strip()
+        if not url:
+            raise ValueError("An HTTP API requires its base URL")
+        auth = HttpAuth(str(self.query_one("#http-auth", Select).value))
+        auth_name = self.query_one("#http-auth-name", Input).value.strip() or None
+        key = self.query_one("#http-key", Input)
+        api_key = key.value
+        key.value = ""
+        self._show_source_message("Attaching the API…")
+        return await self.app.controller.attach_http(  # type: ignore[attr-defined]
+            url=url,
+            name=name,
+            auth=auth,
+            auth_name=(
+                auth_name if auth in {HttpAuth.HEADER, HttpAuth.QUERY} else None
+            ),
+            api_key=api_key or None,
+            post_paths=_comma_list(self.query_one("#http-post-paths", Input).value),
+            download_hosts=_comma_list(
+                self.query_one("#http-download-hosts", Input).value
+            ),
+        )
 
     async def _attach_postgresql(self, name: str | None, path_value: str) -> Any:
         controller = self.app.controller  # type: ignore[attr-defined]
@@ -852,6 +924,10 @@ class SourceSetupScreen(Screen[bool]):
         finally:
             if registration is None:
                 await controller.delete_postgresql_password(credential)
+
+
+def _comma_list(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
 def _optional_int(value: str) -> int | None:

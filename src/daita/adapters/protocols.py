@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ..errors import DaitaError, ErrorRetryability
@@ -151,6 +152,13 @@ class ResourceSource(Protocol):
 
 
 @runtime_checkable
+class HomeBoundSource(Protocol):
+    """A source that keeps its data in a folder the agent home provides."""
+
+    def bind_home(self, home: Path) -> ResourceSource: ...
+
+
+@runtime_checkable
 class SourceStore(Protocol):
     """Persist source registration lifecycle without exposing storage details."""
 
@@ -215,6 +223,7 @@ __all__ = [
     "DESCRIBE_MAX_COLUMNS",
     "ChangeProbeBackend",
     "DESCRIBE_MAX_LISTED_TABLES",
+    "HomeBoundSource",
     "SUMMARY_MAX_COLUMNS",
     "column_summary",
     "ResourceAdapter",

@@ -8,6 +8,7 @@ import hmac
 import logging
 import re
 import secrets
+import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import (
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 from .._json import FrozenJsonObject
 from ..adapters.folder import SessionFolderSource
 from ..adapters.local_file_query import LocalFileQueryBackend, LocalFileQueryLimits
-from ..adapters.local_workspace import LocalWorkspaceBackend
+from ..adapters.local_workspace import LocalWorkspaceBackend, is_source_data_folder
 from ..adapters.mcp import (
     MCPAdmissionError,
     MCPAuthentication,
@@ -60,7 +61,12 @@ from ..adapters.postgresql import (
 )
 from ..adapters.postgresql_query import PostgreSQLReadDiagnostics
 from ..adapters.postgresql_write import PostgreSQLWriteBackend, RelationalWriteReadiness
-from ..adapters.protocols import ResourceAdapter, ResourceAdapterError, ResourceSource
+from ..adapters.protocols import (
+    HomeBoundSource,
+    ResourceAdapter,
+    ResourceAdapterError,
+    ResourceSource,
+)
 from ..adapters.registry import (
     SourceBackendContext,
     SourceOperation,
@@ -166,6 +172,7 @@ from ..domains.data import (
     source_file_declarations,
 )
 from ..domains.data.controller import DATA_DOMAIN_OWNER_ID
+from ..domains.data.fetch import fetch_declarations
 from ..domains.data.key_read import (
     KeyEndpoint,
     KeyRead,
@@ -1398,7 +1405,9 @@ class EmbeddedAgent:
         backend_context = SourceBackendContext(
             store=store,
             catalog=data_view,
-            secret_provider=secret_provider or keychain,
+            # The same resolution as reconstructing a source: an environment
+            # variable reference works next to keychain ones.
+            secret_provider=default_secret_provider(secret_provider or keychain),
             clock=clock,
             host_capacity=host_capacity,
             postgresql_reads=postgresql_reads,
@@ -1503,6 +1512,15 @@ class EmbeddedAgent:
             if source_backends[SourceOperation.FILE_SEARCH]
             else None
         )
+        api_fetch = (
+            fetch_declarations(
+                identity.id,
+                source_backends[SourceOperation.FETCH],
+                request_refresh=request_refresh,
+            )
+            if source_backends[SourceOperation.FETCH]
+            else None
+        )
         memory_lock = asyncio.Lock()
         skill_lock = asyncio.Lock()
         available_sources = tuple(
@@ -1589,6 +1607,7 @@ class EmbeddedAgent:
             relational_export,
             relational_write,
             source_files,
+            api_fetch,
         )
         memory_declarations = _domain_declarations(MEMORY_DOMAIN_OWNER_ID, memory)
         skill_declaration_bundle = _domain_declarations(SKILL_DOMAIN_OWNER_ID, skills)
@@ -1617,6 +1636,7 @@ class EmbeddedAgent:
                 capability.id == PATH_QUERY_CAPABILITY_ID
                 for capability in relational_query.capabilities
             ),
+            fetch_available=api_fetch is not None,
             write_backends=source_backends[SourceOperation.RELATIONAL_WRITE],
         )
         skill_domain = SkillCapabilityDomain(
@@ -1717,6 +1737,7 @@ class EmbeddedAgent:
             *(relational_export.executors if relational_export is not None else ()),
             *relational_write.executors,
             *(source_files.executors if source_files is not None else ()),
+            *(api_fetch.executors if api_fetch is not None else ()),
             *memory.executors,
             *skills.executors,
             *semantics.executors,
@@ -4095,6 +4116,10 @@ class EmbeddedAgent:
         )
 
     async def attach(self, source: ResourceSource) -> SourceRegistration:
+        if isinstance(source, HomeBoundSource):
+            if self._home is None:
+                raise ValueError("this source type needs a local agent home")
+            source = source.bind_home(self._home)
         return await self._attach_source(source, attached_at=self._clock())
 
     async def _attach_source(
@@ -4440,17 +4465,37 @@ class EmbeddedAgent:
             or len(password.encode("utf-8")) > 64 * 1_024
         ):
             raise ValueError("PostgreSQL password must be non-empty and at most 64 KiB")
+        return await self.store_source_credential(POSTGRESQL_ADAPTER_ID, password)
+
+    async def store_source_credential(
+        self, adapter_id: str, secret: str
+    ) -> SecretReference:
+        """Store one secret for a source being set up, owned by this agent.
+
+        The source type must declare a credential field, so detaching the
+        source deletes the stored secret.
+        """
+
+        source_type = self._source_types.get(adapter_id)
+        if source_type is None or not source_type.credential_fields:
+            raise ValueError("this source type does not take a stored credential")
+        if (
+            not isinstance(secret, str)
+            or not secret
+            or len(secret.encode("utf-8")) > 64 * 1_024
+        ):
+            raise ValueError("credential must be non-empty and at most 64 KiB")
         async with self._credential_management_lock:
             self._require_open()
             reference = SecretReference.keychain(
                 _credential_account(
                     self.identity.id,
-                    POSTGRESQL_ADAPTER_ID,
+                    adapter_id,
                     self._id_factory("credential"),
                 )
             )
-            credential = password
-            password = ""
+            credential = secret
+            secret = ""
             try:
                 await self._keychain.set(reference, credential)
                 return reference
@@ -4479,6 +4524,19 @@ class EmbeddedAgent:
             raise ValueError(
                 "credential does not belong to this agent's PostgreSQL setup"
             )
+        await self.delete_source_credential(POSTGRESQL_ADAPTER_ID, reference)
+
+    async def delete_source_credential(
+        self, adapter_id: str, reference: SecretReference
+    ) -> None:
+        """Delete one secret stored for this agent's setup of that source type."""
+
+        if not isinstance(reference, SecretReference) or not (
+            _credential_reference_is_owned(
+                reference, agent_id=self.identity.id, provider=adapter_id
+            )
+        ):
+            raise ValueError("credential does not belong to this agent's source setup")
         async with self._credential_management_lock:
             self._require_open()
             await self._keychain.delete(reference)
@@ -4739,6 +4797,16 @@ class EmbeddedAgent:
                 )
             self._keeper.forget(source_id)
             await self._retire_source_backends(source_id)
+            managed = self._managed_source_folder(detached)
+            if managed is not None:
+                try:
+                    await asyncio.to_thread(shutil.rmtree, managed)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise AgentHomeError(
+                        "source was detached, but its saved data could not be deleted"
+                    ) from None
             for reference in references:
                 try:
                     await self._keychain.delete(reference)
@@ -4747,6 +4815,24 @@ class EmbeddedAgent:
                         "source was detached, but its stored credential could not be deleted"
                     ) from None
             return detached
+
+    def _managed_source_folder(self, registration: SourceRegistration) -> Path | None:
+        """The source's data folder when this agent home manages it, else None."""
+
+        source_type = self._source_types.get(registration.adapter_id)
+        if (
+            source_type is None
+            or source_type.owned_folder is None
+            or self._home is None
+        ):
+            return None
+        try:
+            folder = source_type.owned_folder(registration)
+        except ValueError:
+            return None
+        if folder.is_symlink() or not is_source_data_folder(folder, self._home):
+            return None
+        return folder
 
     async def refresh_source(self, source_id: str) -> SourceRegistration:
         """Refresh one active source using its exact admitted registration."""

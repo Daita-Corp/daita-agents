@@ -41,6 +41,8 @@ class SourceOperation(str, Enum):
     LIVE_LOOKUP = "live_lookup"
     # A cheap read that says whether the catalog may be out of date.
     CHANGE_PROBE = "change_probe"
+    # One bounded request to a declared API whose response the source saves.
+    FETCH = "fetch"
 
 
 # Operations whose validation and execution depend on the type's SQL dialect.
@@ -50,6 +52,7 @@ _SQL_OPERATIONS = frozenset(SourceOperation) - {
     SourceOperation.TEXT_READ,
     SourceOperation.LIVE_LOOKUP,
     SourceOperation.CHANGE_PROBE,
+    SourceOperation.FETCH,
 }
 
 
@@ -121,6 +124,9 @@ class SourceType:
     ] = _no_backends
     # Only meaningful with CHANGE_PROBE; a type without one is just fully rechecked.
     freshness: SourceFreshness = SourceFreshness(300.0, 3_600.0, None)
+    # The folder a source's data lives in; deleted on detach when the agent
+    # home manages it (inside <home>/source-data).
+    owned_folder: Callable[[SourceRegistration], Path] | None = None
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -147,6 +153,8 @@ class SourceType:
         if operations & _SQL_OPERATIONS and self.sql_dialect is None:
             raise ValueError("source type SQL operations require an sql_dialect")
         object.__setattr__(self, "operations", operations)
+        if self.owned_folder is not None and not callable(self.owned_folder):
+            raise TypeError("source type owned_folder must be callable or None")
 
     def backends(
         self, context: SourceBackendContext
@@ -294,8 +302,17 @@ def _postgresql_read_capacity(host_capacity: HostCapacityLimits) -> int:
     return host_capacity.postgresql_read_capacity
 
 
+def _http_operations(
+    context: SourceBackendContext,
+) -> Mapping[SourceOperation, object]:
+    from .http import http_backends
+
+    return http_backends(context)
+
+
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
     from .folder import folder_source_from_registration
+    from .http import http_owned_folder, http_source_from_registration
     from .postgresql import postgresql_source_from_registration
     from .sqlite import sqlite_source_from_registration
 
@@ -358,6 +375,29 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                     ),
                     create_backends=_folder_operations,
                     freshness=SourceFreshness(5.0, 300.0, _DAY),
+                ),
+                # An API whose responses are saved to, and read from, a folder.
+                SourceType(
+                    adapter_id="http",
+                    label="HTTP API",
+                    from_registration=http_source_from_registration,
+                    credential_fields=("credential_ref",),
+                    read_capacity=_folder_read_capacity,
+                    sql_dialect="duckdb",
+                    operations=frozenset(
+                        {
+                            SourceOperation.SQL_READ,
+                            SourceOperation.PATH_QUERY,
+                            SourceOperation.FILE_SEARCH,
+                            SourceOperation.TEXT_READ,
+                            SourceOperation.LIVE_LOOKUP,
+                            SourceOperation.CHANGE_PROBE,
+                            SourceOperation.FETCH,
+                        }
+                    ),
+                    create_backends=_http_operations,
+                    freshness=SourceFreshness(5.0, 300.0, _DAY),
+                    owned_folder=http_owned_folder,
                 ),
             )
             if local_files

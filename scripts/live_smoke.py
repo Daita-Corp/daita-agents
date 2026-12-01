@@ -1,18 +1,21 @@
-"""Run the fixed live smoke list on the subscription and record the result.
+"""Run the fixed live smoke list and record the result.
 
     .venv/bin/python -m tests.support.live_billing login     # once
     DAITA_LIVE_BILLING=subscription .venv/bin/python scripts/live_smoke.py run
+    DAITA_LIVE_BILLING=api OPENAI_API_KEY=... .venv/bin/python scripts/live_smoke.py run
     .venv/bin/python scripts/live_smoke.py list
 
 ``run`` executes one representative real-model case per live suite, each in
-its own pytest process with that suite's documented authorization flags. It
-refuses to start unless ``DAITA_LIVE_BILLING=subscription`` is set and strips
-every ``*_API_KEY`` variable from the case environment, so no case can fall
-back to paid API billing. A failed case reruns once; a pass on rerun is
-recorded as ``passed_on_rerun``. Only a full pass rewrites
-``release/live-smoke.json`` with the current model-surface digest; the record
-holds no machine, user, path or credential facts. Evidence stays in a private
-temporary directory. See docs/TESTING.md, "Model-surface gate".
+its own pytest process with that suite's documented authorization flags. The
+billing must be chosen explicitly with ``DAITA_LIVE_BILLING``. On the
+subscription every ``*_API_KEY`` variable is stripped from the case
+environment, so no case can fall back to paid API billing. On ``api`` the one
+``OPENAI_API_KEY`` is handed to each suite's own key variable. A failed case
+reruns once; a pass on rerun is recorded as ``passed_on_rerun``. Only a full
+pass rewrites ``release/live-smoke.json`` with the current model-surface
+digest and the billing used; the record holds no machine, user, path or
+credential facts. Evidence stays in a private temporary directory. See
+docs/TESTING.md, "Model-surface gate".
 """
 
 from __future__ import annotations
@@ -46,10 +49,16 @@ from tests.support.model_surface import (
 )
 
 BILLING_ENV = "DAITA_LIVE_BILLING"
+SUBSCRIPTION_BILLING = "subscription"
+API_BILLING = "api"
+BILLING_MODES = (SUBSCRIPTION_BILLING, API_BILLING)
+API_KEY_ENV = "OPENAI_API_KEY"
 REQUIRE_ENV = "DAITA_REQUIRE_LIVE_SMOKE"
 RECORD_PATH = _ROOT / "release" / "live-smoke.json"
 RUN_COMMAND = (
-    "DAITA_LIVE_BILLING=subscription .venv/bin/python scripts/live_smoke.py run"
+    "DAITA_LIVE_BILLING=subscription .venv/bin/python scripts/live_smoke.py run\n"
+    "or, on API billing with OPENAI_API_KEY set:\n"
+    "DAITA_LIVE_BILLING=api .venv/bin/python scripts/live_smoke.py run"
 )
 CASE_PASSED = "passed"
 CASE_PASSED_ON_RERUN = "passed_on_rerun"
@@ -180,6 +189,12 @@ CASES: tuple[SmokeCase, ...] = (
         resource="postgres-large",
     ),
     SmokeCase(
+        "data/api_fetch",
+        "tests/live/data/test_api_fetch.py::"
+        "test_live_model_fetches_pages_and_totals_them",
+        {"DAITA_RUN_LIVE_API_FETCH": "1"},
+    ),
+    SmokeCase(
         "workspace/edit",
         "tests/live/workspace/test_text_edit.py::"
         "test_live_model_reads_edits_approves_and_replaces_exact_bound_file",
@@ -206,6 +221,20 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_ANALYSIS": "1"},
         resource="native-analysis",
     ),
+)
+# Each live suite's own API key variable; API billing fills them from OPENAI_API_KEY.
+_SUITE_KEY_ENV = (
+    "DAITA_ANALYSIS_LIVE_LLM_API_KEY",
+    "DAITA_API_FETCH_LIVE_LLM_API_KEY",
+    "DAITA_ARTIFACT_LIVE_LLM_API_KEY",
+    "DAITA_CONTRACT_LLM_API_KEY",
+    "DAITA_LIVE_JOBS_LLM_API_KEY",
+    "DAITA_LIVE_SCHEDULED_WRITE_LLM_API_KEY",
+    "DAITA_LOCAL_TEXT_EDIT_LIVE_LLM_API_KEY",
+    "DAITA_PHASE_F_LIVE_LLM_API_KEY",
+    "DAITA_POSTGRES_LIVE_LLM_API_KEY",
+    "DAITA_STAGE_B_BENCHMARK_LLM_API_KEY",
+    "DAITA_EVAL_LLM_API_KEY",
 )
 # Every suite's private report directory points into this run's evidence.
 _REPORT_ENV = (
@@ -238,8 +267,13 @@ def record_problems(
     record: Mapping[str, object], *, expected_cases: Collection[str]
 ) -> list[str]:
     problems: list[str] = []
-    if set(record) != {"surface_digest", "recorded_on", "cases"}:
-        problems.append("keys must be exactly surface_digest, recorded_on, cases")
+    keys = set(record) - {"billing"}
+    if keys != {"surface_digest", "recorded_on", "cases"}:
+        problems.append(
+            "keys must be exactly surface_digest, recorded_on, cases and billing"
+        )
+    if "billing" in record and record["billing"] not in BILLING_MODES:
+        problems.append("billing must be subscription or api")
     digest = record.get("surface_digest")
     if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
         problems.append("surface_digest must be sha256:<64 hex>")
@@ -265,7 +299,7 @@ def gate_failure(
 ) -> str | None:
     """Explain why the record does not cover this surface, or return None."""
 
-    how = f"Run the live smoke on the subscription:\n{RUN_COMMAND}"
+    how = f"Run the live smoke:\n{RUN_COMMAND}"
     if record is None:
         return f"{RECORD_PATH.name} is missing. {how}"
     problems = record_problems(record, expected_cases=expected_cases)
@@ -283,15 +317,27 @@ def gate_failure(
 
 
 def case_environment(
-    case: SmokeCase, base: Mapping[str, str], evidence: Path
+    case: SmokeCase,
+    base: Mapping[str, str],
+    evidence: Path,
+    billing: str = SUBSCRIPTION_BILLING,
 ) -> dict[str, str]:
-    """The child environment: subscription billing, no API keys, suite flags."""
+    """The child environment: the chosen billing, its keys, the suite flags.
+
+    The subscription gets no API key at all; API billing gets only the one
+    OpenAI key, under each suite's own variable.
+    """
 
     environment = {
         key: value for key, value in base.items() if not key.endswith("_API_KEY")
     }
     environment.update(case.env)
-    environment[BILLING_ENV] = "subscription"
+    environment[BILLING_ENV] = billing
+    if billing == API_BILLING:
+        key = base[API_KEY_ENV]
+        environment[API_KEY_ENV] = key
+        for name in _SUITE_KEY_ENV:
+            environment[name] = key
     for name in _REPORT_ENV:
         environment.setdefault(name, str(evidence / "reports" / _slug(case)))
     return environment
@@ -316,7 +362,11 @@ def junit_outcome(path: Path, node_id: str) -> str:
 
 
 def _attempt(
-    case: SmokeCase, attempt: int, base: Mapping[str, str], evidence: Path
+    case: SmokeCase,
+    attempt: int,
+    base: Mapping[str, str],
+    evidence: Path,
+    billing: str,
 ) -> str:
     stem = evidence / f"{_slug(case)}-attempt-{attempt}"
     junit = stem.with_suffix(".xml")
@@ -338,7 +388,7 @@ def _attempt(
             completed = subprocess.run(
                 command,
                 cwd=_ROOT,
-                env=case_environment(case, base, evidence),
+                env=case_environment(case, base, evidence, billing),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 timeout=CASE_TIMEOUT_SECONDS,
@@ -350,22 +400,33 @@ def _attempt(
     return "failed" if outcome == "passed" and completed.returncode else outcome
 
 
-def run_case(case: SmokeCase, base: Mapping[str, str], evidence: Path) -> str:
+def run_case(
+    case: SmokeCase,
+    base: Mapping[str, str],
+    evidence: Path,
+    billing: str = SUBSCRIPTION_BILLING,
+) -> str:
     """Run once and, on an ordinary failure, rerun exactly once."""
 
-    first = _attempt(case, 1, base, evidence)
+    first = _attempt(case, 1, base, evidence, billing)
     if first == "passed":
         return CASE_PASSED
     if first in {"skipped", "not_collected"}:
         # A skip or a missing node is configuration, not flakiness.
         return first
     return (
-        CASE_PASSED_ON_RERUN if _attempt(case, 2, base, evidence) == "passed" else first
+        CASE_PASSED_ON_RERUN
+        if _attempt(case, 2, base, evidence, billing) == "passed"
+        else first
     )
 
 
 def _run_all(
-    cases: Sequence[SmokeCase], jobs: int, base: Mapping[str, str], evidence: Path
+    cases: Sequence[SmokeCase],
+    jobs: int,
+    base: Mapping[str, str],
+    evidence: Path,
+    billing: str,
 ) -> dict[str, str]:
     locks = {case.resource: threading.Lock() for case in cases if case.resource}
     printer = threading.Lock()
@@ -373,7 +434,7 @@ def _run_all(
     def one(case: SmokeCase) -> tuple[str, str]:
         lock = locks.get(case.resource) if case.resource else None
         with lock or threading.Lock():
-            outcome = run_case(case, base, evidence)
+            outcome = run_case(case, base, evidence, billing)
         with printer:
             print(f"{outcome:>16}  {case.suite}", flush=True)
         return case.node_id, outcome
@@ -383,12 +444,16 @@ def _run_all(
 
 
 def _run(selected: Sequence[str], jobs: int) -> int:
-    if os.environ.get(BILLING_ENV) != "subscription":
+    billing = os.environ.get(BILLING_ENV)
+    if billing not in BILLING_MODES:
         print(
-            f"Refusing to run: set {BILLING_ENV}=subscription. The live smoke "
-            "never uses paid API billing.",
+            f"Refusing to run: set {BILLING_ENV}=subscription or {BILLING_ENV}=api. "
+            "The live smoke never picks a billing on its own.",
             file=sys.stderr,
         )
+        return 2
+    if billing == API_BILLING and not os.environ.get(API_KEY_ENV, "").strip():
+        print(f"Refusing to run: API billing needs {API_KEY_ENV}.", file=sys.stderr)
         return 2
     digest = digest_text(compute_surface_text())
     if committed_digest() != digest:
@@ -403,8 +468,8 @@ def _run(selected: Sequence[str], jobs: int) -> int:
         return 2
     # Agent homes refuse aliased paths, and macOS temp lives under a symlink.
     evidence = Path(tempfile.mkdtemp(prefix="daita-live-smoke-")).resolve()
-    print(f"surface {digest}; private evidence in {evidence}", flush=True)
-    outcomes = _run_all(cases, jobs, os.environ, evidence)
+    print(f"surface {digest}; {billing} billing; private evidence in {evidence}")
+    outcomes = _run_all(cases, jobs, os.environ, evidence, billing)
     failed = {
         node: outcome
         for node, outcome in outcomes.items()
@@ -418,6 +483,7 @@ def _run(selected: Sequence[str], jobs: int) -> int:
     record = {
         "surface_digest": digest,
         "recorded_on": datetime.now(UTC).date().isoformat(),
+        "billing": billing,
         "cases": dict(sorted(outcomes.items())),
     }
     RECORD_PATH.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")

@@ -1,4 +1,4 @@
-"""Source attachment, edits, permissions and PostgreSQL credentials."""
+"""Source attachment, edits, permissions and stored source credentials."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ TABLE = (
     Route("POST", "/sources/postgresql/probe", "probe_postgresql"),
     Route("POST", "/sources/postgresql/passwords", "store_postgresql_password"),
     Route("DELETE", "/sources/postgresql/passwords", "delete_postgresql_password"),
+    Route("POST", "/source-credentials", "store_source_credential"),
+    Route("DELETE", "/source-credentials", "delete_source_credential"),
     Route(
         "POST",
         "/sources/{source_id}/sqlite",

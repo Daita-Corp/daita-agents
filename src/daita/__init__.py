@@ -3,6 +3,8 @@
 from ._version import __version__
 from .adapters import (
     FolderSource,
+    HttpAuth,
+    HttpSource,
     MCPAdmissionError,
     MCPAuthentication,
     MCPAuthenticationMode,
@@ -213,6 +215,8 @@ __all__ = [
     "RoutineState",
     "ResourceRevisionBinding",
     "FolderSource",
+    "HttpAuth",
+    "HttpSource",
     "SQLiteSource",
     "SemanticAnnotation",
     "SemanticAnnotationState",

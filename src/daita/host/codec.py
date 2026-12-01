@@ -26,6 +26,7 @@ from typing import Any, Final, TypeVar, overload
 
 from .._json import FrozenJsonObject
 from ..adapters.folder import FolderSource
+from ..adapters.http import HttpAuth, HttpSource
 from ..adapters.mcp import (
     MCPAuthentication,
     MCPAuthenticationMode,
@@ -530,6 +531,7 @@ for _enum in (
     DestinationAvailability,
     EffectResolutionDecision,
     ErrorRetryability,
+    HttpAuth,
     JobState,
     LocalFileAccess,
     MCPAuthenticationMode,
@@ -617,6 +619,7 @@ for _record in (
     DeliveryView,
     DiscoveredModel,
     FolderSource,
+    HttpSource,
     IntervalSchedule,
     LinkCheck,
     LocalWorkspace,

@@ -617,6 +617,7 @@ protects the user in its place.
 | `src/daita/scope.py` | effective source scope: admitted sources, tables and display names |
 | `src/daita/adapters/registry.py` | source type registry and built-in source types |
 | `src/daita/adapters/folder.py` | folder source type: attached and session folders |
+| `src/daita/adapters/http.py` | HTTP API source type: declared endpoints fetched into a folder |
 | `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis |
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |

@@ -91,6 +91,8 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "probe_postgresql",
         "store_postgresql_password",
         "delete_postgresql_password",
+        "store_source_credential",
+        "delete_source_credential",
         "edit_sqlite_source",
         "edit_postgresql_source",
         "detach",
