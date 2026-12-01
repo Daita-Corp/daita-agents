@@ -427,6 +427,36 @@ file's hash. The result is self-classified with the source's sensitivity and
 labeled `untrusted_external_data`. After a fetch the executor asks the keeper to
 read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 
+## Connecting a source from a request
+
+A source type opts in with a `SourceConnectForm` on its `SourceType.connect`
+(`adapters/registry.py`): the settings the model may fill (each a JSON schema),
+which are required, a `build` that turns settings, a display name and a
+credential reference into the type's source, and the label of the one secret it
+takes. HTTP and PostgreSQL declare one; folders and SQLite do not, because a
+person picks local paths.
+
+`source_connect` (`source.connect`, `domains/source_connect.py`) is one
+`CHANGE_INFRASTRUCTURE` capability over every such form, offered only to runs a
+person started (`RunOrigin.USER`; its owner is also in
+`MACHINE_RUN_EXCLUDED_OWNERS`). Preflight validates the declaration by building
+the source with a placeholder credential, and refuses a setting that looks like
+a key, so a secret never becomes an argument. The domain's `SideEffectPlan`
+carries `secret_label` when the type needs a credential and the model named no
+environment variable. The runtime puts it on the `ApprovalRequest`; a handler
+answers with `SecretApproval(secret)` instead of `APPROVE`, and the runtime hands
+the value to the executor alone as `ToolExecution.approval_secret` (excluded
+from repr and equality). The executor stores it with `store_source_credential`,
+attaches the source, and deletes the stored secret if attaching fails. Through
+the host, the secret rides the interaction answer and is dropped from the
+published interaction record.
+
+A run's scope is fixed when it starts (invariant 6), so the connected source is
+not usable in the run that connected it. `EmbeddedAgent.run` instead starts a
+follow-up run in the same conversation with an automatic message naming the new
+source, at most twice per request; that run resolves its scope afresh and
+includes the source.
+
 ## Local computer files and artifacts
 
 Local files reach the agent only through the `folder` source type

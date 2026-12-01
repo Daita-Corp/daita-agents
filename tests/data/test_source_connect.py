@@ -1,0 +1,272 @@
+"""The agent connects a source a person asks for, with their approval and key."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from daita import Agent, ApprovalDecision, ApprovalRequest, SecretApproval
+from daita.llm.models import (
+    FinishReason,
+    MessageRole,
+    ModelProfile,
+    ModelResponse,
+    ToolCall,
+    ToolResultBlock,
+)
+from daita.loop.models import LoopExitKind, RunOrigin
+from tests.support.mcp import MemoryKeychain
+from tests.support.toolbox_model import ToolboxAwareMockModelProvider
+from tests.support.workspace import workspace_for
+
+pytestmark = pytest.mark.integration
+
+_KEY = "dummyconnectkey1111111111111111"
+
+
+@pytest.fixture
+def api() -> Iterator[tuple[str, list[str | None]]]:
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            del args
+
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("X-Api-Key"))
+            body = json.dumps({"results": [{"amount": 5}, {"amount": 7}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/api", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _call(call_id: str, name: str, arguments: Mapping[str, object]) -> ModelResponse:
+    return ModelResponse(
+        finish_reason=FinishReason.TOOL_CALLS,
+        tool_calls=(ToolCall(id=call_id, name=name, arguments=dict(arguments)),),
+    )
+
+
+def _stop(text: str) -> ModelResponse:
+    return ModelResponse(finish_reason=FinishReason.STOP, text=text)
+
+
+async def _agent(
+    tmp_path: Path,
+    provider: ToolboxAwareMockModelProvider,
+    keychain: MemoryKeychain,
+    answer: Any,
+) -> Agent:
+    state = tmp_path / "state"
+    return await Agent.create(
+        "connect",
+        root=state,
+        workspace=workspace_for(state),
+        keychain=keychain,
+        model=provider,
+        model_profile=ModelProfile(
+            id=provider.provider_id,
+            context_window_tokens=128_000,
+            max_output_tokens=2_000,
+            supports_tools=True,
+        ),
+        approval_handler=answer,
+    )
+
+
+async def _blocks(agent: Agent, run_id: str) -> dict[str, ToolResultBlock]:
+    transcript = await agent.transcript(run_id)
+    return {
+        block.call_id: block
+        for message in transcript.messages
+        if message.role is MessageRole.TOOL
+        for block in message.content
+        if isinstance(block, ToolResultBlock)
+    }
+
+
+_CONNECT: dict[str, Any] = {
+    "type": "http",
+    "name": "Spend API",
+    "settings": {"auth": "header", "auth_name": "X-Api-Key"},
+}
+
+
+async def test_one_request_connects_the_api_and_continues_with_it(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    base, seen = api
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> SecretApproval:
+        asked.append(request)
+        return SecretApproval(_KEY)
+
+    provider = ToolboxAwareMockModelProvider((), provider_id="mock:connect")
+    keychain = MemoryKeychain()
+    agent = await _agent(tmp_path, provider, keychain, approve)
+    try:
+        connect = {**_CONNECT, "settings": {**_CONNECT["settings"], "url": base}}
+        provider.replace_script(
+            (
+                _call("c", "source_connect", connect),
+                _stop("Connected the Spend API."),
+                _call(
+                    "f",
+                    "api_fetch",
+                    {"source_id": "Spend API", "path": "/awards"},
+                ),
+                _stop("The awards total 12."),
+            )
+        )
+        result = await agent.run(f"Use {base} with my key and total the awards.")
+        assert result.kind is LoopExitKind.COMPLETED, result.reason
+        assert result.final_text == "The awards total 12."
+
+        # The card asked for the key by name and showed exactly the declaration.
+        (request,) = asked
+        assert request.secret_label == "API key for Spend API"
+        review: dict[str, Any] = request.arguments.to_dict()
+        assert review["connect"] == "HTTP API"
+        assert review["settings"]["url"] == base
+        assert _KEY not in repr(request)
+
+        # The key went to the keychain, and the API, never to the model.
+        (source,) = [item for item in await agent.list_sources() if item.active]
+        reference = str(source.configuration["credential_ref"])
+        assert keychain.values[reference] == _KEY
+        assert seen == [_KEY]
+        runs = await agent.conversation_runs(result.conversation_id)
+        assert len(runs) == 2
+        for run in runs:
+            assert _KEY not in repr(run.transcript)
+        first = await _blocks(agent, runs[0].result.run_id)  # type: ignore[union-attr]
+        assert not first["c"].is_error
+        follow_up = await _blocks(agent, result.run_id)
+        assert not follow_up["f"].is_error
+
+        # Detaching removes the key the card stored.
+        await agent.detach(source.id)
+        assert reference not in keychain.values
+    finally:
+        await agent.close()
+
+
+async def test_approval_without_the_key_connects_nothing(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    base, _ = api
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        del request
+        return ApprovalDecision.APPROVE
+
+    provider = ToolboxAwareMockModelProvider((), provider_id="mock:connect")
+    keychain = MemoryKeychain()
+    agent = await _agent(tmp_path, provider, keychain, approve)
+    try:
+        connect = {**_CONNECT, "settings": {**_CONNECT["settings"], "url": base}}
+        provider.replace_script((_call("c", "source_connect", connect), _stop("ok")))
+        result = await agent.run("Connect it.")
+        block = (await _blocks(agent, result.run_id))["c"]
+        assert block.is_error
+        assert "approval_secret_missing" in repr(block.output)
+        assert not [item for item in await agent.list_sources() if item.active]
+        assert not keychain.values
+    finally:
+        await agent.close()
+
+
+async def test_a_key_in_the_arguments_is_refused_before_any_card(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    base, _ = api
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    provider = ToolboxAwareMockModelProvider((), provider_id="mock:connect")
+    agent = await _agent(tmp_path, provider, MemoryKeychain(), approve)
+    try:
+        leaked = {
+            **_CONNECT,
+            "settings": {**_CONNECT["settings"], "url": base, "auth_name": _KEY},
+        }
+        provider.replace_script((_call("c", "source_connect", leaked), _stop("ok")))
+        result = await agent.run("Connect it.")
+        block = (await _blocks(agent, result.run_id))["c"]
+        assert block.is_error and "source_secret_in_settings" in repr(block.output)
+        assert not asked
+    finally:
+        await agent.close()
+
+
+async def test_environment_variable_key_needs_no_secret_on_the_card(
+    tmp_path: Path,
+    api: tuple[str, list[str | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, seen = api
+    monkeypatch.setenv("SPEND_API_KEY", _KEY)
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    provider = ToolboxAwareMockModelProvider((), provider_id="mock:connect")
+    keychain = MemoryKeychain()
+    agent = await _agent(tmp_path, provider, keychain, approve)
+    try:
+        connect = {
+            **_CONNECT,
+            "settings": {**_CONNECT["settings"], "url": base},
+            "credential_env": "SPEND_API_KEY",
+        }
+        provider.replace_script(
+            (
+                _call("c", "source_connect", connect),
+                _stop("Connected."),
+                _call("f", "api_fetch", {"source_id": "Spend API", "path": "/x"}),
+                _stop("done"),
+            )
+        )
+        result = await agent.run("Use the key in SPEND_API_KEY.")
+        assert result.final_text == "done"
+        (request,) = asked
+        assert request.secret_label is None
+        fetched = (await _blocks(agent, result.run_id))["f"]
+        assert not fetched.is_error, fetched.output
+        (source,) = [item for item in await agent.list_sources() if item.active]
+        assert source.configuration["credential_ref"] == "env:SPEND_API_KEY"
+        assert seen == [_KEY]
+        assert not keychain.values
+    finally:
+        await agent.close()
+
+
+def test_machine_runs_never_see_the_tool() -> None:
+    from daita.domains.source_connect import SOURCE_CONNECT_DOMAIN_OWNER_ID
+    from daita.hosting.embedded import machine_run_excluded_owners
+
+    for origin in (RunOrigin.SCHEDULED_ROUTINE, RunOrigin.JOB, RunOrigin.JOB_SUBRUN):
+        assert SOURCE_CONNECT_DOMAIN_OWNER_ID in machine_run_excluded_owners(origin)

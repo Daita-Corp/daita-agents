@@ -195,6 +195,12 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_API_FETCH": "1"},
     ),
     SmokeCase(
+        "data/source_connect",
+        "tests/live/data/test_source_connect.py::"
+        "test_live_model_connects_an_api_from_one_request_and_uses_it",
+        {"DAITA_RUN_LIVE_SOURCE_CONNECT": "1"},
+    ),
+    SmokeCase(
         "workspace/edit",
         "tests/live/workspace/test_text_edit.py::"
         "test_live_model_reads_edits_approves_and_replaces_exact_bound_file",
@@ -233,6 +239,7 @@ _SUITE_KEY_ENV = (
     "DAITA_LOCAL_TEXT_EDIT_LIVE_LLM_API_KEY",
     "DAITA_PHASE_F_LIVE_LLM_API_KEY",
     "DAITA_POSTGRES_LIVE_LLM_API_KEY",
+    "DAITA_SOURCE_CONNECT_LIVE_LLM_API_KEY",
     "DAITA_STAGE_B_BENCHMARK_LLM_API_KEY",
     "DAITA_EVAL_LLM_API_KEY",
 )

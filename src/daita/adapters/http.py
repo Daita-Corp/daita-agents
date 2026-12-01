@@ -48,6 +48,7 @@ from ..storage.sqlite_records import SourceReadMode
 from .folder import FolderBackend, FolderResourceAdapter, FolderSource
 from .local_workspace import SOURCE_DATA_DIRECTORY
 from .models import SourceRegistration
+from .registry import SourceConnectForm
 
 if TYPE_CHECKING:
     import httpx
@@ -464,6 +465,63 @@ def http_source_from_registration(
             cast(str, configuration["maximum_outbound_sensitivity"])
         ),
     )
+
+
+def _connect_http(
+    settings: Mapping[str, object],
+    name: str | None,
+    credential: SecretReference | None,
+    secrets: SecretProvider,
+) -> HttpSource:
+    del secrets  # fetches resolve the credential through the agent's provider
+    return HttpSource(
+        cast(str, settings["url"]),
+        name=name,
+        credential=credential,
+        auth=HttpAuth(cast(str, settings.get("auth", HttpAuth.NONE.value))),
+        auth_name=cast(str | None, settings.get("auth_name")),
+        post_paths=tuple(cast(list[str], settings.get("post_paths", ()))),
+        download_hosts=tuple(cast(list[str], settings.get("download_hosts", ()))),
+    )
+
+
+_TEXT_LIST: dict[str, object] = {
+    "type": "array",
+    "items": {"type": "string", "minLength": 1, "maxLength": 2_048},
+}
+
+HTTP_CONNECT_FORM = SourceConnectForm(
+    settings={
+        "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2_048,
+        },
+        "auth": {
+            "type": "string",
+            "enum": [item.value for item in HttpAuth],
+        },
+        "auth_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+        },
+        "post_paths": {
+            **_TEXT_LIST,
+            "maxItems": 32,
+        },
+        "download_hosts": {
+            **_TEXT_LIST,
+            "maxItems": 8,
+        },
+    },
+    required=("url",),
+    build=_connect_http,
+    credential_label="API key",
+    hint="a key goes as auth bearer, header or query; header and query need auth_name",
+    needs_credential=lambda settings: settings.get("auth", HttpAuth.NONE.value)
+    != HttpAuth.NONE.value,
+)
 
 
 def http_owned_folder(registration: SourceRegistration) -> Path:
@@ -1463,6 +1521,7 @@ def http_backends(context: SourceBackendContext) -> Mapping[Any, object]:
 
 __all__ = [
     "HTTP_ADAPTER_ID",
+    "HTTP_CONNECT_FORM",
     "http_backends",
     "FetchRequest",
     "HttpAuth",

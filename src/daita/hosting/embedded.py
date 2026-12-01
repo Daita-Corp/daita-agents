@@ -186,6 +186,11 @@ from ..domains.mcp import (
     activate_mcp_domain,
     validate_mcp_model_compatibility,
 )
+from ..domains.source_connect import (
+    SOURCE_CONNECT_DOMAIN_OWNER_ID,
+    SourceConnectDomain,
+    source_connect_declarations,
+)
 from ..errors import DaitaError
 from ..identity import AgentIdentity
 from ..jobs.capabilities import (
@@ -228,6 +233,7 @@ from ..loop.driver import (
 from ..loop.models import (
     ConversationRun,
     LoopExit,
+    LoopExitKind,
     LoopLimits,
     RunInput,
     RunOrigin,
@@ -411,9 +417,15 @@ def _backends_with(backends: SourceBackends, method: str) -> tuple[Any, ...]:
 _CONVERSATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _MAX_DISCOVERED_AGENTS = 100
 # Scheduled and job runs may use every capability except these owners'
-# (invariant 6): creating, changing or running routines and jobs stays with a
-# person. Local computer files are excluded by scope: no session folder.
-MACHINE_RUN_EXCLUDED_OWNERS = frozenset({ROUTINE_DOMAIN_OWNER_ID, JOB_DOMAIN_OWNER_ID})
+# (invariant 6): creating, changing or running routines and jobs, and connecting
+# sources, stays with a person. Local computer files are excluded by scope: no
+# session folder.
+MACHINE_RUN_EXCLUDED_OWNERS = frozenset(
+    {ROUTINE_DOMAIN_OWNER_ID, JOB_DOMAIN_OWNER_ID, SOURCE_CONNECT_DOMAIN_OWNER_ID}
+)
+# A run's sources are fixed when it starts; each connected source hands the
+# request to one follow-up run, at most this many times per request.
+_MAX_CONNECT_CONTINUATIONS = 2
 
 
 def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
@@ -422,6 +434,14 @@ def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
     if origin is RunOrigin.JOB:
         return MACHINE_RUN_EXCLUDED_OWNERS
     return MACHINE_RUN_EXCLUDED_OWNERS | {JOB_RUN_DOMAIN_OWNER_ID}
+
+
+def _continuation_message(connected: list[SourceRegistration]) -> str:
+    names = ", ".join(f'"{item.display_name}"' for item in connected)
+    return (
+        f"[Automatic follow-up] {names} is now connected. Continue my request "
+        "above using it."
+    )
 
 
 _CREDENTIAL_CLEANUP_TIMEOUT_SECONDS = 1.0
@@ -624,6 +644,8 @@ class EmbeddedAgent:
         self._limits = limits
         self._model_call_policy = model_call_policy
         self._secret_provider = secret_provider
+        # Sources source_connect attached during each run, for its follow-up run.
+        self._connected_in_run: dict[str, list[SourceRegistration]] = {}
         self._keychain = keychain
         self._owns_credential_session = owns_credential_session
         self._model_validator = model_validator
@@ -1429,6 +1451,27 @@ class EmbeddedAgent:
         def request_refresh(source_id: str, names: tuple[str, ...]) -> None:
             embedded.keeper.miss(source_id)
 
+        async def connect_attach(source: ResourceSource) -> SourceRegistration:
+            return await embedded.attach(source)
+
+        async def connect_store(adapter_id: str, secret: str) -> SecretReference:
+            return await embedded.store_source_credential(adapter_id, secret)
+
+        async def connect_delete(adapter_id: str, reference: SecretReference) -> None:
+            await embedded.delete_source_credential(adapter_id, reference)
+
+        def connected(run_id: str, registration: SourceRegistration) -> None:
+            embedded._connected_in_run.setdefault(run_id, []).append(registration)
+
+        source_connect = source_connect_declarations(
+            registry,
+            attach=connect_attach,
+            store_credential=connect_store,
+            delete_credential=connect_delete,
+            secrets=secret_provider,
+            connected=connected,
+        )
+
         catalog = catalog_declarations(
             identity.id,
             data_view,
@@ -1666,6 +1709,14 @@ class EmbeddedAgent:
         )
         job_domain = JobCapabilityDomain(job_declaration_bundle, job_owner)
         job_run_domain = JobRunCapabilityDomain(job_run_declaration_bundle, job_owner)
+        source_connect_domain = (
+            None
+            if source_connect is None
+            else SourceConnectDomain(
+                _domain_declarations(SOURCE_CONNECT_DOMAIN_OWNER_ID, source_connect),
+                registry,
+            )
+        )
         if model is not None and context_builder is None:
             assert model_profile is not None
             if not model_profile.supports_tools:
@@ -1729,6 +1780,7 @@ class EmbeddedAgent:
             job_run_domain,
             *((artifact_domain,) if artifact_domain is not None else ()),
             *((mcp_domain,) if mcp_domain is not None else ()),
+            *((source_connect_domain,) if source_connect_domain is not None else ()),
         )
         base_executors = (
             *((analysis_domain,) if analysis_domain is not None else ()),
@@ -1745,6 +1797,7 @@ class EmbeddedAgent:
             *job_run_lifecycle.executors,
             *(artifacts.executors if artifacts is not None else ()),
             *mcp_executors,
+            *(source_connect.executors if source_connect is not None else ()),
         )
         distribution_lifecycle = distribution_capability_declarations(
             distribution_owner
@@ -2544,13 +2597,31 @@ class EmbeddedAgent:
         files_only: bool = False,
         caller_principal_id: str | None = None,
     ) -> LoopExit:
-        return await self._run(
+        result = await self._run(
             message,
             conversation_id=conversation_id,
             source_scope_ids=source_scope_ids,
             files_only=files_only,
             caller_principal_id=caller_principal_id,
         )
+        for _ in range(_MAX_CONNECT_CONTINUATIONS):
+            connected = self._connected_in_run.pop(result.run_id, [])
+            if not connected or result.kind is not LoopExitKind.COMPLETED:
+                break
+            # The new source exists only from the next run on: continue there.
+            result = await self._run(
+                _continuation_message(connected),
+                conversation_id=result.conversation_id,
+                source_scope_ids=(
+                    source_scope_ids + tuple(item.id for item in connected)
+                    if source_scope_ids
+                    else ()
+                ),
+                files_only=False,
+                caller_principal_id=caller_principal_id,
+            )
+        self._connected_in_run.pop(result.run_id, None)
+        return result
 
     async def learn(
         self,

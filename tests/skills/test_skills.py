@@ -1023,7 +1023,7 @@ async def test_skill_index_is_mandatory_for_default_request_budget(tmp_path):
         root=tmp_path,
         hosted=True,
         model=provider,
-        model_profile=_profile(provider, context=5_000),
+        model_profile=_profile(provider, context=6_000),
     )
     try:
         for index in range(12):

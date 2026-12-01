@@ -46,6 +46,7 @@ from .capabilities import (
     MachineRunDirectiveKind,
     OperationalEffect,
     RecoveryKind,
+    SecretApproval,
     SideEffectExecutor,
     ToolboxId,
     ToolExecution,
@@ -281,10 +282,22 @@ class SideEffectPlan:
     approval_reason: str = DEFAULT_APPROVAL_REASON
     recheck_after_approval: bool = True
     effect_intent: FrozenJsonObject | None = None
+    # Approving also asks the person for this one secret (for example an API
+    # key); the executor receives it as ``ToolExecution.approval_secret``.
+    secret_label: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.approval_required, bool):
             raise TypeError("approval_required must be a boolean")
+        if self.secret_label is not None:
+            if not self.approval_required:
+                raise ValueError("only an approved effect can ask for a secret")
+            if (
+                not isinstance(self.secret_label, str)
+                or not self.secret_label.strip()
+                or len(self.secret_label) > 200
+            ):
+                raise ValueError("secret_label must be bounded non-empty text")
         if self.approval_arguments is not None and not isinstance(
             self.approval_arguments, FrozenJsonObject
         ):
@@ -2870,6 +2883,7 @@ class CapabilityRuntime:
         )
         if capability.effect_receipt_policy is not None:
             self._validate_effect_plan(run, capability, domain, plan)
+        approval_secret: str | None = None
         if plan.approval_required:
             if self._approval_handler is None:
                 return (
@@ -2897,6 +2911,7 @@ class CapabilityRuntime:
                 arguments=plan.approval_arguments or arguments,
                 reason=plan.approval_reason,
                 requester=None if session is None else session.options.requester,
+                secret_label=plan.secret_label,
             )
             self._emit_approval_requested(
                 run,
@@ -2923,6 +2938,38 @@ class CapabilityRuntime:
                         "approval_failed",
                         "The approval handler failed closed.",
                         {"capability_id": capability.id},
+                    ),
+                    None,
+                    ToolBatchCertainty.DEFINITE,
+                )
+            if isinstance(decision, SecretApproval):
+                # A secret answers only the request that asked for one.
+                if plan.secret_label is None:
+                    decision = ApprovalDecision.DENY
+                else:
+                    approval_secret = decision.secret
+                    decision = ApprovalDecision.APPROVE
+            elif decision is ApprovalDecision.APPROVE and plan.secret_label is not None:
+                self._emit_approval_decided(
+                    run,
+                    call,
+                    capability,
+                    "failed",
+                    catalog_entry=catalog_entry,
+                )
+                return (
+                    _error(
+                        call,
+                        "approval_secret_missing",
+                        "The approval did not include the secret it asked for.",
+                        recovery_details(
+                            ToolRecovery(
+                                RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+                                "Ask the person to approve again and enter the "
+                                "secret on the card; never ask for it in chat.",
+                            ),
+                            {"capability_id": capability.id},
+                        ),
                     ),
                     None,
                     ToolBatchCertainty.DEFINITE,
@@ -2988,6 +3035,7 @@ class CapabilityRuntime:
             plan,
             domain,
             sensitivity=sensitivity,
+            approval_secret=approval_secret,
             catalog_entry=catalog_entry,
             session=session,
             dispatch=dispatch,
@@ -3009,6 +3057,7 @@ class CapabilityRuntime:
         catalog_entry: RunToolCatalogEntry,
         session: RunSession | None,
         dispatch: _DispatchState | None = None,
+        approval_secret: str | None = None,
     ) -> tuple[
         ToolResultBlock,
         ToolBatchInterruption | None,
@@ -3108,7 +3157,11 @@ class CapabilityRuntime:
                         None,
                         ToolBatchCertainty.DEFINITE,
                     )
-            execution = replace(execution, approved_preflight=fingerprint)
+            execution = replace(
+                execution,
+                approved_preflight=fingerprint,
+                approval_secret=approval_secret,
+            )
             if capability.effect_receipt_policy is not None:
                 if dispatch is not None:
                     # Reservation starts the receipt-owned effect boundary.

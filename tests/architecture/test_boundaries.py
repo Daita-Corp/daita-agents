@@ -572,6 +572,7 @@ async def test_registry_assigns_every_native_tool_to_one_static_owner(
             "routines",
             "semantics",
             "skills",
+            "source_connect",
         }
         assert registry.domain_owner_ids == expected_owners
         assert set(runtime._domains) == expected_owners
@@ -673,6 +674,7 @@ def test_public_surface_is_focused():
         "ApprovalDecision",
         "ApprovalHandler",
         "ApprovalRequest",
+        "SecretApproval",
         "AmbiguousTimePolicy",
         "CalendarDaySelector",
         "CalendarSchedule",
@@ -1373,6 +1375,7 @@ async def test_every_composed_builtin_effect_uses_preflight_and_one_runtime_bran
             "routine_save",
             "semantic_save",
             "skill_save",
+            "source_connect",
         }
     finally:
         await agent.close()

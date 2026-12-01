@@ -1171,6 +1171,11 @@ SourceSetupScreen #onboard-error.-error {
     color: $warning;
 }
 
+#approval-inline-secret {
+    display: none;
+    margin-top: 1;
+}
+
 #approval-inline-actions {
     height: 3;
     margin-top: 1;

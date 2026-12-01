@@ -9,7 +9,12 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from uuid import uuid4
 
-from ..capabilities import ApprovalDecision, ApprovalHandler, ApprovalRequest
+from ..capabilities import (
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequest,
+    SecretApproval,
+)
 from ..hosting.sources import SourceEditConfirmationHandler, SourceEditPreview
 from .events import EventBus
 from .protocol import EventType, InteractionResolvedError
@@ -118,8 +123,9 @@ class InteractionHub:
         self, agent: str, interaction_id: str, payload: Mapping[str, object]
     ) -> dict[str, object]:
         interaction = self._pending(agent, interaction_id)
-        answer = _validated_answer(interaction.kind, payload)
-        interaction.answer = answer
+        answer = _validated_answer(interaction.kind, payload, interaction.request)
+        # The record every client sees keeps the decision, never a secret.
+        interaction.answer = {key: answer[key] for key in answer if key != "secret"}
         interaction.future.set_result(answer)
         self._finish(interaction, "answered")
         return interaction.view()
@@ -204,7 +210,7 @@ def approval_handler(
 
     from ..tui.projection import approval_review_document
 
-    async def handle(request: ApprovalRequest) -> ApprovalDecision:
+    async def handle(request: ApprovalRequest) -> ApprovalDecision | SecretApproval:
         document, reviewable = approval_review_document(
             tool_name=request.tool_name,
             capability_id=request.capability_id,
@@ -227,6 +233,8 @@ def approval_handler(
             )
         finally:
             waiting(ref, False)
+        if "secret" in answer:
+            return SecretApproval(str(answer["secret"]))
         return ApprovalDecision(answer["decision"])
 
     return handle
@@ -245,11 +253,30 @@ def source_edit_handler(
 
 
 def _validated_answer(
-    kind: InteractionKind, payload: Mapping[str, object]
+    kind: InteractionKind,
+    payload: Mapping[str, object],
+    request: Mapping[str, object],
 ) -> dict[str, object]:
     answer = dict(payload)
     if kind in (InteractionKind.TOOL_APPROVAL, InteractionKind.ROUTINE_CONFIRMATION):
-        if set(answer) != {"decision"} or answer["decision"] not in ("approve", "deny"):
+        approval = request.get("approval")
+        asks_secret = (
+            isinstance(approval, ApprovalRequest) and approval.secret_label is not None
+        )
+        if asks_secret and answer.get("decision") == "approve" and "secret" in answer:
+            # Approving a request that asked for a secret carries that secret.
+            if (
+                set(answer) != {"decision", "secret"}
+                or type(answer["secret"]) is not str
+            ):
+                raise ValueError(
+                    'answer must be {"decision": "approve", "secret": "…"}'
+                )
+            SecretApproval(answer["secret"])
+        elif set(answer) != {"decision"} or answer["decision"] not in (
+            "approve",
+            "deny",
+        ):
             raise ValueError('answer must be {"decision": "approve" | "deny"}')
     elif kind is InteractionKind.SOURCE_EDIT_CONFIRMATION:
         if set(answer) != {"accept"} or type(answer["accept"]) is not bool:

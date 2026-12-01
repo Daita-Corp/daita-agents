@@ -18,6 +18,7 @@ from daita import (
     LocalWorkspace,
     LoopExit,
     LoopExitKind,
+    SecretApproval,
     WorkColumn,
     WorkKind,
 )
@@ -241,7 +242,9 @@ class DaitaApp(App[int]):
         except (asyncio.CancelledError, Exception):
             pass
 
-    async def handle_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+    async def handle_approval(
+        self, request: ApprovalRequest
+    ) -> ApprovalDecision | SecretApproval:
         if self._shutting_down:
             raise asyncio.CancelledError
         async with self._approval_lock:

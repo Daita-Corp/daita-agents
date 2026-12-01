@@ -62,6 +62,7 @@ from .domains.data.export_capabilities import (
 )
 from .domains.data.source_files import TEXT_READ_TOOL_NAME
 from .domains.mcp import MCP_DOMAIN_OWNER_ID, MCP_OUTPUT_KIND
+from .domains.source_connect import SOURCE_CONNECT_TOOL_NAME
 from .jobs.capabilities import (
     JOB_CANCEL_CAPABILITY_ID,
     JOB_INSPECT_CAPABILITY_ID,
@@ -172,6 +173,7 @@ _SIDE_EFFECT_TOOL_NAMES = frozenset(
         SKILL_SAVE_TOOL_NAME,
         ARTIFACT_SAVE_LOCAL_TOOL_NAME,
         ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
+        SOURCE_CONNECT_TOOL_NAME,
     }
 )
 
