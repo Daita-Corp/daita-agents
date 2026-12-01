@@ -1405,7 +1405,9 @@ class EmbeddedAgent:
         backend_context = SourceBackendContext(
             store=store,
             catalog=data_view,
-            secret_provider=secret_provider or keychain,
+            # The same resolution as reconstructing a source: an environment
+            # variable reference works next to keychain ones.
+            secret_provider=default_secret_provider(secret_provider or keychain),
             clock=clock,
             host_capacity=host_capacity,
             postgresql_reads=postgresql_reads,

@@ -584,3 +584,32 @@ async def test_stored_api_key_belongs_to_the_source_and_leaves_with_it(
         assert reference.to_uri() not in keychain.values
     finally:
         await agent.close()
+
+
+async def test_an_environment_variable_key_reaches_the_api(
+    tmp_path: Path, api: _Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SPEND_API_KEY", _KEY)
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "http-env",
+        root=state,
+        workspace=workspace_for(state),
+        keychain=MemoryKeychain(),
+    )
+    try:
+        source = await agent.attach(
+            _source(api, None, credential=SecretReference.environment("SPEND_API_KEY"))
+        )
+        result = await _backend(agent).fetch(
+            FetchRequest(
+                agent_id=agent.id,
+                run_id="run-env",
+                source_id=source.id,
+                path="/awards",
+            )
+        )
+        assert _thawed(result)["status"] == 200
+        assert [item["key"] for item in api.seen] == [_KEY]
+    finally:
+        await agent.close()
