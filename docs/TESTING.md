@@ -890,14 +890,17 @@ names the entries that changed. Review the diff, then rewrite it:
 The same suite checks that `release/live-smoke.json` names the current
 snapshot digest. A missing or malformed record always fails. A stale record is
 skipped locally and fails when `DAITA_REQUIRE_LIVE_SMOKE=1`, which CI sets for
-pull requests. Record a run on the ChatGPT subscription; the runner refuses
-without `DAITA_LIVE_BILLING=subscription` and strips `*_API_KEY` variables, so
-it never uses paid API billing:
+pull requests. Record a run on the ChatGPT subscription or on OpenAI API
+billing; the runner refuses unless `DAITA_LIVE_BILLING` names one. On the
+subscription it strips every `*_API_KEY` variable, so no case falls back to
+paid billing. On `api` it passes only `OPENAI_API_KEY`, under each suite's own
+key variable, and the record notes the billing:
 
 ```bash
 .venv/bin/python -m tests.support.live_billing login   # once
 .venv/bin/python scripts/live_smoke.py list            # cases and their flags
 DAITA_LIVE_BILLING=subscription .venv/bin/python scripts/live_smoke.py run
+DAITA_LIVE_BILLING=api OPENAI_API_KEY=... .venv/bin/python scripts/live_smoke.py run
 ```
 
 `run` executes one representative case per live suite (about 15 minutes, three

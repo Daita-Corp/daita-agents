@@ -3,7 +3,7 @@
 Scripted models replay old behaviour, so a changed tool description, schema,
 guidance text or result shape passes every deterministic test. The snapshot
 makes such a change deliberate; the record makes it reach a live smoke run on
-the subscription before merge. See docs/TESTING.md, "Model-surface gate".
+the subscription or API billing before merge. See docs/TESTING.md, "Model-surface gate".
 """
 
 from __future__ import annotations
@@ -209,7 +209,8 @@ def _record(**changes: object) -> dict[str, object]:
     [
         (None, "missing"),
         (_record(surface_digest="sha256:" + "b" * 64), "surface changed"),
-        (_record(billing="api"), "malformed"),
+        (_record(billing="free"), "malformed"),
+        (_record(extra="x"), "malformed"),
         (_record(recorded_on="yesterday"), "malformed"),
         (_record(cases={CASES[0]: "failed"}), "malformed"),
         (_record(cases={"tests/live/other.py::test_b": "passed"}), "malformed"),
@@ -231,18 +232,28 @@ def test_gate_accepts_a_passing_record_including_reruns() -> None:
             live_smoke.gate_failure(record, surface_digest=DIGEST, expected_cases=CASES)
             is None
         )
+    for billing in live_smoke.BILLING_MODES:
+        record = _record(billing=billing)
+        assert (
+            live_smoke.gate_failure(record, surface_digest=DIGEST, expected_cases=CASES)
+            is None
+        )
 
 
-def test_live_smoke_refuses_without_subscription_billing(
+def test_live_smoke_refuses_without_an_explicit_billing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    for value in (None, "api"):
+    for value in (None, "free"):
         if value is None:
             monkeypatch.delenv(live_smoke.BILLING_ENV, raising=False)
         else:
             monkeypatch.setenv(live_smoke.BILLING_ENV, value)
         assert live_smoke.main(["run"]) == 2
-        assert "never uses paid API billing" in capsys.readouterr().err
+        assert "never picks a billing" in capsys.readouterr().err
+    monkeypatch.setenv(live_smoke.BILLING_ENV, live_smoke.API_BILLING)
+    monkeypatch.delenv(live_smoke.API_KEY_ENV, raising=False)
+    assert live_smoke.main(["run"]) == 2
+    assert "needs OPENAI_API_KEY" in capsys.readouterr().err
 
 
 def test_case_environment_forces_subscription_and_strips_api_keys(
@@ -259,6 +270,27 @@ def test_case_environment_forces_subscription_and_strips_api_keys(
     assert environment["PATH"] == "/bin"
     assert all(environment[key] == value for key, value in case.env.items())
     assert Path(environment["DAITA_DATAOPS_REPORT_DIR"]).is_relative_to(tmp_path)
+
+
+def test_case_environment_on_api_billing_passes_only_the_openai_key(
+    tmp_path: Path,
+) -> None:
+    case = live_smoke.CASES[0]
+    environment = live_smoke.case_environment(
+        case,
+        {
+            "OPENAI_API_KEY": "openai-key",
+            "ANTHROPIC_API_KEY": "other-key",
+            "DAITA_LIVE_BILLING": "subscription",
+        },
+        tmp_path,
+        live_smoke.API_BILLING,
+    )
+    assert environment["DAITA_LIVE_BILLING"] == "api"
+    assert environment["OPENAI_API_KEY"] == "openai-key"
+    assert "ANTHROPIC_API_KEY" not in environment
+    assert environment["DAITA_LIVE_JOBS_LLM_API_KEY"] == "openai-key"
+    assert environment["DAITA_API_FETCH_LIVE_LLM_API_KEY"] == "openai-key"
 
 
 @pytest.mark.parametrize(
@@ -281,7 +313,9 @@ def test_one_rerun_policy(
 ) -> None:
     calls: list[int] = []
 
-    def attempt(case: object, number: int, base: object, evidence: object) -> str:
+    def attempt(
+        case: object, number: int, base: object, evidence: object, billing: str
+    ) -> str:
         calls.append(number)
         return attempts[number - 1]
 
