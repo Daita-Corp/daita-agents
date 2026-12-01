@@ -179,7 +179,7 @@ def fetch_capability_declarations() -> CapabilityDeclarations:
         description=capability.description,
         presentation=ToolPresentation(
             toolbox_id=ToolboxId.SOURCES,
-            load_mode=ToolLoadMode.ON_DEMAND,
+            load_mode=ToolLoadMode.PINNED,
             text_trust=ToolTextTrust.CODE,
             summary="Fetch from an HTTP API source and save the response as a file.",
             when_to_use=(

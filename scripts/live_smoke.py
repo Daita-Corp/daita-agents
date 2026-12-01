@@ -201,6 +201,12 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_SOURCE_CONNECT": "1"},
     ),
     SmokeCase(
+        "data/source_connect_plain",
+        "tests/live/data/test_source_connect.py::"
+        "test_live_model_reaches_a_keyless_api_from_plain_words",
+        {"DAITA_RUN_LIVE_SOURCE_CONNECT": "1"},
+    ),
+    SmokeCase(
         "workspace/edit",
         "tests/live/workspace/test_text_edit.py::"
         "test_live_model_reads_edits_approves_and_replaces_exact_bound_file",

@@ -186,6 +186,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         registry = agent._embedded._capabilities
         assert registry.tool_names
         expected_pinned = {
+            "api_fetch",
             "artifact_list",
             "artifact_read",
             "catalog_describe",

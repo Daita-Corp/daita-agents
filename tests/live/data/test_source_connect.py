@@ -57,6 +57,7 @@ pytestmark = [
 class _Api:
     port: int
     keys: list[str | None] = field(default_factory=list)
+    open: bool = False
 
     @property
     def base(self) -> str:
@@ -82,7 +83,7 @@ def api() -> Iterator[_Api]:
         def do_GET(self) -> None:
             parts = urlsplit(self.path)
             holder["api"].keys.append(self.headers.get("X-Api-Key"))
-            if self.headers.get("X-Api-Key") != _KEY:
+            if not holder["api"].open and self.headers.get("X-Api-Key") != _KEY:
                 self._send(401, {"detail": "missing or wrong X-Api-Key"})
                 return
             if parts.path.rstrip("/") != "/api/awards":
@@ -193,5 +194,52 @@ async def test_live_model_connects_an_api_from_one_request_and_uses_it(
     assert api.keys and all(key == _KEY for key in api.keys)
     for run in runs:
         assert _KEY not in repr(run.transcript)
+    assert result.final_text is not None
+    assert _TOTAL in result.final_text.replace(",", "")
+
+
+async def test_live_model_reaches_a_keyless_api_from_plain_words(
+    tmp_path: Path, api: _Api
+) -> None:
+    """The wording names no tool, key or endpoint; the model must still connect."""
+
+    api.open = True
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    profile, provider = live_provider(
+        os.environ.get(_MODEL_ID, _DEFAULT_MODEL_ID),
+        api_key=_api_key,
+        max_output_tokens=1_536,
+    )
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "live-source-connect-open",
+        root=state,
+        workspace=workspace_for(state),
+        model=provider,
+        model_profile=profile,
+        keychain=MemoryKeychain(),
+        approval_handler=approve,
+        limits=LoopLimits(max_estimated_cost_usd=cost_cap(_cost_limit())),
+    )
+    try:
+        result = await agent.run(
+            f"Pull the awards from {api.base}/awards (results are paged with "
+            "?page=) and give me the total amount."
+        )
+    finally:
+        try:
+            await agent.close()
+        finally:
+            await provider.close()
+
+    assert result.kind is LoopExitKind.COMPLETED, result.reason
+    (card,) = [item for item in asked if item.tool_name == "source_connect"]
+    assert card.secret_label is None
+    assert api.keys
     assert result.final_text is not None
     assert _TOTAL in result.final_text.replace(",", "")

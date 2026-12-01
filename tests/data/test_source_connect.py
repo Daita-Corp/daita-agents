@@ -15,6 +15,7 @@ from daita import (
     Agent,
     ApprovalDecision,
     ApprovalRequest,
+    HttpSource,
     LocalWorkspace,
     SecretApproval,
 )
@@ -26,6 +27,7 @@ from daita.llm.models import (
     ToolCall,
     ToolResultBlock,
 )
+from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import LoopExitKind, RunOrigin
 from tests.support.mcp import MemoryKeychain
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
@@ -75,7 +77,7 @@ def _stop(text: str) -> ModelResponse:
 
 async def _agent(
     tmp_path: Path,
-    provider: ToolboxAwareMockModelProvider,
+    provider: ToolboxAwareMockModelProvider | MockModelProvider,
     keychain: MemoryKeychain,
     answer: Any,
 ) -> Agent:
@@ -270,6 +272,37 @@ async def test_environment_variable_key_needs_no_secret_on_the_card(
         assert not keychain.values
     finally:
         await agent.close()
+
+
+async def test_a_plain_request_reaches_the_tools_without_searching(
+    tmp_path: Path, api: tuple[str, list[str | None]]
+) -> None:
+    # A plain mock loads nothing on its own: this is what a real model is shown.
+    provider = MockModelProvider(
+        (_stop("one"), _stop("two")), provider_id="mock:connect"
+    )
+    agent = await _agent(tmp_path, provider, MemoryKeychain(), None)
+    try:
+        await agent.run("Pull the awards from the spending site and total them.")
+        await agent.attach(HttpSource(api[0], name="Spend API"))
+        await agent.run("Pull the awards again.")
+    finally:
+        await agent.close()
+    before, after = provider.requests
+
+    def prompt(request: Any) -> str:
+        return "\n".join(
+            getattr(block, "text", "")
+            for message in request.messages
+            for block in message.content
+        )
+
+    # Connecting has an effect, so it stays on demand but is named in the prompt.
+    assert "toolbox_load source_connect" in prompt(before)
+    assert "source_connect" not in {tool.name for tool in before.tools}
+    # Reading an attached API is a read, so it is callable outright.
+    assert "api_fetch" not in {tool.name for tool in before.tools}
+    assert "api_fetch" in {tool.name for tool in after.tools}
 
 
 def test_machine_runs_never_see_the_tool() -> None:
