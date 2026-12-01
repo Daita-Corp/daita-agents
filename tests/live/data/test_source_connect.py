@@ -231,6 +231,8 @@ async def test_live_model_reaches_a_keyless_api_from_plain_words(
             f"Pull the awards from {api.base}/awards (results are paged with "
             "?page=) and give me the total amount."
         )
+        runs = await agent.conversation_runs(result.conversation_id)
+        sources = [item for item in await agent.list_sources() if item.active]
     finally:
         try:
             await agent.close()
@@ -238,11 +240,14 @@ async def test_live_model_reaches_a_keyless_api_from_plain_words(
             await provider.close()
 
     assert result.kind is LoopExitKind.COMPLETED, result.reason
-    # A person allowed the read; api_fetch asks once for the host, however
-    # many pages it reads.
-    assert asked
-    assert len([item for item in asked if item.tool_name == "api_fetch"]) <= 1
-    assert all(item.secret_label is None for item in asked)
-    assert api.keys
+    # Read with api_fetch in this run: one card for the host, however many
+    # pages it reads, no key asked for, and no source connected.
+    assert [item.tool_name for item in asked] == ["api_fetch"]
+    card: Any = asked[0]
+    assert card.secret_label is None
+    assert card.arguments.to_dict()["host"] == "127.0.0.1"
+    assert len(runs) == 1
+    assert sources == []
+    assert api.keys and all(key is None for key in api.keys)
     assert result.final_text is not None
     assert _TOTAL in result.final_text.replace(",", "")
