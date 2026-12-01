@@ -7,7 +7,7 @@ from typing import Any
 
 from textual.widgets import Label
 
-from daita import AgentConfig, MCPToolSelection
+from daita import AgentConfig, HttpAuth, HttpSource, MCPToolSelection
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.adapters.models import SourceHealth
 from daita.host.client import RemoteAgent
@@ -1336,3 +1336,110 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
         assert setup.query_one("#model-output", Input).value == "128000"
         assert "no agreement" in str(setup.query_one("#onboard-error", Label).render())
         app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_http_source_setup_shows_its_fields_and_attaches(monkeypatch):
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    attached: dict[str, object] = {}
+
+    async def attach_http(**kwargs: object) -> object:
+        attached.update(kwargs)
+        return SimpleNamespace(id="source-http")
+
+    async def check_source(_source_id: str) -> object:
+        return SimpleNamespace(state="ready", message=None, checked_at=None)
+
+    monkeypatch.setattr(app.controller, "attach_http", attach_http)
+    monkeypatch.setattr(app.controller, "check_source", check_source)
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        modal_task = asyncio.create_task(app._await_modal(SourceSetupScreen()))
+        await pilot.pause()
+        setup = app.screen
+        assert isinstance(setup, SourceSetupScreen)
+        assert not setup.query_one("#http-url").display
+        setup.query_one("#source-type", Select).value = "http"
+        await pilot.pause()
+        assert setup.query_one("#http-url").display
+        assert setup.query_one("#http-auth").display
+        # No key by default: no key or header-name fields yet.
+        assert not setup.query_one("#http-key").display
+        assert not setup.query_one("#http-auth-name").display
+        assert not setup.query_one("#pg-schemas").display
+        setup.query_one("#http-auth", Select).value = "header"
+        await pilot.pause()
+        assert setup.query_one("#http-key").display
+        assert setup.query_one("#http-auth-name").display
+
+        setup.query_one("#source-name", Input).value = "Spend API"
+        setup.query_one("#http-url", Input).value = "https://api.example.com/v2"
+        setup.query_one("#source-path", Input).value = "/data/spend"
+        setup.query_one("#http-auth-name", Input).value = "X-Api-Key"
+        setup.query_one("#http-key", Input).value = "fixture-api-key"
+        setup.query_one("#http-post-paths", Input).value = "/search/, /export/"
+        setup.query_one("#http-download-hosts", Input).value = "files.example.com"
+
+        assert await pilot.click("#attach-source", offset=(2, 1)) is True
+        for _ in range(20):
+            await pilot.pause(0.05)
+            if modal_task.done():
+                break
+        assert await modal_task is True
+        assert attached == {
+            "url": "https://api.example.com/v2",
+            "folder": Path("/data/spend"),
+            "name": "Spend API",
+            "auth": HttpAuth.HEADER,
+            "auth_name": "X-Api-Key",
+            "api_key": "fixture-api-key",
+            "post_paths": ("/search/", "/export/"),
+            "download_hosts": ("files.example.com",),
+        }
+        app.exit(0)
+
+
+async def test_http_attach_keeps_the_key_only_while_the_source_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    stored = SecretReference.keychain("agent:http:" + "a" * 24)
+    calls: list[str] = []
+
+    class _Agent:
+        async def store_source_credential(self, adapter_id: str, secret: str):
+            assert (adapter_id, secret) == ("http", "fixture-api-key")
+            calls.append("store")
+            return stored
+
+        async def delete_source_credential(self, adapter_id: str, reference):
+            assert (adapter_id, reference) == ("http", stored)
+            calls.append("delete")
+
+        async def attach(self, source: HttpSource) -> object:
+            calls.append("attach")
+            assert source.credential == stored
+            raise RuntimeError("attach failed")
+
+    monkeypatch.setattr(app.controller, "require_agent", lambda: _Agent())
+    with pytest.raises(RuntimeError, match="attach failed"):
+        await app.controller.attach_http(
+            url="https://api.example.com",
+            folder=tmp_path,
+            name=None,
+            auth=HttpAuth.BEARER,
+            api_key="fixture-api-key",
+        )
+    assert calls == ["store", "attach", "delete"]
+
+    calls.clear()
+    # An invalid declaration fails before anything reaches the keychain.
+    with pytest.raises(ValueError):
+        await app.controller.attach_http(
+            url="ftp://api.example.com",
+            folder=tmp_path,
+            name=None,
+            auth=HttpAuth.BEARER,
+            api_key="fixture-api-key",
+        )
+    assert calls == []

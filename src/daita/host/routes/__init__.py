@@ -40,7 +40,7 @@ _LOGGER = logging.getLogger("daita.host")
 AGENT_PREFIX = "/v1/agents/{agent}"
 # Raw secrets: redacted from error details and never logged.
 SECRET_PARAMETERS = frozenset(
-    {"password", "credential", "api_key", "subscription_credential"}
+    {"password", "credential", "api_key", "subscription_credential", "secret"}
 )
 _STATUS = {
     "version_mismatch": 409,

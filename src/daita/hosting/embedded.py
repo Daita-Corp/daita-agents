@@ -4453,17 +4453,37 @@ class EmbeddedAgent:
             or len(password.encode("utf-8")) > 64 * 1_024
         ):
             raise ValueError("PostgreSQL password must be non-empty and at most 64 KiB")
+        return await self.store_source_credential(POSTGRESQL_ADAPTER_ID, password)
+
+    async def store_source_credential(
+        self, adapter_id: str, secret: str
+    ) -> SecretReference:
+        """Store one secret for a source being set up, owned by this agent.
+
+        The source type must declare a credential field, so detaching the
+        source deletes the stored secret.
+        """
+
+        source_type = self._source_types.get(adapter_id)
+        if source_type is None or not source_type.credential_fields:
+            raise ValueError("this source type does not take a stored credential")
+        if (
+            not isinstance(secret, str)
+            or not secret
+            or len(secret.encode("utf-8")) > 64 * 1_024
+        ):
+            raise ValueError("credential must be non-empty and at most 64 KiB")
         async with self._credential_management_lock:
             self._require_open()
             reference = SecretReference.keychain(
                 _credential_account(
                     self.identity.id,
-                    POSTGRESQL_ADAPTER_ID,
+                    adapter_id,
                     self._id_factory("credential"),
                 )
             )
-            credential = password
-            password = ""
+            credential = secret
+            secret = ""
             try:
                 await self._keychain.set(reference, credential)
                 return reference
@@ -4492,6 +4512,19 @@ class EmbeddedAgent:
             raise ValueError(
                 "credential does not belong to this agent's PostgreSQL setup"
             )
+        await self.delete_source_credential(POSTGRESQL_ADAPTER_ID, reference)
+
+    async def delete_source_credential(
+        self, adapter_id: str, reference: SecretReference
+    ) -> None:
+        """Delete one secret stored for this agent's setup of that source type."""
+
+        if not isinstance(reference, SecretReference) or not (
+            _credential_reference_is_owned(
+                reference, agent_id=self.identity.id, provider=adapter_id
+            )
+        ):
+            raise ValueError("credential does not belong to this agent's source setup")
         async with self._credential_management_lock:
             self._require_open()
             await self._keychain.delete(reference)

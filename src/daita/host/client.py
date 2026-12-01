@@ -1207,6 +1207,16 @@ class RemoteAgent:
     ) -> None:
         return await self._call("delete_postgresql_password", locals())
 
+    async def store_source_credential(
+        self, adapter_id: str, secret: str
+    ) -> SecretReference:
+        return await self._call("store_source_credential", locals())
+
+    async def delete_source_credential(
+        self, adapter_id: str, reference: SecretReference
+    ) -> None:
+        return await self._call("delete_source_credential", locals())
+
     async def probe_postgresql(
         self,
         *,

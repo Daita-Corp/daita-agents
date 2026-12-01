@@ -36,6 +36,7 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.security import EmptySecretProvider, SecretReference
+from tests.support.mcp import MemoryKeychain
 from tests.support.source_contract import assert_source_type_contract
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 from tests.support.workspace import workspace_for
@@ -547,5 +548,35 @@ async def test_response_limit_stops_the_download(tmp_path: Path, api: _Api) -> N
             )
         assert error.value.code == "fetch_response_too_large"
         assert not any((tmp_path / "downloads").iterdir())
+    finally:
+        await agent.close()
+
+
+async def test_stored_api_key_belongs_to_the_source_and_leaves_with_it(
+    tmp_path: Path, api: _Api
+) -> None:
+    keychain = MemoryKeychain()
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "http-key", root=state, workspace=workspace_for(state), keychain=keychain
+    )
+    try:
+        with pytest.raises(ValueError, match="does not take a stored credential"):
+            await agent.store_source_credential("folder", "k")
+        reference = await agent.store_source_credential("http", _KEY)
+        assert reference.scheme == "keychain"
+        assert keychain.values[reference.to_uri()] == _KEY
+        with pytest.raises(ValueError, match="does not belong"):
+            await agent.delete_source_credential(
+                "http", SecretReference.keychain("someone-else")
+            )
+        source = await agent.attach(
+            _source(api, tmp_path / "downloads", credential=reference)
+        )
+        assert source.configuration["credential_ref"] == reference.to_uri()
+        assert _KEY not in repr(source.configuration)
+        await agent.detach(source.id)
+        assert reference.to_uri() in keychain.deleted
+        assert reference.to_uri() not in keychain.values
     finally:
         await agent.close()
