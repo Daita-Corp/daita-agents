@@ -124,6 +124,9 @@ class SourceType:
     ] = _no_backends
     # Only meaningful with CHANGE_PROBE; a type without one is just fully rechecked.
     freshness: SourceFreshness = SourceFreshness(300.0, 3_600.0, None)
+    # The folder a source's data lives in; deleted on detach when the agent
+    # home manages it (inside <home>/source-data).
+    owned_folder: Callable[[SourceRegistration], Path] | None = None
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -150,6 +153,8 @@ class SourceType:
         if operations & _SQL_OPERATIONS and self.sql_dialect is None:
             raise ValueError("source type SQL operations require an sql_dialect")
         object.__setattr__(self, "operations", operations)
+        if self.owned_folder is not None and not callable(self.owned_folder):
+            raise TypeError("source type owned_folder must be callable or None")
 
     def backends(
         self, context: SourceBackendContext
@@ -307,7 +312,7 @@ def _http_operations(
 
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
     from .folder import folder_source_from_registration
-    from .http import http_source_from_registration
+    from .http import http_owned_folder, http_source_from_registration
     from .postgresql import postgresql_source_from_registration
     from .sqlite import sqlite_source_from_registration
 
@@ -392,6 +397,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                     ),
                     create_backends=_http_operations,
                     freshness=SourceFreshness(5.0, 300.0, _DAY),
+                    owned_folder=http_owned_folder,
                 ),
             )
             if local_files

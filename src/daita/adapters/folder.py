@@ -52,6 +52,7 @@ from .local_workspace import (
     LocalWorkspaceBackend,
     LocalWorkspaceError,
     LocalWorkspaceLimits,
+    is_source_data_folder,
     physical_revision_for_facts,
     structured_file_format,
 )
@@ -284,6 +285,9 @@ class FolderResourceAdapter:
                     self._workspace,
                     agent_root=request.agent_root,
                     agent_home=request.agent_home,
+                    source_data=is_source_data_folder(
+                        self._workspace.root, request.agent_home
+                    ),
                     limits=LocalWorkspaceLimits(
                         max_search_results=request.max_inventory,
                         max_search_entries=1_000_000,
@@ -739,6 +743,7 @@ class FolderBackend:
                     agent_root=self._home.parent.parent,
                     agent_home=self._home,
                     clock=self._clock,
+                    source_data=is_source_data_folder(Path(source.root), self._home),
                 )
                 self._attached[source_id] = backend
         return backend, source
@@ -1123,6 +1128,7 @@ class FolderBackend:
                 source.workspace(),
                 agent_root=self._home.parent.parent,
                 agent_home=self._home,
+                source_data=is_source_data_folder(Path(source.root), self._home),
                 limits=LocalWorkspaceLimits(
                     max_search_results=1_000_000,
                     max_search_entries=1_000_000,

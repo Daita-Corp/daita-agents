@@ -1373,8 +1373,9 @@ async def test_http_source_setup_shows_its_fields_and_attaches(monkeypatch):
         assert setup.query_one("#http-auth-name").display
 
         setup.query_one("#source-name", Input).value = "Spend API"
+        # The agent keeps the responses itself; there is no folder to choose.
+        assert not setup.query_one("#source-path").display
         setup.query_one("#http-url", Input).value = "https://api.example.com/v2"
-        setup.query_one("#source-path", Input).value = "/data/spend"
         setup.query_one("#http-auth-name", Input).value = "X-Api-Key"
         setup.query_one("#http-key", Input).value = "fixture-api-key"
         setup.query_one("#http-post-paths", Input).value = "/search/, /export/"
@@ -1388,7 +1389,6 @@ async def test_http_source_setup_shows_its_fields_and_attaches(monkeypatch):
         assert await modal_task is True
         assert attached == {
             "url": "https://api.example.com/v2",
-            "folder": Path("/data/spend"),
             "name": "Spend API",
             "auth": HttpAuth.HEADER,
             "auth_name": "X-Api-Key",
@@ -1425,7 +1425,6 @@ async def test_http_attach_keeps_the_key_only_while_the_source_exists(
     with pytest.raises(RuntimeError, match="attach failed"):
         await app.controller.attach_http(
             url="https://api.example.com",
-            folder=tmp_path,
             name=None,
             auth=HttpAuth.BEARER,
             api_key="fixture-api-key",
@@ -1437,7 +1436,6 @@ async def test_http_attach_keeps_the_key_only_while_the_source_exists(
     with pytest.raises(ValueError):
         await app.controller.attach_http(
             url="ftp://api.example.com",
-            folder=tmp_path,
             name=None,
             auth=HttpAuth.BEARER,
             api_key="fixture-api-key",

@@ -1,11 +1,13 @@
 # HTTP API sources
 
 An HTTP API source lets Daita pull data from a web API you declare. Each
-request the agent makes is saved as a data file in a folder you choose, with a
-receipt beside it. After that the files are ordinary folder data: the agent
-queries them with `data_query`, reads them with `file_read` and searches them
-with `file_search`, and the catalog lists them like the files of an attached
-folder.
+request the agent makes is kept as a data file, with a receipt beside it, in a
+folder the agent manages for that source. You never pick it, and detaching the
+source deletes it. The agent queries the files with `data_query`, reads them
+with `file_read` and searches them with `file_search`, and the catalog lists
+them like the files of an attached folder. Nothing lands among your files or
+artifacts unless you or the agent saves it, for example with `artifact_create`
+or a CSV export.
 
 You decide what the agent can reach. The agent chooses the path, query values
 and a JSON body. It cannot add hosts, send a POST to an undeclared path, or see
@@ -14,15 +16,12 @@ the credential.
 ## Attach an API
 
 ```python
-from pathlib import Path
-
 from daita import HttpAuth, HttpSource
 from daita.security import SecretReference
 
 source = await agent.attach(
     HttpSource(
         "https://api.usaspending.gov/api/v2",
-        Path("~/daita-data/usaspending").expanduser(),
         name="USAspending",
         # A read-style POST: it asks the API to prepare a file.
         post_paths=("/bulk_download/awards/",),
@@ -35,7 +34,7 @@ source = await agent.attach(
 From the command line:
 
 ```bash
-daita attach atlas http ~/daita-data/usaspending \
+daita attach atlas http \
   --url https://api.usaspending.gov/api/v2 \
   --post-path /bulk_download/awards/ \
   --download-host files.usaspending.gov \
@@ -48,7 +47,6 @@ variable and name it:
 ```python
 HttpSource(
     "https://api.example.com/v1",
-    Path("~/daita-data/example").expanduser(),
     credential=SecretReference.keychain("example-api"),
     auth=HttpAuth.HEADER,
     auth_name="X-Api-Key",
@@ -56,13 +54,12 @@ HttpSource(
 ```
 
 ```bash
-daita attach atlas http ~/daita-data/example --url https://api.example.com/v1 \
+daita attach atlas http --url https://api.example.com/v1 \
   --auth header --auth-name X-Api-Key --secret-ref keychain:example-api
 ```
 
-In the terminal app, open **Attach a source** and choose **HTTP API**. Enter
-the base URL and the folder for responses; for an API with a key, choose how
-the key is sent and paste it. The app stores the key in your keychain as a
+In the terminal app, type `/source add` and choose **HTTP API**. Enter the
+base URL; for an API with a key, choose how the key is sent and paste it. The app stores the key in your keychain as a
 credential owned by the source, so detaching the source deletes it. POST
 paths and download hosts are optional comma-separated lists.
 
@@ -76,7 +73,7 @@ environment, so prefer a keychain reference when the agent runs in the host.
 | Setting | Meaning |
 | --- | --- |
 | `base_url` | `https` URL the API lives under. Plain `http` is allowed only for `localhost`. Requests must stay under its path |
-| `folder` | Where responses are saved. Daita creates it if needed. It must not be inside Daita's own state folder |
+| `folder` | Python only, optional. A folder of your own for the responses instead of the managed one; it must be outside Daita's state and is kept on detach |
 | `post_paths` | Paths, relative to `base_url`, that may take a POST. Declare only endpoints whose POST reads, such as a search or an export request |
 | `download_hosts` | Other hosts the API hands out file links on. They take GET only and never receive the credential |
 | `requests_per_minute` | Pacing per source, 1 to 600. Default 60 |

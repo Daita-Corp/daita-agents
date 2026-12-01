@@ -1747,11 +1747,14 @@ def _source_from_attach_args(
             raise ValueError("attach folder requires a path")
         return FolderSource(args.path, name=args.source_name)
     if args.kind == "http":
-        if args.path is None or args.url is None:
-            raise ValueError("attach http requires a download folder path and --url")
+        if args.url is None:
+            raise ValueError("attach http requires --url")
+        if args.path is not None:
+            raise ValueError(
+                "attach http takes no path; the agent keeps the API's responses"
+            )
         return HttpSource(
             args.url,
-            args.path.expanduser().absolute(),
             name=args.source_name,
             credential=(
                 None

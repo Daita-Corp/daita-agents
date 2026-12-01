@@ -140,7 +140,7 @@ def api() -> Iterator[_Api]:
         server.server_close()
 
 
-def _source(api: _Api, folder: Path, **overrides: Any) -> HttpSource:
+def _source(api: _Api, folder: Path | None, **overrides: Any) -> HttpSource:
     settings: dict[str, Any] = {
         "name": "Spend API",
         "credential": SecretReference.keychain("spend-api"),
@@ -305,7 +305,11 @@ async def test_a_model_fetches_pages_and_queries_them_with_folder_tools(
     provider = ToolboxAwareMockModelProvider((), provider_id="mock:http")
     agent = await _agent(tmp_path, provider)
     try:
-        source = await agent.attach(_source(api, tmp_path / "downloads"))
+        # No folder: the agent keeps the responses in its own source-data folder.
+        source = await agent.attach(_source(api, None))
+        managed = Path(str(source.configuration["folder"]))
+        assert managed.parent == (agent.home / "source-data").resolve()
+        assert managed.is_dir()
         provider.replace_script(
             (
                 _call(
@@ -364,9 +368,7 @@ async def test_a_model_fetches_pages_and_queries_them_with_folder_tools(
         assert _data(blocks["q"])["rows"] == [{"n": 4, "total": 60}]
         assert [item["key"] for item in api.seen] == [_KEY] * 3
         assert api.seen[1]["body"] == {"filters": {"agency": "021"}}
-        receipt = json.loads(
-            (tmp_path / "downloads" / str(first["receipt_path"])).read_text()
-        )
+        receipt = json.loads((managed / str(first["receipt_path"])).read_text())
         assert receipt["response_sha256"] == first["response_sha256"]
         transcript = json.dumps([_plain(block) for block in blocks.values()])
         assert _KEY not in transcript
@@ -378,6 +380,8 @@ async def test_a_model_fetches_pages_and_queries_them_with_folder_tools(
         }
         assert str(files[0]["path"]) in files_in_catalog
         assert not any(path.endswith(".fetch") for path in files_in_catalog)
+        await agent.detach(source.id)
+        assert not managed.exists()
     finally:
         await agent.close()
 

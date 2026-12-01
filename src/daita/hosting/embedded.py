@@ -8,6 +8,7 @@ import hmac
 import logging
 import re
 import secrets
+import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import (
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 from .._json import FrozenJsonObject
 from ..adapters.folder import SessionFolderSource
 from ..adapters.local_file_query import LocalFileQueryBackend, LocalFileQueryLimits
-from ..adapters.local_workspace import LocalWorkspaceBackend
+from ..adapters.local_workspace import LocalWorkspaceBackend, is_source_data_folder
 from ..adapters.mcp import (
     MCPAdmissionError,
     MCPAuthentication,
@@ -60,7 +61,12 @@ from ..adapters.postgresql import (
 )
 from ..adapters.postgresql_query import PostgreSQLReadDiagnostics
 from ..adapters.postgresql_write import PostgreSQLWriteBackend, RelationalWriteReadiness
-from ..adapters.protocols import ResourceAdapter, ResourceAdapterError, ResourceSource
+from ..adapters.protocols import (
+    HomeBoundSource,
+    ResourceAdapter,
+    ResourceAdapterError,
+    ResourceSource,
+)
 from ..adapters.registry import (
     SourceBackendContext,
     SourceOperation,
@@ -4108,6 +4114,10 @@ class EmbeddedAgent:
         )
 
     async def attach(self, source: ResourceSource) -> SourceRegistration:
+        if isinstance(source, HomeBoundSource):
+            if self._home is None:
+                raise ValueError("this source type needs a local agent home")
+            source = source.bind_home(self._home)
         return await self._attach_source(source, attached_at=self._clock())
 
     async def _attach_source(
@@ -4785,6 +4795,16 @@ class EmbeddedAgent:
                 )
             self._keeper.forget(source_id)
             await self._retire_source_backends(source_id)
+            managed = self._managed_source_folder(detached)
+            if managed is not None:
+                try:
+                    await asyncio.to_thread(shutil.rmtree, managed)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    raise AgentHomeError(
+                        "source was detached, but its saved data could not be deleted"
+                    ) from None
             for reference in references:
                 try:
                     await self._keychain.delete(reference)
@@ -4793,6 +4813,24 @@ class EmbeddedAgent:
                         "source was detached, but its stored credential could not be deleted"
                     ) from None
             return detached
+
+    def _managed_source_folder(self, registration: SourceRegistration) -> Path | None:
+        """The source's data folder when this agent home manages it, else None."""
+
+        source_type = self._source_types.get(registration.adapter_id)
+        if (
+            source_type is None
+            or source_type.owned_folder is None
+            or self._home is None
+        ):
+            return None
+        try:
+            folder = source_type.owned_folder(registration)
+        except ValueError:
+            return None
+        if folder.is_symlink() or not is_source_data_folder(folder, self._home):
+            return None
+        return folder
 
     async def refresh_source(self, source_id: str) -> SourceRegistration:
         """Refresh one active source using its exact admitted registration."""

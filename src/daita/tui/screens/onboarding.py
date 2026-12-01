@@ -685,7 +685,6 @@ class SourceSetupScreen(Screen[bool]):
         "sqlite": "Path to a .sqlite or .db file",
         "folder": "Folder path",
         "postgresql": "postgresql://user:password@host:5432/database",
-        "http": "Folder to save responses in",
     }
     _HTTP_FIELD_IDS = (
         "http-url",
@@ -720,7 +719,7 @@ class SourceSetupScreen(Screen[bool]):
         path.placeholder = self._PATH_PLACEHOLDERS.get(
             kind or "", "Path or PostgreSQL URL"
         )
-        path.display = not separate_fields
+        path.display = not separate_fields and kind != "http"
         self.query_one("#pg-schemas").display = postgresql
         self.query_one("#pg-ssl").display = postgresql
         self.query_one("#pg-fields").display = postgresql and not separate_fields
@@ -774,7 +773,7 @@ class SourceSetupScreen(Screen[bool]):
                     name=name,
                 )
             elif kind == "http":
-                registration = await self._attach_http(name, path_value)
+                registration = await self._attach_http(name)
             else:
                 raise ValueError("Choose a source type")
             if registration is None:
@@ -808,12 +807,10 @@ class SourceSetupScreen(Screen[bool]):
         label.set_class(error, "-error")
         label.update(message)
 
-    async def _attach_http(self, name: str | None, path_value: str) -> Any:
+    async def _attach_http(self, name: str | None) -> Any:
         url = self.query_one("#http-url", Input).value.strip()
         if not url:
             raise ValueError("An HTTP API requires its base URL")
-        if not path_value:
-            raise ValueError("Choose a folder to save the API's responses in")
         auth = HttpAuth(str(self.query_one("#http-auth", Select).value))
         auth_name = self.query_one("#http-auth-name", Input).value.strip() or None
         key = self.query_one("#http-key", Input)
@@ -822,7 +819,6 @@ class SourceSetupScreen(Screen[bool]):
         self._show_source_message("Attaching the API…")
         return await self.app.controller.attach_http(  # type: ignore[attr-defined]
             url=url,
-            folder=Path(path_value).expanduser(),
             name=name,
             auth=auth,
             auth_name=(

@@ -475,7 +475,6 @@ class PresentationController:
         self,
         *,
         url: str,
-        folder: Path,
         name: str | None,
         auth: HttpAuth = HttpAuth.NONE,
         auth_name: str | None = None,
@@ -496,7 +495,6 @@ class PresentationController:
         # Validate everything before anything reaches the keychain.
         HttpSource(
             url,
-            folder,
             name=name,
             credential=None if auth is HttpAuth.NONE else placeholder,
             auth=auth,
@@ -511,7 +509,6 @@ class PresentationController:
             return await agent.attach(
                 HttpSource(
                     url,
-                    folder,
                     name=name,
                     credential=credential,
                     auth=auth,

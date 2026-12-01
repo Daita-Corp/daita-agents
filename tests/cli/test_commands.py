@@ -507,7 +507,6 @@ def test_attach_parser_builds_http_source(tmp_path: Path):
             "attach",
             "atlas",
             "http",
-            str(tmp_path / "downloads"),
             "--url",
             "https://api.usaspending.gov/api/v2/",
             "--auth",
@@ -529,7 +528,7 @@ def test_attach_parser_builds_http_source(tmp_path: Path):
 
     assert isinstance(source, HttpSource)
     assert source.base_url == "https://api.usaspending.gov/api/v2"
-    assert Path(source.folder) == tmp_path / "downloads"
+    assert source.folder is None
     assert source.auth is HttpAuth.HEADER and source.auth_name == "X-Api-Key"
     assert source.credential == SecretReference.environment("SPENDING_API_KEY")
     assert source.post_paths == ("/bulk_download/awards/",)
@@ -537,10 +536,15 @@ def test_attach_parser_builds_http_source(tmp_path: Path):
     assert source.name == "USAspending"
 
 
-def test_attach_http_requires_a_folder_and_url(tmp_path: Path):
-    args = cli.build_parser().parse_args(["attach", "atlas", "http", str(tmp_path)])
+def test_attach_http_requires_a_url_and_takes_no_folder(tmp_path: Path):
+    args = cli.build_parser().parse_args(["attach", "atlas", "http"])
+    with pytest.raises(ValueError, match="requires --url"):
+        cli._source_from_attach_args(args)
 
-    with pytest.raises(ValueError, match="requires a download folder path and --url"):
+    args = cli.build_parser().parse_args(
+        ["attach", "atlas", "http", str(tmp_path), "--url", "https://api.example.com"]
+    )
+    with pytest.raises(ValueError, match="takes no path"):
         cli._source_from_attach_args(args)
 
 

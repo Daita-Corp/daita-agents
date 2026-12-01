@@ -386,7 +386,11 @@ a statement's own `RETURNING`, chunking, automatic retry and replay are not supp
 ## HTTP API sources
 
 The `http` source type (`adapters/http.py`) is a person-declared API plus a
-download folder. Its registration stores the base URL, the folder, the auth
+download folder. Without an explicit folder, `EmbeddedAgent.attach` binds the
+source (a `HomeBoundSource`) to a managed folder `<agent home>/source-data/<id>`;
+`LocalWorkspaceBackend.open(source_data=True)` admits exactly such a folder,
+whose ancestors are private state a contained root never reaches, and detach
+deletes it through the type's `owned_folder`. Its registration stores the base URL, the folder, the auth
 mode and the credential as a `SecretReference` URI (`credential_ref`, a declared
 credential field), the read-style POST paths, the GET-only download hosts, a
 per-source request pace and `maximum_outbound_sensitivity`. It adds no stored

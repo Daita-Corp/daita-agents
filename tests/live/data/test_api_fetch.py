@@ -165,7 +165,6 @@ async def test_live_model_fetches_pages_and_totals_them(
         max_output_tokens=1_536,
     )
     state = tmp_path / "state"
-    downloads = tmp_path / "downloads"
     agent = await Agent.create(
         "live-api-fetch",
         root=state,
@@ -176,10 +175,9 @@ async def test_live_model_fetches_pages_and_totals_them(
         limits=LoopLimits(max_estimated_cost_usd=cost_cap(_cost_limit())),
     )
     try:
-        await agent.attach(
+        source = await agent.attach(
             HttpSource(
                 api.base,
-                downloads,
                 name="Spend API",
                 credential=SecretReference.keychain("live-spend-api"),
                 auth=HttpAuth.HEADER,
@@ -195,6 +193,10 @@ async def test_live_model_fetches_pages_and_totals_them(
         )
         transcript = await agent.transcript(result.run_id)
         evidence = await agent.tool_evidence(result.run_id)
+        # Responses stay in the agent's own folder for this source.
+        managed = Path(str(source.configuration["folder"]))
+        assert managed.parent == (agent.home / "source-data").resolve()
+        assert any(managed.rglob("*.fetch")), "no receipt was saved"
     finally:
         try:
             await agent.close()
@@ -220,7 +222,6 @@ async def test_live_model_fetches_pages_and_totals_them(
     # Every request reached the base host with the credential; the model never saw it.
     assert all(entry.get("key") == _KEY for entry in api.seen)
     assert _KEY not in repr(transcript)
-    assert any(downloads.rglob("*.fetch")), "no receipt was saved"
     assert result.final_text is not None
     assert _TOTAL in result.final_text.replace(",", "")
     assert _TOKEN in result.final_text

@@ -1,7 +1,9 @@
 """HTTP API sources: declared endpoints whose responses land in a local folder.
 
 An HTTP source is a person-declared API (one base URL, optional credential,
-optional read-style POST paths and download hosts) plus a download folder.
+optional read-style POST paths and download hosts). Its responses go to a
+folder Daita manages inside the agent home (``source-data/<id>``), deleted when
+the source is detached; a Python caller may name its own folder instead.
 ``api_fetch`` sends one bounded request and saves the response there as a data
 file with a receipt beside it; everything after that is an ordinary folder
 read. The folder is cataloged like an attached folder, so each fetched file is
@@ -21,7 +23,7 @@ import re
 import stat
 import zipfile
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from hashlib import sha256
@@ -44,6 +46,7 @@ from ..security import SecretProvider, SecretReference
 from ..security.secrets import SecretResolutionError
 from ..storage.sqlite_records import SourceReadMode
 from .folder import FolderBackend, FolderResourceAdapter, FolderSource
+from .local_workspace import SOURCE_DATA_DIRECTORY
 from .models import SourceRegistration
 
 if TYPE_CHECKING:
@@ -243,14 +246,15 @@ def _download_host(value: object) -> str:
 class HttpSource:
     """A declared HTTP API whose responses are saved in ``folder``.
 
-    ``post_paths`` lists the paths, relative to ``base_url``, that may take a
+    Leave ``folder`` out to let the agent keep responses in a folder it manages
+    and deletes with the source. ``post_paths`` lists the paths, relative to ``base_url``, that may take a
     POST; declare only endpoints whose POST reads (a search or an export
     request). ``download_hosts`` are other hosts the API hands out file links
     on; they take GET only and never receive the credential.
     """
 
     base_url: str
-    folder: str | Path
+    folder: str | Path | None = None
     name: str | None = None
     credential: SecretReference | None = None
     auth: HttpAuth = HttpAuth.NONE
@@ -264,12 +268,13 @@ class HttpSource:
     def __post_init__(self) -> None:
         base = _parse_base_url(self.base_url)
         object.__setattr__(self, "base_url", base.text)
-        if not isinstance(self.folder, (str, Path)) or not str(self.folder).strip():
-            raise ValueError("HTTP source folder must be a path")
-        folder = Path(self.folder).expanduser()
-        if not folder.is_absolute():
-            raise ValueError("HTTP source folder must be an absolute path")
-        object.__setattr__(self, "folder", str(folder))
+        if self.folder is not None:
+            if not isinstance(self.folder, (str, Path)) or not str(self.folder).strip():
+                raise ValueError("HTTP source folder must be a path or None")
+            folder = Path(self.folder).expanduser()
+            if not folder.is_absolute():
+                raise ValueError("HTTP source folder must be an absolute path")
+            object.__setattr__(self, "folder", str(folder))
         if self.name is not None and (
             not isinstance(self.name, str)
             or not self.name.strip()
@@ -343,7 +348,18 @@ class HttpSource:
     def base(self) -> _BaseUrl:
         return _parse_base_url(self.base_url)
 
+    def bind_home(self, home: Path) -> HttpSource:
+        """Give a source without a folder its own managed folder in ``home``."""
+
+        if self.folder is not None:
+            return self
+        return replace(
+            self, folder=str(home / SOURCE_DATA_DIRECTORY / f"http-{uuid4().hex}")
+        )
+
     def folder_source(self) -> FolderSource:
+        if self.folder is None:
+            raise ValueError("HTTP source has no folder; attach it to an agent")
         return FolderSource(
             root=self.folder,
             name=self.name or self.base.host,
@@ -353,7 +369,7 @@ class HttpSource:
     def configuration(self) -> dict[str, object]:
         return {
             "base_url": self.base_url,
-            "folder": str(self.folder),
+            "folder": None if self.folder is None else str(self.folder),
             "auth": self.auth.value,
             "auth_name": self.auth_name,
             "credential_ref": (
@@ -372,6 +388,8 @@ class HttpSource:
         attached_at: datetime,
         clock: Callable[[], datetime],
     ) -> FolderResourceAdapter:
+        if self.folder is None:
+            raise ValueError("HTTP source has no folder; attach it to an agent")
         folder = Path(self.folder)
         await asyncio.to_thread(folder.mkdir, mode=0o700, parents=True, exist_ok=True)
         workspace = self.folder_source().workspace()
@@ -446,6 +464,12 @@ def http_source_from_registration(
             cast(str, configuration["maximum_outbound_sensitivity"])
         ),
     )
+
+
+def http_owned_folder(registration: SourceRegistration) -> Path:
+    """The folder whose files belong to this source (deleted with it when managed)."""
+
+    return Path(http_folder_of(registration).root)
 
 
 def http_folder_of(registration: SourceRegistration) -> FolderSource:

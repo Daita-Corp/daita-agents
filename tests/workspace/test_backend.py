@@ -88,6 +88,49 @@ async def test_workspace_admission_rejects_state_overlap(
     assert str(workspace_root) not in str(failure.value)
 
 
+async def test_only_one_sources_own_data_folder_is_admitted_inside_the_home(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    agent_home = state_root / "agents" / "atlas"
+    data = agent_home / "source-data"
+    owned = data / "http-1"
+    owned.mkdir(parents=True)
+    (agent_home / "agent.sqlite").write_text("private", encoding="utf-8")
+    (owned / "rows.csv").write_text("a\n1\n", encoding="utf-8")
+
+    # Neither the home, the data parent nor a deeper folder is admitted.
+    for refused in (agent_home, data, owned / "nested"):
+        refused.mkdir(exist_ok=True)
+        with pytest.raises(LocalWorkspaceError) as failure:
+            await LocalWorkspaceBackend.open(
+                LocalWorkspace(refused),
+                agent_root=state_root,
+                agent_home=agent_home,
+                source_data=True,
+            )
+        assert failure.value.code == "workspace_state_overlap"
+    # Without the flag, even the source's own folder stays private.
+    with pytest.raises(LocalWorkspaceError):
+        await LocalWorkspaceBackend.open(
+            LocalWorkspace(owned), agent_root=state_root, agent_home=agent_home
+        )
+
+    backend = await LocalWorkspaceBackend.open(
+        LocalWorkspace(owned),
+        agent_root=state_root,
+        agent_home=agent_home,
+        source_data=True,
+    )
+    try:
+        found = await backend.search(run_id="run", glob="*.csv")
+        assert "rows.csv" in repr(found)
+        with pytest.raises(LocalWorkspaceError):
+            await backend.read(run_id="run", path="../../agent.sqlite")
+    finally:
+        await backend.close()
+
+
 async def test_search_is_deterministic_bounded_and_supports_latest_metadata(
     tmp_path: Path,
 ) -> None:
