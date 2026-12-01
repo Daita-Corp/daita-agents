@@ -11,7 +11,13 @@ from typing import Any
 
 import pytest
 
-from daita import Agent, ApprovalDecision, ApprovalRequest, SecretApproval
+from daita import (
+    Agent,
+    ApprovalDecision,
+    ApprovalRequest,
+    LocalWorkspace,
+    SecretApproval,
+)
 from daita.llm.models import (
     FinishReason,
     MessageRole,
@@ -23,7 +29,6 @@ from daita.llm.models import (
 from daita.loop.models import LoopExitKind, RunOrigin
 from tests.support.mcp import MemoryKeychain
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
-from tests.support.workspace import workspace_for
 
 pytestmark = pytest.mark.integration
 
@@ -74,11 +79,14 @@ async def _agent(
     keychain: MemoryKeychain,
     answer: Any,
 ) -> Agent:
-    state = tmp_path / "state"
+    # The real layout: the agent home lives under ~/.daita, a restricted name.
+    state = tmp_path / ".daita" / "agents" / "connect"
+    work = tmp_path / "work"
+    work.mkdir()
     return await Agent.create(
         "connect",
         root=state,
-        workspace=workspace_for(state),
+        workspace=LocalWorkspace(work),
         keychain=keychain,
         model=provider,
         model_profile=ModelProfile(
