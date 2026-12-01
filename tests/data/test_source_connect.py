@@ -1,4 +1,4 @@
-"""The agent reaches an API a person names: url_fetch, or source_connect with a key."""
+"""The agent reaches an API a person names: api_fetch, or source_connect with a key."""
 
 from __future__ import annotations
 
@@ -265,7 +265,8 @@ async def test_environment_variable_key_needs_no_secret_on_the_card(
             (
                 _call("c", "source_connect", connect),
                 _stop("Connected."),
-                _call("f", "api_fetch", {"source_id": "Spend API", "path": "/x"}),
+                # The name the model sees for the source argument.
+                _call("f", "api_fetch", {"source": "Spend API", "path": "/x"}),
                 _stop("done"),
             )
         )
@@ -307,13 +308,13 @@ async def test_a_plain_request_reaches_the_tools_without_searching(
         )
 
     # A keyless URL is one pinned tool away; connecting a keyed API is named.
-    assert "url_fetch" in {tool.name for tool in before.tools}
-    assert "call url_fetch" in prompt(before)
+    assert "api_fetch" in {tool.name for tool in before.tools}
+    assert "call api_fetch" in prompt(before)
     assert "toolbox_load source_connect" in prompt(before)
     assert "source_connect" not in {tool.name for tool in before.tools}
-    # Reading an attached API is a read, so it is callable outright.
-    assert "api_fetch" not in {tool.name for tool in before.tools}
-    assert "api_fetch" in {tool.name for tool in after.tools}
+    # Once an API is attached, the same tool also takes its source_id.
+    schema = next(tool for tool in after.tools if tool.name == "api_fetch").input_schema
+    assert "source" in schema["properties"]
 
 
 async def test_a_url_path_is_not_mistaken_for_a_key(
@@ -342,7 +343,7 @@ async def test_a_url_path_is_not_mistaken_for_a_key(
         await agent.close()
 
 
-async def test_url_fetch_reads_a_keyless_api_in_the_same_run(
+async def test_api_fetch_reads_a_keyless_url_in_the_same_run(
     tmp_path: Path, api: tuple[str, list[str | None]]
 ) -> None:
     base, seen = api
@@ -354,8 +355,8 @@ async def test_url_fetch_reads_a_keyless_api_in_the_same_run(
 
     provider = MockModelProvider(
         (
-            _call("a", "url_fetch", {"url": f"{base}/awards?page=1"}),
-            _call("b", "url_fetch", {"url": f"{base}/awards?page=2"}),
+            _call("a", "api_fetch", {"url": f"{base}/awards?page=1"}),
+            _call("b", "api_fetch", {"url": f"{base}/awards?page=2"}),
             _stop("The awards total 24."),
         ),
         provider_id="mock:connect",
@@ -366,7 +367,7 @@ async def test_url_fetch_reads_a_keyless_api_in_the_same_run(
         assert result.final_text == "The awards total 24."
         # One card for the host covers the second page.
         (card,) = asked
-        assert card.tool_name == "url_fetch"
+        assert card.tool_name == "api_fetch"
         assert card.arguments.to_dict()["host"] == "127.0.0.1"
         assert len(seen) == 2
         blocks = await _blocks(agent, result.run_id)
@@ -381,7 +382,7 @@ async def test_url_fetch_reads_a_keyless_api_in_the_same_run(
         await agent.close()
 
 
-async def test_url_fetch_refuses_keys_and_other_hosts_before_reaching_them(
+async def test_keyless_fetch_refuses_keys_and_other_hosts_before_reaching_them(
     tmp_path: Path, api: tuple[str, list[str | None]]
 ) -> None:
     base, seen = api
@@ -393,8 +394,8 @@ async def test_url_fetch_refuses_keys_and_other_hosts_before_reaching_them(
 
     provider = MockModelProvider(
         (
-            _call("k", "url_fetch", {"url": f"{base}/awards?api_key={_KEY}"}),
-            _call("r", "url_fetch", {"url": f"{base}/moved"}),
+            _call("k", "api_fetch", {"url": f"{base}/awards?api_key={_KEY}"}),
+            _call("r", "api_fetch", {"url": f"{base}/moved"}),
             _stop("ok"),
         ),
         provider_id="mock:connect",

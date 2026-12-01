@@ -78,6 +78,11 @@ PATH_QUERY_CAPABILITY_ID = "data.query_files"
 PATH_QUERY_OUTPUT_KIND = "data.query_files_result"
 FETCH_CAPABILITY_ID = "data.fetch"
 FETCH_OUTPUT_KIND = "data.fetch_result"
+# api_fetch without source_id: one keyless GET a person allows by host.
+FETCH_URL_CAPABILITY_ID = "data.fetch_url"
+FETCH_URL_OUTPUT_KIND = "data.fetch_url_result"
+# Runs whose allowed hosts are remembered; older runs ask again.
+_REMEMBERED_RUNS = 256
 # Folder-source reads whose results carry their own binding provenance.
 SOURCE_FILE_CAPABILITY_IDS = frozenset(
     {FILE_SEARCH_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID, PATH_QUERY_CAPABILITY_ID}
@@ -124,8 +129,23 @@ _SELF_CLASSIFIED_CAPABILITIES = SOURCE_FILE_CAPABILITY_IDS | {FETCH_CAPABILITY_I
 _SOURCE_CAPABILITIES = frozenset().union(
     _CATALOG_CAPABILITIES,
     _CAPABILITY_OPERATIONS,
-    {DATA_QUERY_COMBINED_CAPABILITY_ID},
+    {DATA_QUERY_COMBINED_CAPABILITY_ID, FETCH_URL_CAPABILITY_ID},
 )
+
+
+class ApprovedHosts:
+    """Hosts a person allowed api_fetch to read without a source, per run."""
+
+    def __init__(self) -> None:
+        self._runs: dict[str, set[str]] = {}
+
+    def allows(self, run_id: str, host: str) -> bool:
+        return host in self._runs.get(run_id, ())
+
+    def allow(self, run_id: str, host: str) -> None:
+        self._runs.setdefault(run_id, set()).add(host)
+        while len(self._runs) > _REMEMBERED_RUNS:
+            del self._runs[next(iter(self._runs))]
 
 
 def _sql_statements(
@@ -283,6 +303,7 @@ class DataCapabilityDomain:
         source_files_available: bool = False,
         path_query_available: bool = False,
         fetch_available: bool = False,
+        approved_hosts: ApprovedHosts | None = None,
         write_backends: Mapping[str, WriteDescriber] | None = None,
     ) -> None:
         if declarations.domain_owner_id != self.domain_owner_id:
@@ -298,7 +319,9 @@ class DataCapabilityDomain:
         if not path_query_available:
             expected_ids -= {PATH_QUERY_CAPABILITY_ID}
         if not fetch_available:
-            expected_ids -= {FETCH_CAPABILITY_ID}
+            expected_ids -= {FETCH_CAPABILITY_ID, FETCH_URL_CAPABILITY_ID}
+        elif approved_hosts is None:
+            raise ValueError("api_fetch needs the hosts a person allowed")
         if declared_ids != expected_ids:
             raise ValueError(
                 "data declarations must exactly match supported native capabilities"
@@ -318,6 +341,7 @@ class DataCapabilityDomain:
         self._catalog = catalog
         self._source_types = source_types
         self._write_backends = dict(write_backends or {})
+        self._approved_hosts = approved_hosts or ApprovedHosts()
         self._views = {item.name: item for item in declarations.tool_views}
         self._capabilities = {item.id: item for item in declarations.capabilities}
 
@@ -390,10 +414,20 @@ class DataCapabilityDomain:
             adapter_id = fact.get("adapter_id")
             if isinstance(adapter_id, str):
                 active_adapter_ids.add(adapter_id)
+        # A keyless fetch needs a person to allow its host.
+        url_fetch = (
+            FETCH_URL_CAPABILITY_ID in self._capabilities
+            and run.origin is RunOrigin.USER
+        )
         names: list[str] = []
         for name in sorted(views):
             view = views[name]
             capability = self._capabilities[view.capability_id]
+            if url_fetch and FETCH_URL_CAPABILITY_ID in {
+                item for _, item in view.mode_capability_ids
+            }:
+                names.append(name)
+                continue
             if capability.id in _CATALOG_CAPABILITIES:
                 # The live session folder source has no catalog to discover.
                 if any(
@@ -420,7 +454,9 @@ class DataCapabilityDomain:
                 for adapter_id in active_adapter_ids
             )
         }
-        return tuple(names), frozenset(withheld)
+        if not url_fetch:
+            withheld.add(FETCH_URL_CAPABILITY_ID)
+        return tuple(names), frozenset(withheld & set(self._capabilities))
 
     async def project_call(
         self, run: RunInput, call: ToolCall, session: RunSession | None
@@ -472,6 +508,14 @@ class DataCapabilityDomain:
             arguments = await self._prepare_source_file_call(run, capability, arguments)
         if capability.id == FETCH_CAPABILITY_ID:
             arguments = await self._prepare_fetch(run, arguments, request_sensitivity)
+        if (
+            capability.id == FETCH_URL_CAPABILITY_ID
+            and run.origin is not RunOrigin.USER
+        ):
+            raise CapabilityInputError(
+                "fetch_url_unavailable",
+                "Fetching a URL without a source needs a person to allow it.",
+            )
         if capability.id in _RELATIONAL_READ_CAPABILITIES:
             arguments = await self._validate_sql(
                 run,
@@ -492,6 +536,18 @@ class DataCapabilityDomain:
         execution: ToolExecution,
         fingerprint: FrozenJsonObject,
     ) -> SideEffectPlan:
+        if capability.id == FETCH_URL_CAPABILITY_ID:
+            host = cast(str, fingerprint["host"])
+            return SideEffectPlan(
+                approval_required=not self._approved_hosts.allows(run.id, host),
+                approval_arguments=FrozenJsonObject.from_mapping(
+                    {"host": host, "url": execution.arguments["url"]}
+                ),
+                approval_reason=(
+                    f"Let the agent read from {host}? It may send GET requests "
+                    "there, without any key, for the rest of this request."
+                ),
+            )
         if (
             capability.id != RELATIONAL_WRITE_CAPABILITY_ID
             or capability.operational_effect is not OperationalEffect.MUTATE_DATA
@@ -558,7 +614,15 @@ class DataCapabilityDomain:
         request_sensitivity: ModelSensitivity,
         session: RunSession | None = None,
     ) -> ToolOutput:
-        del request_sensitivity
+        if capability.id == FETCH_URL_CAPABILITY_ID:
+            # Read from no source: classified like the request that asked.
+            return replace(
+                output,
+                sensitivity=request_sensitivity,
+                sensitivity_provenance=FrozenJsonObject.from_mapping(
+                    {"authority": "data_domain", "capability_id": capability.id}
+                ),
+            )
         if capability.id == DATA_EXPORT_TABULAR_CAPABILITY_ID:
             self._validate_export_summary(output)
             assert output.artifact is not None

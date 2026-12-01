@@ -429,20 +429,24 @@ read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 
 ## Reaching an API from a request
 
-`url_fetch` (`source.url_fetch`, `domains/source_connect.py`) reads one keyless
-URL in the current run and returns its text, cut to 128 KiB
-(`fetch_url_text` in `adapters/http.py`): https only (http on loopback), no
-credentials in the URL, a query value that looks like a key refused before any
-card, and redirects only within the URL's host. It is a `CHANGE_INFRASTRUCTURE`
-capability with no receipt: allowing a new host widens what the agent can
-reach, so the first call to each host in a run shows an approval card, and the
-domain's `ApprovedHosts` (in memory, per run) lets later calls to that host,
-such as further pages, through without one. It is pinned so a plain request
-reaches it; the registry allows pinning only for `CHANGE_INFRASTRUCTURE`, and
-every other effect stays on demand. It is offered with the HTTP source type,
-only to runs a person started. Nothing is attached or saved; a long response
-is computed on with `python_execute` through the call's `result_ref`. An HTTP
-401 or 403 points the model at `source_connect`.
+`api_fetch` routes by whether the call names a source (`mode_by_presence` on
+`source_id`, which the model sends as `source`; presence routing accepts either
+name). With a source it is `data.fetch`, above. Without one it is
+`data.fetch_url` (`domains/data/fetch.py`), which reads one keyless URL in the
+current run and returns its text, cut to 128 KiB (`fetch_url_text` in
+`adapters/http.py`): https only (http on loopback), no credentials in the URL, a
+query value that looks like a key refused before any card
+(`security.looks_like_secret`), and redirects only within the URL's host. That
+route is a `CHANGE_INFRASTRUCTURE` capability with no receipt: allowing a new
+host widens what the agent can reach, so the first call to each host in a run
+shows an approval card, and the data domain's `ApprovedHosts` (in memory, per
+run) lets later calls to that host, such as further pages, through without one.
+`api_fetch` stays pinned with this route; the registry allows a pinned route
+only for `CHANGE_INFRASTRUCTURE`, and every other effect stays on demand. The
+data domain admits the route only in runs a person started, wherever the HTTP
+source type is registered. Nothing is attached or saved; a long response is
+computed on with `python_execute` through the call's `result_ref`. An HTTP 401
+or 403 points the model at `source_connect`.
 
 A source type opts in with a `SourceConnectForm` on its `SourceType.connect`
 (`adapters/registry.py`): the settings the model may fill (each a JSON schema),
@@ -470,7 +474,8 @@ A run's scope is fixed when it starts (invariant 6), so the connected source is
 not usable in the run that connected it. `EmbeddedAgent.run` instead runs the
 person's own message again in a follow-up run in the same conversation, at most
 twice per request; that run resolves its scope afresh and includes the source.
-Keyless APIs need none of this: `url_fetch` reads them in the run itself.
+Keyless APIs need none of this: `api_fetch` without a source reads them in the
+run itself.
 
 ## Local computer files and artifacts
 

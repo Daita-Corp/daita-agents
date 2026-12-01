@@ -72,7 +72,7 @@ environment, so prefer a keychain reference when the agent runs in the host.
 
 For a public API that needs no key, just name it: "using the USAspending API at
 https://api.usaspending.gov/api/v2, list the top-tier agencies". The agent reads
-it with `url_fetch` in the same turn. The first request to each host shows an
+it with `api_fetch`, without attaching anything, in the same turn. The first request to each host shows an
 approval card ("Let the agent read from api.usaspending.gov?"); approving covers
 further requests to that host, such as more pages, for the rest of that request.
 Nothing is attached or saved, the response comes back as text (the first
@@ -99,8 +99,8 @@ source.
 - The agent never accepts a key as a tool argument. If you paste a key into the
   chat, it has already reached the model: the card still asks for it, and you
   should rotate it.
-- Only runs you start can connect a source or use `url_fetch`. Scheduled
-  routines and jobs never see either tool.
+- Only runs you start can connect a source or fetch a URL without one.
+  Scheduled routines and jobs see neither.
 - PostgreSQL connects the same way: the agent fills host, database, user and
   schemas, and the card asks for the password.
 

@@ -1540,8 +1540,13 @@ class CapabilityRuntime:
         if entry is not None and entry.routes:
             # A mode-routed tool selects one admitted capability; the selected
             # capability then runs its own unchanged execution path.
-            selector = entry.view.mode_argument
+            # Named as the model sees it (``source_id`` is ``source``).
+            selector = model_identity_key(entry.view.mode_argument)
             mode = tool_call_mode(entry.view, call.arguments)
+            with_selector = (
+                entry.view.mode_by_presence
+                and mode == entry.view.mode_capability_ids[1][0]
+            )
             routed = entry.route(mode)
             if routed is None:
                 if mode in entry.view.presence_modes:
@@ -1565,7 +1570,7 @@ class CapabilityRuntime:
                         ),
                     )
                 if entry.view.mode_by_presence:
-                    present = selector in call.arguments
+                    present = with_selector
                     return _ResolvedCall(
                         outer,
                         call,
@@ -1624,9 +1629,7 @@ class CapabilityRuntime:
             if unknown:
                 if entry.view.mode_by_presence:
                     condition = (
-                        f"with {selector}"
-                        if selector in call.arguments
-                        else f"without {selector}"
+                        f"with {selector}" if with_selector else f"without {selector}"
                     )
                 elif mode in entry.view.presence_modes:
                     condition = f"with {mode}"

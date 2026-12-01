@@ -1046,7 +1046,7 @@ URL_FETCH_MAX_BYTES = 128 * 1024
 
 
 def url_fetch_host(url: str) -> str:
-    """The host a keyless ``url_fetch`` of ``url`` reaches, or HttpFetchError."""
+    """The host a keyless fetch of ``url`` reaches, or HttpFetchError."""
 
     try:
         parts = urlsplit(url)
@@ -1119,15 +1119,22 @@ async def fetch_url_text(
                         current = location
                         continue
                     if status >= 400:
+                        details: dict[str, object] = {
+                            "status": status,
+                            "body_excerpt": await _excerpt(
+                                response, limits.max_error_excerpt_bytes
+                            ),
+                        }
+                        if status in {401, 403}:
+                            details["next"] = (
+                                "This API needs a key: connect it with "
+                                "source_connect so the person enters the key "
+                                "on its approval card."
+                            )
                         raise HttpFetchError(
                             "fetch_http_status",
                             f"The URL answered HTTP {status}.",
-                            {
-                                "status": status,
-                                "body_excerpt": await _excerpt(
-                                    response, limits.max_error_excerpt_bytes
-                                ),
-                            },
+                            details,
                         )
                     media_type = (
                         response.headers.get("content-type", "")

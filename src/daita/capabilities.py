@@ -3094,7 +3094,11 @@ def tool_call_mode(view: ToolView, arguments: Mapping[str, object]) -> object:
     if not view.mode_capability_ids:
         return None
     if view.mode_by_presence:
-        present = view.mode_argument in arguments
+        # The model names an identity selector by its model-facing key.
+        present = (
+            view.mode_argument in arguments
+            or model_identity_key(view.mode_argument) in arguments
+        )
         return view.mode_capability_ids[1 if present else 0][0]
     selected = arguments.get(view.mode_argument, view.default_mode)
     if selected == view.default_mode:

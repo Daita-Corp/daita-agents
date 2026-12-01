@@ -1376,7 +1376,6 @@ async def test_every_composed_builtin_effect_uses_preflight_and_one_runtime_bran
             "semantic_save",
             "skill_save",
             "source_connect",
-            "url_fetch",
         }
     finally:
         await agent.close()

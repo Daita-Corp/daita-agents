@@ -539,6 +539,7 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
         assert resolved == capability
         await agent.run("What can you do?")
         assert tuple(tool.name for tool in provider.requests[0].tools) == (
+            "api_fetch",
             "artifact_list",
             "artifact_read",
             # The live session folder source answers SQL over local files.
@@ -552,7 +553,6 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
             "toolbox_inspect",
             "toolbox_load",
             "toolbox_search",
-            "url_fetch",
         )
     finally:
         await agent.close()
@@ -777,6 +777,7 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
         result = await agent.run("Do not mutate anything")
         transcript = await agent.transcript(result.run_id)
         assert tuple(tool.name for tool in provider.requests[0].tools) == (
+            "api_fetch",
             "artifact_list",
             "artifact_read",
             # The live session folder source answers SQL over local files.
@@ -790,7 +791,6 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
             "toolbox_inspect",
             "toolbox_load",
             "toolbox_search",
-            "url_fetch",
         )
         write_result = next(
             block

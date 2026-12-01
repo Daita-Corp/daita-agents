@@ -3,7 +3,7 @@
 "Use this API with my key and total it": the model declares the API with
 ``source_connect``, the approval card takes the key privately, the request
 continues in a follow-up run that fetches and totals the data, and the key never
-reaches the model. A keyless API named in plain words is read with ``url_fetch``
+reaches the model. A keyless API named in plain words is read with ``api_fetch``
 in the same run. Declaration checks, secret handling and the hand-off are
 deterministic contracts in ``tests/data/test_source_connect.py``.
 """
@@ -238,10 +238,10 @@ async def test_live_model_reaches_a_keyless_api_from_plain_words(
             await provider.close()
 
     assert result.kind is LoopExitKind.COMPLETED, result.reason
-    # A person allowed the read; url_fetch asks once for the host, however
+    # A person allowed the read; api_fetch asks once for the host, however
     # many pages it reads.
     assert asked
-    assert len([item for item in asked if item.tool_name == "url_fetch"]) <= 1
+    assert len([item for item in asked if item.tool_name == "api_fetch"]) <= 1
     assert all(item.secret_label is None for item in asked)
     assert api.keys
     assert result.final_text is not None

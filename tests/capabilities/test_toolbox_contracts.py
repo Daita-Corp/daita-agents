@@ -202,7 +202,6 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             "job_list",
             "routine_list",
             "skill_view",
-            "url_fetch",
         }
         for name in registry.tool_names:
             view, capability, owner = registry.resolve_tool_owner(name)
@@ -256,6 +255,8 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             for name in registry.tool_names
             if registry.resolve_tool(name)[0].mode_capability_ids
         } == {
+            # Without a source, one keyless URL; with one, that API source.
+            "api_fetch": (("url", "data.fetch_url"), ("source", "data.fetch")),
             "artifact_create": (
                 ("table", "artifact.create_tabular"),
                 ("document", "artifact.create_document"),

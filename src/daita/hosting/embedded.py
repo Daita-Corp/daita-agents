@@ -1672,6 +1672,7 @@ class EmbeddedAgent:
                 for capability in relational_query.capabilities
             ),
             fetch_available=api_fetch is not None,
+            approved_hosts=None if api_fetch is None else api_fetch.approved_hosts,
             write_backends=source_backends[SourceOperation.RELATIONAL_WRITE],
         )
         skill_domain = SkillCapabilityDomain(
@@ -1707,7 +1708,6 @@ class EmbeddedAgent:
             else SourceConnectDomain(
                 _domain_declarations(SOURCE_CONNECT_DOMAIN_OWNER_ID, source_connect),
                 registry,
-                source_connect.approved_hosts,
             )
         )
         if model is not None and context_builder is None:
