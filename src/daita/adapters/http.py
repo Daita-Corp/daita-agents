@@ -478,12 +478,6 @@ def http_folder_of(registration: SourceRegistration) -> FolderSource:
     return http_source_from_registration(registration).folder_source()
 
 
-def http_maximum_outbound_sensitivity(
-    registration: SourceRegistration,
-) -> ModelSensitivity:
-    return http_source_from_registration(registration).maximum_outbound_sensitivity
-
-
 @dataclass(frozen=True, slots=True)
 class FetchRequest:
     """One model-requested fetch, already bound to an HTTP source."""
@@ -1477,6 +1471,5 @@ __all__ = [
     "HttpFetchLimits",
     "HttpSource",
     "http_folder_of",
-    "http_maximum_outbound_sensitivity",
     "http_source_from_registration",
 ]

@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -491,12 +492,13 @@ class PresentationController:
         agent = self.require_agent()
         if auth is not HttpAuth.NONE and not api_key:
             raise UserInputError("Enter the API key, or choose No key.")
-        placeholder = SecretReference.keychain("unsaved")
         # Validate everything before anything reaches the keychain.
-        HttpSource(
+        declared = HttpSource(
             url,
             name=name,
-            credential=None if auth is HttpAuth.NONE else placeholder,
+            credential=(
+                None if auth is HttpAuth.NONE else SecretReference.keychain("unsaved")
+            ),
             auth=auth,
             auth_name=auth_name,
             post_paths=post_paths,
@@ -506,17 +508,7 @@ class PresentationController:
         if auth is not HttpAuth.NONE and api_key:
             credential = await agent.store_source_credential(_HTTP_TYPE, api_key)
         try:
-            return await agent.attach(
-                HttpSource(
-                    url,
-                    name=name,
-                    credential=credential,
-                    auth=auth,
-                    auth_name=auth_name,
-                    post_paths=post_paths,
-                    download_hosts=download_hosts,
-                )
-            )
+            return await agent.attach(replace(declared, credential=credential))
         except BaseException:
             if credential is not None:
                 await agent.delete_source_credential(_HTTP_TYPE, credential)
