@@ -46,6 +46,7 @@ from tests.support.live_billing import (
     keychain as live_keychain,
     live_model_id,
     subscription_billing,
+    subscription_provider,
 )
 from tests.support.paths import REPO_ROOT
 from tests.support.postgresql_live import WriteTesterSecrets
@@ -128,7 +129,7 @@ def live_config(model_id, *, limits=LIMITS):
     provider = model_id.partition(":")[0]
     providers = {"openai", "anthropic", "gemini"}
     if subscription_billing():
-        providers = {SUBSCRIPTION_PROVIDER}
+        providers = {subscription_provider()}
     if provider not in providers or profile is None or not profile.supports_tools:
         raise ValueError(
             "A reviewed API model with tools and input counting is required"
@@ -136,7 +137,8 @@ def live_config(model_id, *, limits=LIMITS):
     if subscription_billing():
         # Unpriced subscription usage keeps step and token limits only.
         limits = replace(limits, max_estimated_cost_usd=None)
-        reference = LIVE_CREDENTIAL
+        # Claude Code signs in through its own client, so it takes no reference.
+        reference = LIVE_CREDENTIAL if provider == SUBSCRIPTION_PROVIDER else None
     else:
         key_name = f"DAITA_POSTGRES_LIVE_{provider.upper()}_API_KEY"
         if not os.environ.get(key_name, "").strip():

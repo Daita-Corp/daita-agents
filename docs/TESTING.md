@@ -903,6 +903,15 @@ DAITA_LIVE_BILLING=subscription .venv/bin/python scripts/live_smoke.py run
 DAITA_LIVE_BILLING=api OPENAI_API_KEY=... .venv/bin/python scripts/live_smoke.py run
 ```
 
+To bill the Claude subscription instead, sign in once with `claude auth login`
+and add `DAITA_LIVE_SUBSCRIPTION=claude-code`. Every case then runs on
+`claude-code:claude-sonnet-5`, with no stored login and no API-equivalent cost:
+
+```bash
+DAITA_LIVE_BILLING=subscription DAITA_LIVE_SUBSCRIPTION=claude-code \
+  .venv/bin/python scripts/live_smoke.py run --jobs 1
+```
+
 `run` executes one representative case per live suite (about 15 minutes, three
 at a time; cases sharing a fixture run serially) in its own pytest process
 with the suite's `DAITA_RUN_*` flags. The PostgreSQL cases need the

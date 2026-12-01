@@ -206,3 +206,49 @@ async def test_phase_f_subscription_route_drops_only_dollar_ceilings(
         assert profile.id == provider.provider_id == "codex:gpt-5.6-terra"
     finally:
         await provider.close()
+
+
+async def test_claude_code_subscription_uses_sonnet_without_a_stored_login(
+    monkeypatch: pytest.MonkeyPatch, keyring_client: _Keyring
+) -> None:
+    monkeypatch.setenv(live_billing.BILLING_ENV, "subscription")
+    monkeypatch.setenv(live_billing.SUBSCRIPTION_ENV, "claude-code")
+    assert (
+        live_billing.live_model_id("openai:gpt-5.6-terra")
+        == "claude-code:claude-sonnet-5"
+    )
+    assert (
+        live_billing.live_model_id("anthropic:claude-opus-5-5")
+        == "claude-code:claude-opus-5-5"
+    )
+    assert live_billing.cost_cap(Decimal("0.15")) is None
+    # No keychain login is stored, and none is needed.
+    profile, provider = live_billing.live_provider(
+        "openai:gpt-5.6-terra",
+        api_key=_unexpected_api_key,
+        max_output_tokens=2_048,
+        require_streaming=True,
+    )
+    try:
+        assert profile.id == provider.provider_id == "claude-code:claude-sonnet-5"
+    finally:
+        await provider.close()
+    assert not keyring_client.values
+
+    monkeypatch.setenv(live_billing.SUBSCRIPTION_ENV, "gemini")
+    with pytest.raises(pytest.fail.Exception, match=live_billing.SUBSCRIPTION_ENV):
+        live_billing.live_model_id("openai:gpt-5.6-terra")
+
+
+def test_postgresql_claude_code_route_takes_no_credential_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(postgres_harness.AUTHORIZATION, "1")
+    monkeypatch.setenv(live_billing.BILLING_ENV, "subscription")
+    monkeypatch.setenv(live_billing.SUBSCRIPTION_ENV, "claude-code")
+    config = postgres_harness.live_config("openai:gpt-5.6-terra")
+    assert config.model_route is not None
+    candidate = config.model_route.candidates[0]
+    assert candidate.provider_id == "claude-code:claude-sonnet-5"
+    assert candidate.secret_reference is None
+    assert config.limits.max_estimated_cost_usd is None
