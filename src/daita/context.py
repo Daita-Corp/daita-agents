@@ -53,6 +53,7 @@ from .domains.data.export_capabilities import (
     ARTIFACT_CONVERT_CAPABILITY_ID,
     ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
     ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
+    ARTIFACT_EDIT_TEXT_TOOL_NAME,
     ARTIFACT_LIST_CAPABILITY_ID,
     ARTIFACT_READ_CAPABILITY_ID,
     ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
@@ -2776,6 +2777,18 @@ def _tool_guidance(
                 SOURCE_CONNECT_TOOL_NAME,
                 "an API that needs a key, or a database, that is not attached yet "
                 "(its approval card asks the person for any key; never ask in chat)",
+            )
+        )
+    if (
+        ARTIFACT_EDIT_TEXT_CAPABILITY_ID in candidates
+        and ARTIFACT_EDIT_TEXT_CAPABILITY_ID not in capability_ids
+    ):
+        # On demand, so named here for a plain "change this file" to reach it.
+        instructions.append(
+            reference(
+                ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
+                ARTIFACT_EDIT_TEXT_TOOL_NAME,
+                "changing a local text file and saving it back with approval",
             )
         )
     if capability_ids & {"routines.create", "routines.update"}:

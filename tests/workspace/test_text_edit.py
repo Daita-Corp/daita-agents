@@ -337,6 +337,31 @@ async def test_public_read_edit_approval_save_is_one_bound_atomic_workflow(
         await agent.close()
 
 
+async def test_a_plain_edit_request_is_told_where_the_edit_tool_is(
+    tmp_path: Path,
+) -> None:
+    from daita.llm.providers.mock import MockModelProvider
+
+    # A plain mock loads nothing on its own: this is what a real model is shown.
+    provider = MockModelProvider(
+        (ModelResponse(finish_reason=FinishReason.STOP, text="done"),),
+        provider_id="mock:plain-edit",
+    )
+    agent, _workspace = await _agent(tmp_path, cast(Any, provider))
+    try:
+        await agent.run("Change the timeout in config.yaml from 30 to 60")
+    finally:
+        await agent.close()
+    (request,) = provider.requests
+    prompt = "\n".join(
+        getattr(block, "text", "")
+        for message in request.messages
+        for block in message.content
+    )
+    assert "artifact_edit_text" not in {tool.name for tool in request.tools}
+    assert "toolbox_load artifact_edit_text" in prompt
+
+
 async def test_computer_mode_approved_edit_replaces_only_the_external_bound_file(
     tmp_path: Path,
 ) -> None:
