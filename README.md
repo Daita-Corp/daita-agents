@@ -55,7 +55,8 @@ daita host install
 
 `daita` starts the background Daita host on demand. `daita host install` keeps
 it running after you close the terminal and after login, so scheduled work and
-approvals continue; `daita host status` shows it.
+approvals continue; `daita host status` shows it, `daita host restart` restarts
+it after an upgrade, and `daita host list` shows every Daita host you run.
 
 No database handy? `daita demo` builds a small fictional business database on
 your machine (customers, accounts, orders, invoices, payments and support

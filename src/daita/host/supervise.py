@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 from .. import __version__
@@ -17,6 +19,11 @@ from .paths import HostPaths
 from .protocol import PROTOCOL_HEADER, PROTOCOL_VERSION, VERSION_HEADER
 
 READY_TIMEOUT_SECONDS = 10.0
+# What start_host and the login service run: [python -m daita | .../daita]
+# [--root ROOT] host serve. The root may contain spaces, so it ends at " host serve".
+_SERVE_COMMAND = re.compile(
+    r"(?:-m daita|(?:^|/)daita)(?: --root (?P<root>.+?))? host serve(?: |$)"
+)
 STOP_TIMEOUT_SECONDS = 40.0
 _POLL_SECONDS = 0.1
 
@@ -67,10 +74,34 @@ def host_status(paths: HostPaths) -> dict[str, object] | None:
             "version_mismatch": True,
             "version": decode(attributes["version"]),
             "protocol": decode(attributes["protocol"]),
+            # The host refuses this client, so the lock file names its pid.
+            "pid": _lock_holder_pid(paths),
         }
     status = dict(decode(payload))
     status["running"] = True
     return status
+
+
+def host_is_newer(version: object) -> bool:
+    """Whether a host's version is a later release than this client's.
+
+    Only a client at least as new as the host may replace it, so a window left
+    open across an upgrade cannot stop the newer host again and again.
+    """
+
+    def release(text: object) -> tuple[int, ...] | None:
+        match = re.match(r"\d+(?:\.\d+)*", text) if isinstance(text, str) else None
+        return tuple(int(part) for part in match.group().split(".")) if match else None
+
+    host, client = release(version), release(__version__)
+    return host is not None and client is not None and host > client
+
+
+def outdated_message(version: object) -> str:
+    return (
+        f"Daita was updated to {version}, but this program runs {__version__}. "
+        "Quit and reopen daita."
+    )
 
 
 def start_host(
@@ -114,6 +145,52 @@ def start_host(
         + " ".join(command[:-1])
         + " --foreground"
     )
+
+
+def ensure_host(paths: HostPaths) -> dict[str, object]:
+    """Start the host, first draining one that runs an older version.
+
+    A host newer than this program is left running; the caller must reopen
+    with the newer Daita, so this raises HostStartError instead.
+    """
+
+    status = host_status(paths)
+    replaced: object = None
+    if status is not None and status.get("version_mismatch"):
+        if host_is_newer(status["version"]):
+            raise HostStartError(outdated_message(status["version"]))
+        stop_host(paths, reason="upgrade")
+        replaced = status["version"]
+    return {**start_host(paths), "replaced": replaced}
+
+
+def running_hosts() -> list[dict[str, object]]:
+    """Every ``daita host serve`` process of this user, with its state root.
+
+    Read from the process table, so hosts of any version are found, including
+    one whose state root was deleted and that no socket reaches any more.
+    """
+
+    result = subprocess.run(
+        ["ps", "-ww", "-U", str(os.getuid()), "-o", "pid=,command="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    hosts: list[dict[str, object]] = []
+    for line in result.stdout.splitlines():
+        pid_text, _, command = line.strip().partition(" ")
+        match = _SERVE_COMMAND.search(command)
+        if match is None or not pid_text.isdigit() or int(pid_text) == os.getpid():
+            continue
+        root = match.group("root")
+        hosts.append(
+            {
+                "pid": int(pid_text),
+                "root": Path(root) if root else HostPaths(Path.home() / ".daita").root,
+            }
+        )
+    return hosts
 
 
 def stop_host(
@@ -175,9 +252,13 @@ def _lock_holder_pid(paths: HostPaths) -> int | None:
 
 __all__ = [
     "HostStartError",
+    "ensure_host",
+    "host_is_newer",
     "host_status",
+    "outdated_message",
     "log_tail",
     "request",
+    "running_hosts",
     "start_host",
     "stop_host",
 ]

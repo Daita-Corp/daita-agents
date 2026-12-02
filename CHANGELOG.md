@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Host management.** `daita host restart` restarts the background host and
+  `daita host list` lists every Daita host you run, including ones from other
+  versions or deleted state roots. An older `daita` no longer stops a newer
+  host: it reports that Daita was updated and should be reopened. A host whose
+  state root is deleted exits by itself, and the login service for one state
+  root no longer keeps auto-started hosts of other roots running. `daita host
+  status` shows the host pid on a version mismatch and which root the login
+  service serves, and the login service of a managed installation runs the
+  `daita` launcher so it follows upgrades.
+
 ## 1.3.5 (2026-12-02)
 
 Home revision unchanged (4). No home is migrated by this release.

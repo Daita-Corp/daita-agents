@@ -128,3 +128,40 @@ def test_other_platforms_have_no_service() -> None:
     assert not service.installed("win32")
     with pytest.raises(ValueError, match="macOS and Linux only"):
         service.service_path("win32")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_the_installed_service_names_the_root_it_serves(
+    tmp_path: Path, platform: str
+) -> None:
+    paths = HostPaths(ROOT)
+    path = service.service_path(platform, tmp_path)
+    path.parent.mkdir(parents=True)
+    if platform == "darwin":
+        path.write_bytes(
+            service.launchd_plist(
+                paths, interpreter=INTERPRETER, search_path=SEARCH_PATH
+            )
+        )
+    else:
+        path.write_text(
+            service.systemd_unit(
+                paths, interpreter=INTERPRETER, search_path=SEARCH_PATH
+            ),
+            encoding="utf-8",
+        )
+
+    assert service.installed_root(platform, tmp_path) == ROOT
+    assert service.serves(paths, platform, tmp_path)
+    assert not service.serves(HostPaths(tmp_path / "other"), platform, tmp_path)
+
+
+def test_no_service_serves_no_root(tmp_path: Path) -> None:
+    assert service.installed_root("darwin", tmp_path) is None
+    assert not service.serves(HostPaths(ROOT), "darwin", tmp_path)
+
+
+def test_a_launcher_runs_without_the_module_flag() -> None:
+    command = service.serve_command(HostPaths(ROOT), "/Users/a/.local/bin/daita")
+
+    assert command[:2] == ["/Users/a/.local/bin/daita", "--root"]

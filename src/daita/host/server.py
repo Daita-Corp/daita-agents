@@ -67,7 +67,7 @@ from .routes import (
     work,
 )
 from .runs import RunManager
-from .service import installed
+from .service import serves
 from .settings import read_setting
 
 _LOGGER = logging.getLogger("daita.host")
@@ -134,7 +134,7 @@ class Host:
         idle_seconds: float = IDLE_SECONDS,
         sweep_seconds: float = SWEEP_SECONDS,
         idle_exit: bool = False,
-        service_installed: Callable[[], bool] = installed,
+        service_installed: Callable[[], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.paths = paths
@@ -142,9 +142,11 @@ class Host:
         self.drain_seconds = drain_seconds
         self.idle_seconds = idle_seconds
         self.sweep_seconds = sweep_seconds
-        # Auto-spawned hosts exit when idle unless the service is installed.
+        # Auto-spawned hosts exit when idle unless the service runs this root.
         self.idle_exit = idle_exit
-        self._service_installed = service_installed
+        self._service_installed = service_installed or (lambda: serves(paths))
+        # The bound socket's identity; a host whose socket is gone is orphaned.
+        self.socket_identity: tuple[int, int] | None = None
         self._clock = clock
         self.bus = EventBus()
         self.notifier = Notifier(
@@ -203,6 +205,14 @@ class Host:
             except Exception:
                 _LOGGER.exception("host maintenance failed")
             self.notifier.flush()
+            if (
+                self.socket_identity is not None
+                and _identity(self.paths.socket) != self.socket_identity
+            ):
+                # Its state root was deleted or another host took the socket:
+                # no client can reach this host again.
+                self.request_shutdown("socket removed")
+                return
             if not self.idle_exit or self.registry.open_names():
                 empty_since = None
             elif empty_since is None:
@@ -262,6 +272,7 @@ async def serve_host(
         await host.registry.open_background_agents()
         maintenance = asyncio.create_task(host.maintain())
         sock = _bind(paths)
+        host.socket_identity = _identity(paths.socket)
         server = _Server(_config(create_app(host), peer_uid))
         host._server = server
 
@@ -282,12 +293,19 @@ async def serve_host(
             with contextlib.suppress(Exception):
                 await host.request_shutdown("stopped")
             await host.registry.close_all()
+        # Never remove files another host now owns at this path.
+        owned = host is None or _identity(paths.socket) in {
+            None,
+            host.socket_identity,
+        }
         if sock is not None:
             sock.close()
+            if owned:
+                with contextlib.suppress(FileNotFoundError):
+                    paths.socket.unlink()
+        if owned:
             with contextlib.suppress(FileNotFoundError):
-                paths.socket.unlink()
-        with contextlib.suppress(FileNotFoundError):
-            paths.status.unlink()
+                paths.status.unlink()
         os.close(lock)
         if handle_signals:
             for signum in _SIGNALS:
@@ -446,6 +464,14 @@ def _bind(paths: HostPaths) -> socket.socket:
     sock.listen(128)
     sock.setblocking(False)
     return sock
+
+
+def _identity(path: os.PathLike[str]) -> tuple[int, int] | None:
+    try:
+        facts = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return facts.st_dev, facts.st_ino
 
 
 def _status_record(paths: HostPaths, host: Host) -> dict[str, object]:

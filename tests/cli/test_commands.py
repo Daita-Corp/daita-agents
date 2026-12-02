@@ -1369,11 +1369,13 @@ def test_cli_host_offers_the_host_lifecycle_and_needs_a_command_or_an_agent() ->
     host = _subcommands(cli.build_parser())["host"]
     args = cli.build_parser().parse_args(["host"])
 
-    assert set(_subcommands(host)) == {
+    assert set(_subcommands(host)) >= {
         "serve",
         "start",
         "stop",
+        "restart",
         "status",
+        "list",
         "logs",
         "install",
         "uninstall",

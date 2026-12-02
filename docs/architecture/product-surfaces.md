@@ -58,7 +58,20 @@ real host state (`● host`, `◌ reconnecting`, `○ host stopped`) from the ho
 status route and `agent_state` events, never a static indicator; `/status`
 prints the connection as a `Host` line with the same guidance. `daita host
 status` reports whether the host runs, its pid, version, socket and log path,
-the agents it holds and how many clients watch them. Agent commands go
+the agents it holds and how many clients watch them, and whether the login
+service serves this state root or another one. `daita host restart` drains and
+restarts the host; `daita host list` lists every `daita host serve` process of
+the user from the process table, including hosts of other versions and hosts
+whose state root was deleted.
+
+A client replaces a host only when the host is the same or an older version.
+A client older than the host leaves it running and reports that Daita was
+updated (`○ Daita updated: reopen` in the TUI), so a window left open across
+an upgrade cannot stop the newer host. A host exits on its own when its socket
+is removed or replaced (its state root was deleted or another host took over),
+and an auto-started host's idle exit is held only by a login service for its
+own state root. The login service runs the managed `daita` launcher when the
+managed installation installed it, so it follows upgrades. Agent commands go
 through the host; `daita --no-host <command>` opens the agent in-process for
 one command and fails with `HostActiveError` when the host holds it. `daita`
 and `daita chat` always use the host.

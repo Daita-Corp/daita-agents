@@ -225,7 +225,9 @@ daita
 ```
 
 If Daita was installed with pipx, continue to upgrade it with
-`pipx upgrade daita-agents`.
+`pipx upgrade daita-agents`. Then run `daita host restart` so the background
+host runs the new version; open terminal windows of the old version report
+that Daita was updated and should be reopened.
 
 Opening an agent acquires that home's existing writer lock before inspecting,
 recovering, or upgrading it. A current home is fully validated before its
