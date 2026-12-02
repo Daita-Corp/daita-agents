@@ -315,7 +315,7 @@ async def test_a_plain_request_reaches_the_tools_without_searching(
     assert "source_connect" not in {tool.name for tool in before.tools}
     # Once an API is attached, the same tool also takes its source_id.
     schema = next(tool for tool in after.tools if tool.name == "api_fetch").input_schema
-    assert "source" in schema["properties"]
+    assert "source" in cast(Mapping[str, object], schema["properties"])
 
 
 async def test_a_url_path_is_not_mistaken_for_a_key(
@@ -373,7 +373,7 @@ async def test_api_fetch_reads_a_keyless_url_in_the_same_run(
         assert len(seen) == 2
         blocks = await _blocks(agent, result.run_id)
         for call_id in ("a", "b"):
-            data = blocks[call_id].output.to_dict()["data"]
+            data = cast(Any, blocks[call_id].output)["data"]
             assert json.loads(data["body"])["results"][1]["amount"] == 7
         # Nothing was attached, and there was no follow-up run.
         sources = await agent.list_sources()
