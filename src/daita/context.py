@@ -2413,6 +2413,12 @@ def _system_prompt(
         "evidence and unfinished work.",
         "Do not invent rows, columns, relationships, or query results.",
         (
+            "When a step fails, find out why and try another way with your tools, "
+            "such as reading documentation. Only if you still cannot finish, ask the "
+            "person for exactly what you need; never end on a plan you did not carry "
+            "out."
+        ),
+        (
             "Check categorical values with a quick DISTINCT query when they matter. "
             "Never silently substitute a mapping."
         ),
@@ -2768,6 +2774,10 @@ def _tool_guidance(
                 FETCH_TOOL_NAME,
                 "a public URL or keyless API the person names",
             )
+        )
+        instructions.append(
+            "Find an API's endpoints in its documentation or in links its responses "
+            "return; do not guess paths."
         )
     if SOURCE_CONNECT_CAPABILITY_ID in candidates:
         # On demand, so named here for a plain request to reach it.

@@ -311,6 +311,7 @@ async def test_a_plain_request_reaches_the_tools_without_searching(
     assert "api_fetch" in {tool.name for tool in before.tools}
     assert "call api_fetch" in prompt(before)
     assert "toolbox_load source_connect" in prompt(before)
+    assert "do not guess paths" in prompt(before)
     assert "source_connect" not in {tool.name for tool in before.tools}
     # Once an API is attached, the same tool also takes its source_id.
     schema = next(tool for tool in after.tools if tool.name == "api_fetch").input_schema
