@@ -75,8 +75,9 @@ https://api.usaspending.gov/api/v2, list the top-tier agencies". The agent reads
 it with `api_fetch`, without attaching anything, in the same turn. The first request to each host shows an
 approval card ("Let the agent read from api.usaspending.gov?"); approving covers
 further requests to that host, such as more pages, for the rest of that request.
-Nothing is attached or saved, the response comes back as text (the first
-128 KiB), and only https URLs without keys are allowed. Attach the API as a
+Nothing is attached or saved, the response comes back as text, 16 KiB at a
+time (a web page as its plain text; the agent reads on with `offset`), and
+only https URLs without keys are allowed. Attach the API as a
 source when you want files saved, to download exports, or to reuse it later.
 
 For an API that needs a key, ask: "use the awards API at https://api.example.com/v1 with

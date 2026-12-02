@@ -433,10 +433,13 @@ read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 `source_id`, which the model sends as `source`; presence routing accepts either
 name). With a source it is `data.fetch`, above. Without one it is
 `data.fetch_url` (`domains/data/fetch.py`), which reads one keyless URL in the
-current run and returns its text, cut to 128 KiB (`fetch_url_text` in
-`adapters/http.py`): https only (http on loopback), no credentials in the URL, a
-query value that looks like a key refused before any card
-(`security.looks_like_secret`), and redirects only within the URL's host. That
+current run and returns 16 KiB of its text from `offset`, with `next_offset`
+when there is more (`fetch_url_text` in `adapters/http.py`). Everything it
+returns stays in the conversation, so the page matches `data_query`'s 16 KiB;
+HTML is read up to 1 MiB and reduced to plain text before it is cut. It allows
+https only (http on loopback) and no credentials in the URL, refuses a query
+value that looks like a key before any card
+(`security.looks_like_secret`), and follows redirects only within the URL's host. That
 route is a `CHANGE_INFRASTRUCTURE` capability with no receipt: allowing a new
 host widens what the agent can reach, so the first call to each host in a run
 shows an approval card, and the data domain's `ApprovedHosts` (in memory, per

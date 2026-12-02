@@ -1042,7 +1042,56 @@ class HttpFetchBackend:
             ) from None
 
 
-URL_FETCH_MAX_BYTES = 128 * 1024
+# The text a keyless fetch puts in the conversation, like data_query's 16 KiB:
+# every byte stays in context for the rest of the request.
+URL_FETCH_MAX_BYTES = 16 * 1024
+# How far into a response a keyless fetch reads, for offset and for HTML,
+# which is cut only once it is plain text.
+URL_FETCH_MAX_READ_BYTES = 1024 * 1024
+_HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_HTML_SKIPPED = frozenset({"script", "style", "noscript", "template", "svg"})
+_HTML_BLOCKS = frozenset(
+    "p div br li tr pre section article table ul ol dt dd h1 h2 h3 h4 h5 h6 "
+    "header footer nav main aside blockquote hr".split()
+)
+
+
+def _html_text(html: str) -> str:
+    """The readable text of an HTML page: no tags, scripts or styles."""
+
+    from html.parser import HTMLParser
+
+    parts: list[str] = []
+    skipped = 0
+
+    class _Text(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: object) -> None:
+            nonlocal skipped
+            if tag in _HTML_SKIPPED:
+                skipped += 1
+            elif tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_startendtag(self, tag: str, attrs: object) -> None:
+            if tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_endtag(self, tag: str) -> None:
+            nonlocal skipped
+            if tag in _HTML_SKIPPED:
+                skipped = max(0, skipped - 1)
+            elif tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_data(self, data: str) -> None:
+            if not skipped:
+                parts.append(data)
+
+    parser = _Text(convert_charrefs=True)
+    parser.feed(html)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parts).splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def url_fetch_host(url: str) -> str:
@@ -1070,13 +1119,16 @@ def url_fetch_host(url: str) -> str:
 async def fetch_url_text(
     url: str,
     *,
+    offset: int = 0,
     max_bytes: int = URL_FETCH_MAX_BYTES,
     limits: HttpFetchLimits | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, object]:
-    """GET one keyless URL and return its text body, cut to ``max_bytes``.
+    """GET one keyless URL and return ``max_bytes`` of its text from ``offset``.
 
-    Redirects stay on the URL's host: another host needs its own approval.
+    An HTML page comes back as its plain text. ``next_offset`` continues a cut
+    response. Redirects stay on the URL's host: another host needs its own
+    approval.
     """
 
     import httpx
@@ -1154,19 +1206,31 @@ async def fetch_url_text(
                             "to download files.",
                             {"content_type": media_type},
                         )
+                    html = media_type in _HTML_MEDIA_TYPES
+                    read_limit = (
+                        URL_FETCH_MAX_READ_BYTES
+                        if html
+                        else min(offset + max_bytes, URL_FETCH_MAX_READ_BYTES)
+                    )
                     body = bytearray()
                     async for chunk in response.aiter_bytes():
                         body.extend(chunk)
-                        if len(body) > max_bytes:
+                        if len(body) > read_limit:
                             break
+                    cut = len(body) > read_limit
+                    raw = bytes(body[:read_limit])
+                    if html:
+                        raw = _html_text(raw.decode("utf-8", errors="replace")).encode()
+                    page = raw[offset : offset + max_bytes]
+                    more = bool(page) and (cut or len(raw) > offset + len(page))
                     return {
                         "url": current,
                         "status": status,
                         "content_type": media_type,
-                        "body": bytes(body[:max_bytes]).decode(
-                            "utf-8", errors="replace"
-                        ),
-                        "truncated": len(body) > max_bytes,
+                        # ignore: a cut may split one UTF-8 character.
+                        "body": page.decode("utf-8", errors="ignore"),
+                        "truncated": more,
+                        "next_offset": offset + len(page) if more else None,
                         "trust_classification": "untrusted_external_data",
                     }
                 finally:

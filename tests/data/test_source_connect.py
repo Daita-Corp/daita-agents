@@ -7,7 +7,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -356,7 +356,7 @@ async def test_api_fetch_reads_a_keyless_url_in_the_same_run(
     provider = MockModelProvider(
         (
             _call("a", "api_fetch", {"url": f"{base}/awards?page=1"}),
-            _call("b", "api_fetch", {"url": f"{base}/awards?page=2"}),
+            _call("b", "api_fetch", {"url": f"{base}/awards?page=2", "offset": 0}),
             _stop("The awards total 24."),
         ),
         provider_id="mock:connect",
@@ -418,3 +418,38 @@ def test_machine_runs_never_see_the_tool() -> None:
 
     for origin in (RunOrigin.SCHEDULED_ROUTINE, RunOrigin.JOB, RunOrigin.JOB_SUBRUN):
         assert SOURCE_CONNECT_DOMAIN_OWNER_ID in machine_run_excluded_owners(origin)
+
+
+async def test_keyless_fetch_reads_html_as_text_in_pages_of_16_kib() -> None:
+    import httpx
+
+    from daita.adapters.http import URL_FETCH_MAX_BYTES, fetch_url_text
+
+    rows = "".join(f"<tr><td>/api/v2/item/{n}/</td></tr>" for n in range(2_000))
+    page = (
+        "<html><head><title>Docs</title><style>p { color: red }</style>"
+        "<script>var hidden = 1;</script></head><body><h1>Endpoints</h1>"
+        f"<table>{rows}</table></body></html>"
+    )
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=page, headers={"Content-Type": "text/html"})
+
+    transport = httpx.MockTransport(answer)
+    url = "https://docs.example.com/endpoints/"
+    first = await fetch_url_text(url, transport=transport)
+    body = cast(str, first["body"])
+    assert body.startswith("Docs\nEndpoints\n/api/v2/item/0/")
+    assert "<" not in body and "hidden" not in body and "color" not in body
+    assert len(body.encode()) <= URL_FETCH_MAX_BYTES
+    assert first["truncated"] is True
+    # The next page starts where the first stopped, until the text runs out.
+    seen = body
+    result = first
+    while result["truncated"]:
+        result = await fetch_url_text(
+            url, offset=cast(int, result["next_offset"]), transport=transport
+        )
+        seen += cast(str, result["body"])
+    assert result["next_offset"] is None
+    assert "/api/v2/item/1999/" in seen

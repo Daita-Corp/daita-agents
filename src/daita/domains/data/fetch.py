@@ -53,7 +53,9 @@ FETCH_DESCRIPTION = (
 )
 FETCH_URL_DESCRIPTION = (
     "GET one public URL or API endpoint the person names, with no source and no "
-    "key, and return the response text (first 128 KiB; truncated says when cut). "
+    "key, and return 16 KiB of the response text (an HTML page comes back as "
+    "plain text). When truncated, call again with offset set to next_offset to "
+    "read on. "
     "The person allows each new host once per request; further calls to that "
     "host, such as more pages, need no new approval. Put query parameters in the "
     "URL, never a key: connect an API that needs one with source_connect. "
@@ -71,8 +73,9 @@ _SOURCE_ROUTE_NOTE = (
 )
 _URL_ROUTE_NOTE = (
     " Without source: GET one public URL or keyless API endpoint the person "
-    "names and get the response text back (first 128 KiB; truncated says when "
-    "cut). The person allows each new host once per request; more pages from it "
+    "names and get 16 KiB of the response text back (an HTML page comes back as "
+    "plain text). When truncated, call again with offset set to next_offset to "
+    "read on. The person allows each new host once per request; more pages from it "
     "need no new approval. Put query parameters in the URL, never a key: connect "
     "an API that needs one with source_connect. Compute on a long response with "
     "python_execute and the call's result_ref."
@@ -179,9 +182,12 @@ class FetchUrlExecutor:
         from ...adapters.http import fetch_url_text
 
         url = cast(str, request.arguments["url"])
+        offset = cast(int, request.arguments.get("offset", 0))
         # Reached only after the person allowed this host in this run.
         self._approved.allow(request.run_id, _url_host(url))
-        return ToolOutput(kind=FETCH_URL_OUTPUT_KIND, data=await fetch_url_text(url))
+        return ToolOutput(
+            kind=FETCH_URL_OUTPUT_KIND, data=await fetch_url_text(url, offset=offset)
+        )
 
 
 def _plain(value: object) -> object:
@@ -223,6 +229,8 @@ def fetch_declarations(
 
 
 def fetch_capability_declarations() -> CapabilityDeclarations:
+    from ...adapters.http import URL_FETCH_MAX_READ_BYTES
+
     capability = Capability(
         id=FETCH_CAPABILITY_ID,
         description=FETCH_DESCRIPTION,
@@ -262,7 +270,13 @@ def fetch_capability_declarations() -> CapabilityDeclarations:
         input_schema={
             "type": "object",
             "properties": {
-                "url": {"type": "string", "minLength": 1, "maxLength": 4_096}
+                "url": {"type": "string", "minLength": 1, "maxLength": 4_096},
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": URL_FETCH_MAX_READ_BYTES - 1,
+                    "default": 0,
+                },
             },
             "required": ["url"],
             "additionalProperties": False,
@@ -325,6 +339,7 @@ def _url_output_schema() -> dict[str, object]:
             "content_type": {"type": "string"},
             "body": {"type": "string"},
             "truncated": {"type": "boolean"},
+            "next_offset": {"type": ["integer", "null"]},
             "trust_classification": {
                 "type": "string",
                 "enum": ["untrusted_external_data"],
@@ -336,6 +351,7 @@ def _url_output_schema() -> dict[str, object]:
             "content_type",
             "body",
             "truncated",
+            "next_offset",
             "trust_classification",
         ],
         "additionalProperties": False,
