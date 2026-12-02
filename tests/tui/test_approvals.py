@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from textual.widgets import Input
+
+from daita import SecretApproval
 from tests.tui._support import (
     CAPABILITY_LABELS,
     App,
@@ -200,3 +203,63 @@ async def test_destructive_confirm_requires_explicit_yes():
         await pilot.press("y")
         await pilot.pause()
     assert accepted.return_value is True
+
+
+@pytest.mark.tui_driven
+async def test_approval_that_needs_a_key_takes_it_privately():
+    request = ApprovalRequest(
+        run_id="run-1",
+        call_id="call-1",
+        tool_name="source_connect",
+        capability_id="source.connect",
+        arguments=FrozenJsonObject.from_mapping(
+            {
+                "connect": "HTTP API",
+                "name": "Spend API",
+                "settings": {"url": "https://api.example.com", "auth": "bearer"},
+                "credential_source": "entered on this card; stored in the keychain",
+            }
+        ),
+        reason="Connect this HTTP API?",
+        secret_label="API key for Spend API",
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        panel = chat.query_one(ApprovalPanel)
+        answer = asyncio.create_task(app.handle_approval(request))
+        await pilot.pause()
+        field = panel.query_one("#approval-inline-secret", Input)
+        assert field.display is True and field.password is True
+        assert chat.focused is field
+        # Approving with no key does nothing; the card stays open.
+        panel.action_approve()
+        await pilot.pause()
+        assert not answer.done()
+        await pilot.press(*"tok-123", "enter")
+        await pilot.pause()
+        decision = await answer
+        assert isinstance(decision, SecretApproval)
+        assert decision.secret == "tok-123"
+        assert "tok-123" not in repr(decision)
+        assert field.value == ""
+
+        # An ordinary approval shows no key field.
+        plain = asyncio.create_task(
+            app.handle_approval(
+                ApprovalRequest(
+                    run_id="run-2",
+                    call_id="call-2",
+                    tool_name="data_write",
+                    capability_id="data.write",
+                    arguments=FrozenJsonObject.from_mapping({"name": "safe"}),
+                    reason="update one row",
+                )
+            )
+        )
+        await pilot.pause()
+        assert field.display is False
+        await pilot.press("y")
+        assert await plain is ApprovalDecision.APPROVE

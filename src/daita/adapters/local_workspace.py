@@ -1679,7 +1679,14 @@ def _admit_roots(
             "workspace_state_overlap",
             "The working directory cannot be inside private Daita state.",
         )
-    if _path_has_restricted_component(workspace.root):
+    # A source's data folder sits in the agent home, inside private state such as
+    # ~/.daita that is admitted above, so only the part below the home is checked.
+    checked = (
+        workspace.root.relative_to(state_home).parts
+        if source_data
+        else workspace.root.parts[1:]
+    )
+    if any(_restricted_component(part) for part in checked):
         raise LocalWorkspaceError(
             "path_restricted",
             "The working directory is security-restricted.",
@@ -3503,10 +3510,6 @@ def _qualified_pattern_match(
     if Path(qualified_pattern).is_absolute():
         return str(root / relative_path)
     return relative_path
-
-
-def _path_has_restricted_component(path: Path) -> bool:
-    return any(_restricted_component(component) for component in path.parts[1:])
 
 
 def _protected_identity(

@@ -43,6 +43,7 @@ from . import (
     PostgreSQLSource,
     RoutineIntent,
     RoutineState,
+    SecretApproval,
     SourceTypeRegistry,
     SQLiteSource,
     __version__,
@@ -951,7 +952,7 @@ async def _edit_skill(agent: Agent, name: str) -> bool:
 
 async def _prompt_for_exact_approval(
     request: ApprovalRequest,
-) -> ApprovalDecision:
+) -> ApprovalDecision | SecretApproval:
     from .tui.projection import approval_review_document
 
     document, reviewable = approval_review_document(
@@ -977,7 +978,16 @@ async def _prompt_for_exact_approval(
             return ApprovalDecision.DENY
         normalized = answer.strip().casefold()
         if normalized == "y":
-            return ApprovalDecision.APPROVE
+            if request.secret_label is None:
+                return ApprovalDecision.APPROVE
+            # Never echoed; it goes to the keychain, not to the model.
+            secret = await asyncio.to_thread(
+                getpass.getpass, f"{request.secret_label}: "
+            )
+            if not secret.strip():
+                print("Nothing entered; not approved.")
+                return ApprovalDecision.DENY
+            return SecretApproval(secret)
         if normalized == "n":
             return ApprovalDecision.DENY
         print("Enter y to approve or n to deny.")

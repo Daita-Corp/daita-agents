@@ -427,6 +427,59 @@ file's hash. The result is self-classified with the source's sensitivity and
 labeled `untrusted_external_data`. After a fetch the executor asks the keeper to
 read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 
+## Reaching an API from a request
+
+`api_fetch` routes by whether the call names a source (`mode_by_presence` on
+`source_id`, which the model sends as `source`; presence routing accepts either
+name). With a source it is `data.fetch`, above. Without one it is
+`data.fetch_url` (`domains/data/fetch.py`), which reads one keyless URL in the
+current run and returns 16 KiB of its text from `offset`, with `next_offset`
+when there is more (`fetch_url_text` in `adapters/http.py`). Everything it
+returns stays in the conversation, so the page matches `data_query`'s 16 KiB;
+HTML is read up to 1 MiB and reduced to plain text before it is cut. It allows
+https only (http on loopback) and no credentials in the URL, refuses a query
+value that looks like a key before any card
+(`security.looks_like_secret`), and follows redirects only within the URL's host. That
+route is a `CHANGE_INFRASTRUCTURE` capability with no receipt: allowing a new
+host widens what the agent can reach, so the first call to each host in a run
+shows an approval card, and the data domain's `ApprovedHosts` (in memory, per
+run) lets later calls to that host, such as further pages, through without one.
+`api_fetch` stays pinned with this route; the registry allows a pinned route
+only for `CHANGE_INFRASTRUCTURE`, and every other effect stays on demand. The
+data domain admits the route only in runs a person started, wherever the HTTP
+source type is registered. Nothing is attached or saved; a long response is
+computed on with `python_execute` through the call's `result_ref`. An HTTP 401
+or 403 points the model at `source_connect`.
+
+A source type opts in with a `SourceConnectForm` on its `SourceType.connect`
+(`adapters/registry.py`): the settings the model may fill (each a JSON schema),
+which are required, a `build` that turns settings, a display name and a
+credential reference into the type's source, and the label of the one secret it
+takes. HTTP and PostgreSQL declare one; folders and SQLite do not, because a
+person picks local paths.
+
+`source_connect` (`source.connect`, `domains/source_connect.py`) is one
+`CHANGE_INFRASTRUCTURE` capability over every such form, offered only to runs a
+person started (`RunOrigin.USER`; its owner is also in
+`MACHINE_RUN_EXCLUDED_OWNERS`). Preflight validates the declaration by building
+the source with a placeholder credential, and refuses a setting that looks like
+a key, so a secret never becomes an argument. The domain's `SideEffectPlan`
+carries `secret_label` when the type needs a credential and the model named no
+environment variable. The runtime puts it on the `ApprovalRequest`; a handler
+answers with `SecretApproval(secret)` instead of `APPROVE`, and the runtime hands
+the value to the executor alone as `ToolExecution.approval_secret` (excluded
+from repr and equality). The executor stores it with `store_source_credential`,
+attaches the source, and deletes the stored secret if attaching fails. Through
+the host, the secret rides the interaction answer and is dropped from the
+published interaction record.
+
+A run's scope is fixed when it starts (invariant 6), so the connected source is
+not usable in the run that connected it. `EmbeddedAgent.run` instead runs the
+person's own message again in a follow-up run in the same conversation, at most
+twice per request; that run resolves its scope afresh and includes the source.
+Keyless APIs need none of this: `api_fetch` without a source reads them in the
+run itself.
+
 ## Local computer files and artifacts
 
 Local files reach the agent only through the `folder` source type

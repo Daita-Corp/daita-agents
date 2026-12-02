@@ -62,6 +62,7 @@ from .protocols import (
     SourceClosedError,
     latest_snapshot,
 )
+from .registry import SourceConnectForm
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}\Z")
 _ROLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]{0,127}\Z")
@@ -2037,7 +2038,47 @@ def _row_bool(row: Mapping[str, object], key: str) -> bool:
     return value
 
 
+def _connect_postgresql(
+    settings: Mapping[str, object],
+    name: str | None,
+    credential: SecretReference | None,
+    secrets: SecretProvider,
+) -> PostgreSQLSource:
+    return PostgreSQLSource(
+        host=cast(str, settings["host"]),
+        port=cast(int, settings.get("port", 5432)),
+        database=cast(str, settings["database"]),
+        username=cast(str, settings["username"]),
+        credential=credential,
+        schemas=tuple(cast(list[str], settings.get("schemas", ("public",)))),
+        ssl_mode=cast(str, settings.get("ssl_mode", "require")),
+        name=name,
+        secret_provider=secrets,
+    )
+
+
+POSTGRESQL_CONNECT_FORM = SourceConnectForm(
+    settings={
+        "host": {"type": "string", "minLength": 1, "maxLength": 253},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65_535},
+        "database": {"type": "string", "minLength": 1, "maxLength": 128},
+        "username": {"type": "string", "minLength": 1, "maxLength": 128},
+        "schemas": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {"type": "string", "minLength": 1, "maxLength": 63},
+        },
+        "ssl_mode": {"type": "string", "enum": sorted(_SSL_MODES)},
+    },
+    required=("host", "database", "username"),
+    build=_connect_postgresql,
+    credential_label="Password",
+)
+
+
 __all__ = [
+    "POSTGRESQL_CONNECT_FORM",
     "POSTGRESQL_ADAPTER_ID",
     "PostgreSQLProbeResult",
     "PostgreSQLProbeSchema",

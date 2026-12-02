@@ -11,6 +11,7 @@ from .secrets import (
     SecretReference,
     SecretResolutionError,
     default_secret_provider,
+    looks_like_secret,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "SecretReference",
     "SecretResolutionError",
     "default_secret_provider",
+    "looks_like_secret",
 ]

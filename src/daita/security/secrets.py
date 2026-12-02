@@ -16,6 +16,33 @@ _ENVIRONMENT_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
 _KEYCHAIN_ACCOUNT = re.compile(r"[^\s\x00-\x1f\x7f]{1,256}\Z")
 _KEYCHAIN_SERVICE = re.compile(r"[^\r\n\x00]{1,256}\Z")
 _T = TypeVar("_T")
+# A long unbroken run of letters and digits is how keys and tokens look.
+_TOKEN_LIKE = re.compile(r"[A-Za-z0-9_\-+/=]{24,}")
+
+
+def looks_like_secret(value: object) -> bool:
+    """Whether ``value`` (or a list of them) looks like a key, token or password.
+
+    In an http(s) URL only the userinfo and query values count: a path is not
+    a secret.
+    """
+
+    from urllib.parse import parse_qsl, urlsplit
+
+    if isinstance(value, list | tuple):
+        return any(looks_like_secret(item) for item in value)
+    if not isinstance(value, str):
+        return False
+    parts = urlsplit(value)
+    if parts.scheme in {"http", "https"}:
+        return parts.username is not None or any(
+            looks_like_secret(item) for _, item in parse_qsl(parts.query)
+        )
+    return any(
+        any(character.isdigit() for character in match)
+        and any(character.isalpha() for character in match)
+        for match in _TOKEN_LIKE.findall(value)
+    )
 
 
 class SecretResolutionError(ConfigError):
@@ -532,4 +559,5 @@ __all__ = [
     "SecretReference",
     "SecretResolutionError",
     "default_secret_provider",
+    "looks_like_secret",
 ]

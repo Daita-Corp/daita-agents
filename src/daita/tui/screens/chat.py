@@ -13,7 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, OptionList, Static, Tab, Tabs, TextArea
 
-from daita import ApprovalDecision, ApprovalRequest
+from daita import ApprovalDecision, ApprovalRequest, SecretApproval
 
 from ..commands import NEXT_STEPS
 from ..models import TranscriptBlock
@@ -495,7 +495,7 @@ class ChatScreen(Screen[None]):
     async def request_approval(
         self,
         request: ApprovalRequest,
-    ) -> ApprovalDecision | None:
+    ) -> ApprovalDecision | SecretApproval | None:
         self._show_section("chat")
         self._show_conversation(True)
         tabs = self.query_one(Tabs)

@@ -68,6 +68,43 @@ paths and download hosts are optional comma-separated lists.
 only the reference, never the key. The background host does not see your shell
 environment, so prefer a keychain reference when the agent runs in the host.
 
+### Or ask the agent
+
+For a public API that needs no key, just name it: "using the USAspending API at
+https://api.usaspending.gov/api/v2, list the top-tier agencies". The agent reads
+it with `api_fetch`, without attaching anything, in the same turn. The first request to each host shows an
+approval card ("Let the agent read from api.usaspending.gov?"); approving covers
+further requests to that host, such as more pages, for the rest of that request.
+Nothing is attached or saved, the response comes back as text, 16 KiB at a
+time (a web page as its plain text; the agent reads on with `offset`), and
+only https URLs without keys are allowed. Attach the API as a
+source when you want files saved, to download exports, or to reuse it later.
+
+For an API that needs a key, ask: "use the awards API at https://api.example.com/v1 with
+my key, it goes in the X-Api-Key header, and total last month's awards". The
+agent declares the API with `source_connect` and you get one approval card that
+shows exactly what it will reach: the base URL, how the key is sent, and any
+POST paths or download hosts. When the API needs a key, the card asks for it in
+a private field (a password prompt in the CLI). The key goes straight to your
+keychain as a credential owned by the source; the model only ever sees that the
+source is connected.
+
+A run's sources are fixed when it starts, so after you approve, the agent ends
+that turn and runs your request again in a follow-up turn that can use the new
+source.
+
+- Instead of typing the key, you can name an environment variable that holds
+  it ("my key is in USASPENDING_KEY"). The card then asks for nothing, and the
+  source stores only that reference. The variable must be set where the agent
+  runs.
+- The agent never accepts a key as a tool argument. If you paste a key into the
+  chat, it has already reached the model: the card still asks for it, and you
+  should rotate it.
+- Only runs you start can connect a source or fetch a URL without one.
+  Scheduled routines and jobs see neither.
+- PostgreSQL connects the same way: the agent fills host, database, user and
+  schemas, and the card asks for the password.
+
 ### What you declare
 
 | Setting | Meaning |

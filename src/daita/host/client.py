@@ -43,7 +43,7 @@ from ..artifacts.models import (
     ArtifactPayload,
     ArtifactRef,
 )
-from ..capabilities import ApprovalDecision, ApprovalHandler
+from ..capabilities import ApprovalDecision, ApprovalHandler, SecretApproval
 from ..catalog.models import (
     CatalogChange,
     CatalogResource,
@@ -1362,7 +1362,10 @@ async def _answer(
 ) -> dict[str, object]:
     if kind is InteractionKind.SOURCE_EDIT_CONFIRMATION:
         return {"accept": await handler(request["preview"])}
-    return {"decision": ApprovalDecision(await handler(request["approval"])).value}
+    decision = await handler(request["approval"])
+    if isinstance(decision, SecretApproval):
+        return {"decision": ApprovalDecision.APPROVE.value, "secret": decision.secret}
+    return {"decision": ApprovalDecision(decision).value}
 
 
 def _refused(error: Exception) -> bool:

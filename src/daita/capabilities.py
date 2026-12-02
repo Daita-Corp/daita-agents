@@ -1045,8 +1045,15 @@ class ApprovalRequest:
     reason: str
     # The routine or job that asked, so the card can say so; None when a person did.
     requester: str | None = None
+    # Set when approving also needs one secret from the person, such as an API
+    # key: the card asks for it privately and it never reaches the model.
+    secret_label: str | None = None
 
     def __post_init__(self) -> None:
+        if self.secret_label is not None:
+            _text(self.secret_label, "approval secret label")
+            if len(self.secret_label) > 200:
+                raise ValueError("approval secret label must be bounded text")
         for value, name in (
             (self.run_id, "approval run_id"),
             (self.call_id, "approval call_id"),
@@ -1069,8 +1076,32 @@ class ApprovalRequest:
         return render_approval_arguments(self.arguments.to_dict())
 
 
+MAX_APPROVAL_SECRET_BYTES = 64 * 1_024
+
+
+@dataclass(frozen=True, slots=True)
+class SecretApproval:
+    """Approve a request that asked for a secret, with the secret the person gave.
+
+    Only an ``ApprovalRequest`` with a ``secret_label`` accepts it. The value goes
+    to the approved executor alone: never to the model, a transcript or a receipt.
+    """
+
+    secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.secret, str)
+            or not self.secret.strip()
+            or len(self.secret.encode("utf-8")) > MAX_APPROVAL_SECRET_BYTES
+        ):
+            raise ValueError("approval secret must be non-empty and at most 64 KiB")
+
+
 class ApprovalHandler(Protocol):
-    async def __call__(self, request: ApprovalRequest) -> ApprovalDecision: ...
+    async def __call__(
+        self, request: ApprovalRequest
+    ) -> ApprovalDecision | SecretApproval: ...
 
 
 DEFAULT_APPROVAL_REASON = "Allow this exact side-effecting tool invocation once?"
@@ -2158,6 +2189,8 @@ class ToolExecution:
     # The preflight a person approved and the runtime rechecked; set only for
     # the dispatch of a side effect, so the executor binds what was reviewed.
     approved_preflight: FrozenJsonObject | None = None
+    # The secret given with that approval, when the plan asked for one.
+    approval_secret: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _text(self.run_id, "tool run_id")
@@ -2331,8 +2364,14 @@ class CapabilityRegistry:
                 if capability_id not in self._capabilities:
                     raise ValueError(f"missing capability: {capability_id}")
                 capability = self._capabilities[capability_id]
+                # An approved access change (no receipt) may be pinned so a
+                # plain request reaches it; every other effect loads on demand.
                 if (
-                    capability.operational_effect is not OperationalEffect.NONE
+                    capability.operational_effect
+                    not in {
+                        OperationalEffect.NONE,
+                        OperationalEffect.CHANGE_INFRASTRUCTURE,
+                    }
                     and view.presentation.load_mode is not ToolLoadMode.ON_DEMAND
                 ):
                     raise ValueError(f"effectful tool must be on demand: {view.name}")
@@ -3055,7 +3094,11 @@ def tool_call_mode(view: ToolView, arguments: Mapping[str, object]) -> object:
     if not view.mode_capability_ids:
         return None
     if view.mode_by_presence:
-        present = view.mode_argument in arguments
+        # The model names an identity selector by its model-facing key.
+        present = (
+            view.mode_argument in arguments
+            or model_identity_key(view.mode_argument) in arguments
+        )
         return view.mode_capability_ids[1 if present else 0][0]
     selected = arguments.get(view.mode_argument, view.default_mode)
     if selected == view.default_mode:
@@ -3604,6 +3647,8 @@ __all__ = [
     "AccessMode",
     "ApprovalDecision",
     "ApprovalHandler",
+    "MAX_APPROVAL_SECRET_BYTES",
+    "SecretApproval",
     "ApprovalRequest",
     "ArtifactPolicy",
     "CallProvenance",

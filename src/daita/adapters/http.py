@@ -48,6 +48,7 @@ from ..storage.sqlite_records import SourceReadMode
 from .folder import FolderBackend, FolderResourceAdapter, FolderSource
 from .local_workspace import SOURCE_DATA_DIRECTORY
 from .models import SourceRegistration
+from .registry import SourceConnectForm
 
 if TYPE_CHECKING:
     import httpx
@@ -464,6 +465,63 @@ def http_source_from_registration(
             cast(str, configuration["maximum_outbound_sensitivity"])
         ),
     )
+
+
+def _connect_http(
+    settings: Mapping[str, object],
+    name: str | None,
+    credential: SecretReference | None,
+    secrets: SecretProvider,
+) -> HttpSource:
+    del secrets  # fetches resolve the credential through the agent's provider
+    return HttpSource(
+        cast(str, settings["url"]),
+        name=name,
+        credential=credential,
+        auth=HttpAuth(cast(str, settings.get("auth", HttpAuth.NONE.value))),
+        auth_name=cast(str | None, settings.get("auth_name")),
+        post_paths=tuple(cast(list[str], settings.get("post_paths", ()))),
+        download_hosts=tuple(cast(list[str], settings.get("download_hosts", ()))),
+    )
+
+
+_TEXT_LIST: dict[str, object] = {
+    "type": "array",
+    "items": {"type": "string", "minLength": 1, "maxLength": 2_048},
+}
+
+HTTP_CONNECT_FORM = SourceConnectForm(
+    settings={
+        "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2_048,
+        },
+        "auth": {
+            "type": "string",
+            "enum": [item.value for item in HttpAuth],
+        },
+        "auth_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+        },
+        "post_paths": {
+            **_TEXT_LIST,
+            "maxItems": 32,
+        },
+        "download_hosts": {
+            **_TEXT_LIST,
+            "maxItems": 8,
+        },
+    },
+    required=("url",),
+    build=_connect_http,
+    credential_label="API key",
+    hint="a key goes as auth bearer, header or query; header and query need auth_name",
+    needs_credential=lambda settings: settings.get("auth", HttpAuth.NONE.value)
+    != HttpAuth.NONE.value,
+)
 
 
 def http_owned_folder(registration: SourceRegistration) -> Path:
@@ -984,6 +1042,214 @@ class HttpFetchBackend:
             ) from None
 
 
+# The text a keyless fetch puts in the conversation, like data_query's 16 KiB:
+# every byte stays in context for the rest of the request.
+URL_FETCH_MAX_BYTES = 16 * 1024
+# How far into a response a keyless fetch reads, for offset and for HTML,
+# which is cut only once it is plain text.
+URL_FETCH_MAX_READ_BYTES = 1024 * 1024
+_HTML_MEDIA_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_HTML_SKIPPED = frozenset({"script", "style", "noscript", "template", "svg"})
+_HTML_BLOCKS = frozenset(
+    "p div br li tr pre section article table ul ol dt dd h1 h2 h3 h4 h5 h6 "
+    "header footer nav main aside blockquote hr".split()
+)
+
+
+def _html_text(html: str) -> str:
+    """The readable text of an HTML page: no tags, scripts or styles."""
+
+    from html.parser import HTMLParser
+
+    parts: list[str] = []
+    skipped = 0
+
+    class _Text(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: object) -> None:
+            nonlocal skipped
+            if tag in _HTML_SKIPPED:
+                skipped += 1
+            elif tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_startendtag(self, tag: str, attrs: object) -> None:
+            if tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_endtag(self, tag: str) -> None:
+            nonlocal skipped
+            if tag in _HTML_SKIPPED:
+                skipped = max(0, skipped - 1)
+            elif tag in _HTML_BLOCKS:
+                parts.append("\n")
+
+        def handle_data(self, data: str) -> None:
+            if not skipped:
+                parts.append(data)
+
+    parser = _Text(convert_charrefs=True)
+    parser.feed(html)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parts).splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def url_fetch_host(url: str) -> str:
+    """The host a keyless fetch of ``url`` reaches, or HttpFetchError."""
+
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises on an invalid port
+    except ValueError:
+        raise HttpFetchError("fetch_url_invalid", "The URL is not valid.") from None
+    host = (parts.hostname or "").lower()
+    if not host or parts.username is not None or parts.password is not None:
+        raise HttpFetchError(
+            "fetch_url_invalid", "The URL must name a host and carry no credentials."
+        )
+    if not (
+        parts.scheme == "https" or (parts.scheme == "http" and host in _LOOPBACK_HOSTS)
+    ):
+        raise HttpFetchError(
+            "fetch_url_invalid", "The URL must use https (http only on loopback)."
+        )
+    return host
+
+
+async def fetch_url_text(
+    url: str,
+    *,
+    offset: int = 0,
+    max_bytes: int = URL_FETCH_MAX_BYTES,
+    limits: HttpFetchLimits | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, object]:
+    """GET one keyless URL and return ``max_bytes`` of its text from ``offset``.
+
+    An HTML page comes back as its plain text. ``next_offset`` continues a cut
+    response. Redirects stay on the URL's host: another host needs its own
+    approval.
+    """
+
+    import httpx
+
+    from .._version import __version__
+
+    limits = HttpFetchLimits() if limits is None else limits
+    host = url_fetch_host(url)
+    current = urlunsplit(urlsplit(url)._replace(fragment=""))
+    headers = {"Accept": _ACCEPT, "User-Agent": f"daita-agents/{__version__}"}
+    timeout = httpx.Timeout(
+        limits.read_timeout_seconds, connect=limits.connect_timeout_seconds
+    )
+    try:
+        async with (
+            asyncio.timeout(limits.max_fetch_seconds),
+            httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=False,
+                transport=transport,
+                trust_env=transport is None,
+            ) as client,
+        ):
+            for _ in range(_MAX_REDIRECTS + 1):
+                request = client.build_request("GET", current, headers=headers)
+                response = await client.send(request, stream=True)
+                try:
+                    status = response.status_code
+                    if status in _REDIRECTS:
+                        location = urljoin(
+                            current, response.headers.get("location", "")
+                        )
+                        if url_fetch_host(location) != host:
+                            raise HttpFetchError(
+                                "fetch_redirect_not_allowed",
+                                "The URL redirected to another host; fetch that "
+                                "URL to ask the person about it.",
+                                {"location": location},
+                            )
+                        current = location
+                        continue
+                    if status >= 400:
+                        details: dict[str, object] = {
+                            "status": status,
+                            "body_excerpt": await _excerpt(
+                                response, limits.max_error_excerpt_bytes
+                            ),
+                        }
+                        if status in {401, 403}:
+                            details["next"] = (
+                                "This API needs a key: connect it with "
+                                "source_connect so the person enters the key "
+                                "on its approval card."
+                            )
+                        raise HttpFetchError(
+                            "fetch_http_status",
+                            f"The URL answered HTTP {status}.",
+                            details,
+                        )
+                    media_type = (
+                        response.headers.get("content-type", "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
+                    if not (
+                        media_type.startswith("text/")
+                        or media_type.endswith(("json", "xml"))
+                        or _response_format(media_type, current)
+                        in {"json", "csv", "tsv", "ndjson"}
+                    ):
+                        raise HttpFetchError(
+                            "fetch_response_not_text",
+                            "The response is not text. Connect the API as a source "
+                            "to download files.",
+                            {"content_type": media_type},
+                        )
+                    html = media_type in _HTML_MEDIA_TYPES
+                    read_limit = (
+                        URL_FETCH_MAX_READ_BYTES
+                        if html
+                        else min(offset + max_bytes, URL_FETCH_MAX_READ_BYTES)
+                    )
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > read_limit:
+                            break
+                    cut = len(body) > read_limit
+                    raw = bytes(body[:read_limit])
+                    if html:
+                        raw = _html_text(raw.decode("utf-8", errors="replace")).encode()
+                    page = raw[offset : offset + max_bytes]
+                    more = bool(page) and (cut or len(raw) > offset + len(page))
+                    return {
+                        "url": current,
+                        "status": status,
+                        "content_type": media_type,
+                        # ignore: a cut may split one UTF-8 character.
+                        "body": page.decode("utf-8", errors="ignore"),
+                        "truncated": more,
+                        "next_offset": offset + len(page) if more else None,
+                        "trust_classification": "untrusted_external_data",
+                    }
+                finally:
+                    await response.aclose()
+            raise HttpFetchError(
+                "fetch_redirect_invalid", "The URL redirected too many times."
+            )
+    except TimeoutError:
+        raise HttpFetchError(
+            "fetch_timeout", "The URL did not answer within the fetch time limit."
+        ) from None
+    except httpx.HTTPError as error:
+        raise HttpFetchError(
+            "fetch_connection_failed",
+            "The URL could not be reached.",
+            {"reason": type(error).__name__},
+        ) from None
+
+
 def _authorize(
     source: HttpSource, secret: str, headers: dict[str, str], url: str
 ) -> str:
@@ -1463,6 +1729,7 @@ def http_backends(context: SourceBackendContext) -> Mapping[Any, object]:
 
 __all__ = [
     "HTTP_ADAPTER_ID",
+    "HTTP_CONNECT_FORM",
     "http_backends",
     "FetchRequest",
     "HttpAuth",
@@ -1470,6 +1737,9 @@ __all__ = [
     "HttpFetchError",
     "HttpFetchLimits",
     "HttpSource",
+    "URL_FETCH_MAX_BYTES",
+    "fetch_url_text",
     "http_folder_of",
     "http_source_from_registration",
+    "url_fetch_host",
 ]

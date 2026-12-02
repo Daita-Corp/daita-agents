@@ -186,6 +186,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         registry = agent._embedded._capabilities
         assert registry.tool_names
         expected_pinned = {
+            "api_fetch",
             "artifact_list",
             "artifact_read",
             "catalog_describe",
@@ -208,7 +209,11 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             assert view.presentation.load_mode in ToolLoadMode
             assert view.presentation.text_trust is ToolTextTrust.CODE
             assert owner
-            if capability.operational_effect is not OperationalEffect.NONE:
+            # Only an approved access change may be pinned.
+            if capability.operational_effect not in {
+                OperationalEffect.NONE,
+                OperationalEffect.CHANGE_INFRASTRUCTURE,
+            }:
                 assert view.presentation.load_mode is ToolLoadMode.ON_DEMAND
             assert (view.presentation.load_mode is ToolLoadMode.PINNED) == (
                 name in expected_pinned
@@ -250,6 +255,8 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             for name in registry.tool_names
             if registry.resolve_tool(name)[0].mode_capability_ids
         } == {
+            # Without a source, one keyless URL; with one, that API source.
+            "api_fetch": (("url", "data.fetch_url"), ("source", "data.fetch")),
             "artifact_create": (
                 ("table", "artifact.create_tabular"),
                 ("document", "artifact.create_document"),

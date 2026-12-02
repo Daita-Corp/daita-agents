@@ -1,8 +1,11 @@
-"""Opt-in ChatGPT subscription billing for live model tests.
+"""Opt-in subscription billing for live model tests.
 
 Live suites default to pay-as-you-go API keys. Setting
 ``DAITA_LIVE_BILLING=subscription`` routes their reviewed ``openai:<model>``
 choice through the matching ``codex:<model>`` subscription route instead.
+Adding ``DAITA_LIVE_SUBSCRIPTION=claude-code`` uses the signed-in Claude Code
+client (``claude auth login``) with ``claude-code:claude-sonnet-5`` instead;
+it needs no stored login and records no API-equivalent cost.
 
 The subscription login is stored only in the local OS keychain under a
 test-only service, so live tests never read a user's ordinary Daita logins.
@@ -53,6 +56,9 @@ SUBSCRIPTION_BILLING = "subscription"
 KEYCHAIN_SERVICE = "daita-live-tests"
 CREDENTIAL = SecretReference.keychain("codex-subscription")
 SUBSCRIPTION_PROVIDER = "codex"
+SUBSCRIPTION_ENV = "DAITA_LIVE_SUBSCRIPTION"
+CLAUDE_CODE_PROVIDER = "claude-code"
+CLAUDE_CODE_MODEL = "claude-sonnet-5"
 API_EQUIVALENT_BASIS = "codex_reported_tokens_at_api_rates"
 
 
@@ -67,18 +73,37 @@ def subscription_billing() -> bool:
     return value == SUBSCRIPTION_BILLING
 
 
+def subscription_provider() -> str:
+    """Return the subscription route selected for this process."""
+
+    value = os.environ.get(SUBSCRIPTION_ENV, SUBSCRIPTION_PROVIDER)
+    if value not in {SUBSCRIPTION_PROVIDER, CLAUDE_CODE_PROVIDER}:
+        pytest.fail(
+            f"{SUBSCRIPTION_ENV} must be {SUBSCRIPTION_PROVIDER!r} "
+            f"or {CLAUDE_CODE_PROVIDER!r}"
+        )
+    return value
+
+
 def live_model_id(model_id: str) -> str:
     """Map a reviewed API model to its subscription route when selected."""
 
     if not subscription_billing():
         return model_id
+    route = subscription_provider()
     provider, _, model = model_id.partition(":")
-    if provider == SUBSCRIPTION_PROVIDER:
+    if provider == route:
         return model_id
-    candidate = f"{SUBSCRIPTION_PROVIDER}:{model}"
-    if provider != "openai" or reviewed_model_profile(candidate) is None:
+    if route == CLAUDE_CODE_PROVIDER:
+        # One Claude model stands in for every OpenAI pick; Claude picks keep theirs.
+        model = model if provider == "anthropic" else CLAUDE_CODE_MODEL
+        allowed = {"openai", "anthropic"}
+    else:
+        allowed = {"openai"}
+    candidate = f"{route}:{model}"
+    if provider not in allowed or reviewed_model_profile(candidate) is None:
         pytest.fail(
-            f"{model_id} has no reviewed {SUBSCRIPTION_PROVIDER} subscription route; "
+            f"{model_id} has no reviewed {route} subscription route; "
             f"unset {BILLING_ENV} to use API billing for it"
         )
     return candidate
@@ -124,6 +149,11 @@ def live_provider(
             api_key=api_key(),
             max_output_tokens=output,
             reasoning_effort=reasoning_effort,
+        )
+    if subscription_provider() == CLAUDE_CODE_PROVIDER:
+        # Claude Code uses its own signed-in client; there is no stored login.
+        return profile, create_llm_provider(
+            selected, max_output_tokens=output, reasoning_effort=reasoning_effort
         )
     return profile, create_llm_provider(
         selected,
@@ -247,6 +277,9 @@ __all__ = [
     "BILLING_ENV",
     "CREDENTIAL",
     "KEYCHAIN_SERVICE",
+    "CLAUDE_CODE_MODEL",
+    "CLAUDE_CODE_PROVIDER",
+    "SUBSCRIPTION_ENV",
     "SUBSCRIPTION_PROVIDER",
     "api_equivalent_cost",
     "cost_cap",
@@ -254,6 +287,7 @@ __all__ = [
     "live_model_id",
     "live_provider",
     "subscription_billing",
+    "subscription_provider",
 ]
 
 if __name__ == "__main__":

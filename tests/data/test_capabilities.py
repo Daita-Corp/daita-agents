@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
+from hashlib import sha256
 from typing import cast
 
 import pytest
@@ -13,10 +15,14 @@ from daita._json import FrozenJsonObject, canonical_json, thaw_json
 from daita.adapters import SQLiteQueryError
 from daita.adapters.registry import SourceOperation, SourceTypeRegistry
 from daita.capabilities import (
+    AccessMode,
     CallTargetLane,
     CapabilityDeclarations,
     CapabilityInputError,
     CapabilityRegistry,
+    ExecutionScope,
+    ExecutionScopeKind,
+    OperationalEffect,
     ToolExecution,
     ToolOutput,
 )
@@ -27,6 +33,7 @@ from daita.domains.data import (
     DATA_QUERY_CAPABILITY_ID,
     DATA_QUERY_EVIDENCE_KIND,
     DATA_QUERY_TOOL_NAME,
+    FETCH_URL_CAPABILITY_ID,
     PATH_QUERY_CAPABILITY_ID,
     DataCapabilityDomain,
     DataDomainCatalog,
@@ -43,9 +50,17 @@ from daita.domains.data import (
     relational_write_capability_declarations,
     source_file_capability_declarations,
 )
+from daita.domains.data.fetch import fetch_declarations
 from daita.llm.models import ModelSensitivity, ToolCall
-from daita.loop.models import RunInput
+from daita.loop.models import (
+    InstructionAuthority,
+    RunInput,
+    RunOrigin,
+    RunStartEnvelope,
+)
+from tests.support.capability_runtime import frozen_execution_bindings
 from tests.support.checked_read import checked_read
+from tests.support.distribution import inbox_distribution_plan
 
 
 def test_data_query_is_one_backend_neutral_model_tool() -> None:
@@ -294,7 +309,9 @@ def _run() -> RunInput:
     )
 
 
-def _domain(catalog: _Catalog, *, source_files: bool = False) -> DataCapabilityDomain:
+def _domain(
+    catalog: _Catalog, *, source_files: bool = False, fetch: bool = False
+) -> DataCapabilityDomain:
     catalog_bundle = catalog_declarations(
         "agent-relational", cast(CatalogProjection, catalog)
     )
@@ -308,12 +325,14 @@ def _domain(catalog: _Catalog, *, source_files: bool = False) -> DataCapabilityD
     )
     write_bundle = relational_write_capability_declarations()
     file_bundle = source_file_capability_declarations()
+    fetch_bundle = fetch_declarations("agent-relational", {}) if fetch else None
     capabilities = (
         *catalog_bundle.capabilities,
         *query_bundle.capabilities,
         *export_bundle.capabilities,
         *write_bundle.capabilities,
         *(file_bundle.capabilities if source_files else ()),
+        *(fetch_bundle.capabilities if fetch_bundle else ()),
     )
     return DataCapabilityDomain(
         CapabilityDeclarations(
@@ -326,13 +345,89 @@ def _domain(catalog: _Catalog, *, source_files: bool = False) -> DataCapabilityD
                 *export_bundle.tool_views,
                 *write_bundle.tool_views,
                 *(file_bundle.tool_views if source_files else ()),
+                *(fetch_bundle.tool_views if fetch_bundle else ()),
             ),
         ),
         cast(DataDomainCatalog, catalog),
         SourceTypeRegistry(),
         source_files_available=source_files,
         path_query_available=source_files,
+        fetch_available=fetch_bundle is not None,
+        approved_hosts=fetch_bundle.approved_hosts if fetch_bundle else None,
     )
+
+
+def _routine_run() -> RunInput:
+    instruction = "Read the public API and report the total."
+    scope = ExecutionScope(
+        contract_bindings=frozen_execution_bindings(
+            (FETCH_URL_CAPABILITY_ID,), ("mock:routine",)
+        ),
+        scope_id="scope-routine-1",
+        revision=1,
+        agent_id="agent-relational",
+        principal_id="principal-1",
+        grant_id="routine-grant-1",
+        job_id=None,
+        job_revision=None,
+        allowed_source_ids=(),
+        allowed_resource_ids=(),
+        allowed_capability_ids=(FETCH_URL_CAPABILITY_ID,),
+        allowed_access_modes=frozenset({AccessMode.NONE}),
+        allowed_operational_effects=frozenset(
+            {OperationalEffect.CHANGE_INFRASTRUCTURE}
+        ),
+        sensitivity_ceiling=ModelSensitivity.INTERNAL,
+        eligible_model_routes=("mock:routine",),
+        per_run_max_cost_usd=Decimal("0.05"),
+        per_run_max_tokens=5_000,
+        distribution_plan_digest=inbox_distribution_plan("conversation-1").plan_digest,
+        scope_kind=ExecutionScopeKind.SCHEDULED_ROUTINE,
+        routine_id="routine-1",
+        routine_revision=1,
+        occurrence_id="routine-occ-1",
+    )
+    return RunInput(
+        id="run-routine",
+        agent_id="agent-relational",
+        message=instruction,
+        created_at=datetime(2026, 9, 3, tzinfo=UTC),
+        conversation_id="conversation-1",
+        start=RunStartEnvelope(
+            origin=RunOrigin.SCHEDULED_ROUTINE,
+            instruction_authority=InstructionAuthority.FOREGROUND_AUTHORIZED,
+            trusted_instruction_id="routine:routine-1:revision:1",
+            trusted_instruction=instruction,
+            instruction_digest="sha256:" + sha256(instruction.encode()).hexdigest(),
+            payload_digest="sha256:" + sha256(b"{}").hexdigest(),
+            execution_scope=scope,
+        ),
+    )
+
+
+async def test_only_person_started_runs_get_the_keyless_fetch() -> None:
+    # A keyless fetch needs a person to allow its host on an approval card.
+    domain = _domain(_Catalog(), fetch=True)
+    assert "api_fetch" in await domain.project(_run())
+    routine = _routine_run()
+    names, withheld = await domain.project_routes(routine)
+    assert "api_fetch" not in names
+    assert FETCH_URL_CAPABILITY_ID in withheld
+    capability = next(
+        item
+        for item in domain.declarations.capabilities
+        if item.id == FETCH_URL_CAPABILITY_ID
+    )
+    arguments = {"url": "https://api.example.com/v2/agencies"}
+    with pytest.raises(CapabilityInputError) as raised:
+        await domain.prepare_call(
+            routine,
+            ToolCall(id="fetch", name="api_fetch", arguments=arguments),
+            capability,
+            FrozenJsonObject.from_mapping(arguments),
+            request_sensitivity=ModelSensitivity.INTERNAL,
+        )
+    assert raised.value.code == "fetch_url_unavailable"
 
 
 @pytest.mark.parametrize("tool_name", (None, DATA_QUERY_TOOL_NAME))

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from ..config import HostCapacityLimits, PostgreSQLReadLimits
-from ..security import SecretProvider
+from ..security import SecretProvider, SecretReference
 from .models import SourceRegistration
 from .protocols import ResourceSource, SourcePermissionStore
 
@@ -108,6 +108,47 @@ class SourceFreshness:
 _DAY = 86_400.0
 
 
+ConnectBuilder = Callable[
+    [Mapping[str, object], str | None, SecretReference | None, SecretProvider],
+    ResourceSource,
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceConnectForm:
+    """The settings an agent may declare to connect one source of this type.
+
+    ``settings`` maps each setting to a JSON schema; the model fills them from
+    the person's request and a person approves the result. A credential is never
+    a setting: ``build`` receives it as a reference to a secret the person
+    entered on the approval card, or to an environment variable they named.
+    """
+
+    settings: Mapping[str, Mapping[str, object]]
+    required: tuple[str, ...]
+    # (settings, display name, credential, secret provider) -> source
+    build: ConnectBuilder
+    # The secret the card asks for, e.g. "API key"; None when the type takes none.
+    credential_label: str | None = None
+    # Whether these settings need that secret; by default the type always does.
+    needs_credential: Callable[[Mapping[str, object]], bool] | None = None
+    # One short model-facing note on filling the settings.
+    hint: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.settings or not set(self.required) <= set(self.settings):
+            raise ValueError("connect form requires declared settings")
+        if not callable(self.build):
+            raise TypeError("connect form build must be callable")
+        if self.needs_credential is not None and self.credential_label is None:
+            raise ValueError("a connect form that needs a credential must label it")
+
+    def credential_needed(self, settings: Mapping[str, object]) -> bool:
+        if self.credential_label is None:
+            return False
+        return self.needs_credential is None or self.needs_credential(settings)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceType:
     """One source adapter's identity, factory and declared operations."""
@@ -127,6 +168,9 @@ class SourceType:
     # The folder a source's data lives in; deleted on detach when the agent
     # home manages it (inside <home>/source-data).
     owned_folder: Callable[[SourceRegistration], Path] | None = None
+    # How an agent may connect one of these from a request; None means only a
+    # person can attach it, through the CLI, TUI or Python.
+    connect: SourceConnectForm | None = None
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -155,6 +199,8 @@ class SourceType:
         object.__setattr__(self, "operations", operations)
         if self.owned_folder is not None and not callable(self.owned_folder):
             raise TypeError("source type owned_folder must be callable or None")
+        if self.connect is not None and not isinstance(self.connect, SourceConnectForm):
+            raise TypeError("source type connect must be SourceConnectForm or None")
 
     def backends(
         self, context: SourceBackendContext
@@ -312,8 +358,15 @@ def _http_operations(
 
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
     from .folder import folder_source_from_registration
-    from .http import http_owned_folder, http_source_from_registration
-    from .postgresql import postgresql_source_from_registration
+    from .http import (
+        HTTP_CONNECT_FORM,
+        http_owned_folder,
+        http_source_from_registration,
+    )
+    from .postgresql import (
+        POSTGRESQL_CONNECT_FORM,
+        postgresql_source_from_registration,
+    )
     from .sqlite import sqlite_source_from_registration
 
     # Registration order fixes declared enums such as the export adapter list.
@@ -354,6 +407,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
             ),
             create_backends=_postgresql_operations,
             freshness=SourceFreshness(20.0, 900.0, _DAY),
+            connect=POSTGRESQL_CONNECT_FORM,
         ),
         *(
             (
@@ -398,6 +452,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                     create_backends=_http_operations,
                     freshness=SourceFreshness(5.0, 300.0, _DAY),
                     owned_folder=http_owned_folder,
+                    connect=HTTP_CONNECT_FORM,
                 ),
             )
             if local_files
@@ -408,6 +463,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
 
 __all__ = [
     "SourceBackendContext",
+    "SourceConnectForm",
     "SourceFreshness",
     "SourceOperation",
     "SourceReconstructor",
