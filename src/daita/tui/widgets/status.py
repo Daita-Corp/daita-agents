@@ -18,6 +18,7 @@ HOST_STATES = {
     "connected": ("● host", "green"),
     "reconnecting": ("◌ reconnecting", "yellow"),
     "stopped": ("○ host stopped", "red"),
+    "outdated": ("○ Daita updated: reopen", "red"),
 }
 
 

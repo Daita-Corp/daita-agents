@@ -20,7 +20,7 @@ from daita.capabilities import ApprovalDecision, ApprovalRequest
 from daita.host import HostUnavailableError
 from daita.host.codec import decode
 from daita.host.paths import HostPaths, host_paths
-from daita.host.supervise import host_status, request, stop_host
+from daita.host.supervise import host_status, request, running_hosts, stop_host
 from tests.support.host import remove_root, short_root, work_folder
 from tests.support.mcp import MemoryKeychain
 
@@ -225,3 +225,13 @@ async def test_a_run_whose_host_vanishes_fails_without_starting_another(
             host.wait(timeout=20)
     # kill -9 leaves the socket file; the next start removes it, as tested above.
     paths.socket.unlink()
+
+
+def test_list_finds_every_running_host(paths: HostPaths) -> None:
+    _daita(paths, "host", "start")
+    pid = _pid(paths)
+
+    assert any(item["pid"] == pid for item in running_hosts())
+    assert str(pid) in _daita(paths, "host", "list")
+    assert _daita(paths, "host", "restart").strip() == "Daita host restarted."
+    assert _pid(paths) != pid

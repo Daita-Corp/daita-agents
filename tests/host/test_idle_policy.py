@@ -87,3 +87,10 @@ async def test_an_auto_spawned_host_exits_when_idle_unless_installed(
     else:
         await bounded(lambda: clock.ticked(harness.task.done))
         assert not harness.paths.socket.exists()
+
+
+async def test_a_host_whose_socket_is_removed_exits(start_host: StartHost) -> None:
+    harness = await start_host(sweep_seconds=0.02)
+    harness.paths.socket.unlink()
+
+    await bounded(harness.task.done)

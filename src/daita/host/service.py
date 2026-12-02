@@ -1,15 +1,17 @@
 """Install the host as a per-user login service: launchd on macOS, systemd on Linux.
 
 The service runs the same ``daita host serve --auto`` that clients auto-spawn,
-with this interpreter, so it picks up an upgraded package. ``--auto`` makes a
-service start that finds a host already running exit quietly (code 0) instead
-of entering a restart loop.
+with this interpreter, so it picks up an upgraded package. A managed install
+runs its public launcher instead, which follows each upgrade to the current
+release. ``--auto`` makes a service start that finds a host already running
+exit quietly (code 0) instead of entering a restart loop.
 """
 
 from __future__ import annotations
 
 import os
 import plistlib
+import shlex
 import subprocess
 import sys
 import time
@@ -17,6 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from .._installation import _MANAGED_ROOT_ENV, _is_trusted_managed_runtime
 from .paths import HostPaths
 from .supervise import READY_TIMEOUT_SECONDS, host_status, stop_host
 
@@ -63,9 +66,61 @@ def installed(platform: str = sys.platform, home: Path | None = None) -> bool:
         return False
 
 
+def installed_root(
+    platform: str = sys.platform, home: Path | None = None
+) -> Path | None:
+    """The state root the installed service serves, or None when none is installed."""
+
+    try:
+        path = service_path(platform, home)
+        if platform == "darwin":
+            with open(path, "rb") as file:
+                arguments = list(plistlib.load(file)["ProgramArguments"])
+        else:
+            line = next(
+                item
+                for item in path.read_text(encoding="utf-8").splitlines()
+                if item.startswith("ExecStart=")
+            )
+            arguments = [
+                item.replace("$$", "$").replace("%%", "%")
+                for item in shlex.split(line.removeprefix("ExecStart="))
+            ]
+        return Path(arguments[arguments.index("--root") + 1])
+    # plistlib.InvalidFileException is a ValueError.
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, TypeError):
+        return None
+
+
+def serves(
+    paths: HostPaths, platform: str = sys.platform, home: Path | None = None
+) -> bool:
+    """Whether the installed service runs the host for this state root."""
+
+    root = installed_root(platform, home)
+    return root is not None and os.path.realpath(root) == os.path.realpath(paths.root)
+
+
 def serve_command(paths: HostPaths, interpreter: str) -> list[str]:
     root = os.fspath(paths.root)
-    return [interpreter, "-m", "daita", "--root", root, "host", "serve", "--auto"]
+    program = (
+        [interpreter] if _is_launcher(interpreter) else [interpreter, "-m", "daita"]
+    )
+    return [*program, "--root", root, "host", "serve", "--auto"]
+
+
+def service_program() -> str:
+    """The managed public launcher, which tracks upgrades, else this interpreter."""
+
+    if _is_trusted_managed_runtime():
+        launcher = Path(os.environ[_MANAGED_ROOT_ENV]).parents[1] / "bin" / "daita"
+        if launcher.is_file():
+            return os.fspath(launcher)
+    return sys.executable
+
+
+def _is_launcher(program: str) -> bool:
+    return Path(program).name == "daita"
 
 
 def launchd_plist(paths: HostPaths, *, interpreter: str, search_path: str) -> bytes:
@@ -112,7 +167,7 @@ def install(
 
     runner = _run if run is None else run
     path = service_path(platform, home)
-    interpreter = sys.executable
+    interpreter = service_program()
     search_path = os.environ.get("PATH", os.defpath)
     path.parent.mkdir(parents=True, exist_ok=True)
     if platform == "darwin":
@@ -212,9 +267,12 @@ __all__ = [
     "SYSTEMD_UNIT",
     "install",
     "installed",
+    "installed_root",
     "launchd_plist",
     "serve_command",
     "service_path",
+    "service_program",
+    "serves",
     "systemd_unit",
     "uninstall",
 ]

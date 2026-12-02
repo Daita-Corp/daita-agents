@@ -458,8 +458,14 @@ def build_parser() -> argparse.ArgumentParser:
     # Set by `daita host start` and the login service: losing the singleton race
     # exits quietly, and the host exits when idle unless the service is installed.
     host_serve.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
-    host_commands.add_parser("start", help="start the host in the background")
+    host_commands.add_parser(
+        "start", help="start the host, replacing one of an older version"
+    )
     host_commands.add_parser("stop", help="stop the host gracefully")
+    host_commands.add_parser(
+        "restart", help="stop the host gracefully and start it again"
+    )
+    host_commands.add_parser("list", help="list every running Daita host")
     host_status = host_commands.add_parser("status", help="show whether the host runs")
     host_status.add_argument("--json", action="store_true", dest="as_json")
     host_logs = host_commands.add_parser("logs", help="print the host log")
@@ -1273,7 +1279,10 @@ async def _execute(args: argparse.Namespace) -> object:
         finally:
             await agent.close()
     if args.command == "host":
-        raise ValueError("choose a host command: serve, start, stop, status or logs")
+        raise ValueError(
+            "choose a host command: start, stop, restart, status, list, logs, "
+            "install, uninstall or serve"
+        )
     if args.command == "jobs":
         agent = await _open_agent(args, workspace, {"config": AgentConfig()})
         try:
@@ -1809,7 +1818,17 @@ def _source_from_attach_args(
 def _host_command(args: argparse.Namespace) -> int:
     from .host import service
     from .host.paths import host_paths
-    from .host.supervise import host_status, log_tail, start_host, stop_host
+    from .host.supervise import (
+        HostStartError,
+        ensure_host,
+        host_is_newer,
+        host_status,
+        log_tail,
+        outdated_message,
+        running_hosts,
+        start_host,
+        stop_host,
+    )
 
     paths = host_paths(args.root)
     if args.host_command == "serve":
@@ -1826,8 +1845,33 @@ def _host_command(args: argparse.Namespace) -> int:
         )
         return 0
     if args.host_command == "start":
-        status = start_host(paths)
-        print(f"Daita host {'started' if status['started'] else 'already running'}.")
+        try:
+            status = ensure_host(paths)
+        except HostStartError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        if status["replaced"] is not None:
+            print(f"Daita host {status['replaced']} replaced by {__version__}.")
+        else:
+            print(
+                f"Daita host {'started' if status['started'] else 'already running'}."
+            )
+        return 0
+    if args.host_command == "restart":
+        current = host_status(paths)
+        if current is not None and host_is_newer(current.get("version")):
+            print(outdated_message(current["version"]), file=sys.stderr)
+            return 1
+        stopped = current is not None and stop_host(paths)
+        start_host(paths)
+        print("Daita host restarted." if stopped else "Daita host started.")
+        return 0
+    if args.host_command == "list":
+        hosts = running_hosts()
+        if not hosts:
+            print("No Daita host is running.")
+        for item in hosts:
+            print(_describe_host(item))
         return 0
     if args.host_command == "stop":
         print(
@@ -1836,18 +1880,25 @@ def _host_command(args: argparse.Namespace) -> int:
         return 0
     if args.host_command == "status":
         status = host_status(paths) or {"running": False}
-        status["service_installed"] = service.installed()
+        service_root = service.installed_root()
+        status["service_installed"] = service.serves(paths)
+        status["service_root"] = service_root
         if args.as_json:
             print(json.dumps(status, default=str, sort_keys=True))
         elif not status["running"]:
             print("Daita host: stopped")
         else:
             print(
-                f"Daita host: running (pid {status.get('pid', 'unknown')}, "
+                f"Daita host: running (pid {status.get('pid') or 'unknown'}, "
                 f"version {status['version']})"
             )
             if status.get("version_mismatch"):
-                print(f"This command is version {__version__}; restart the host.")
+                print(
+                    f"This command is older ({__version__}); use the newer daita."
+                    if host_is_newer(status["version"])
+                    else f"This command is version {__version__}; "
+                    "run: daita host restart"
+                )
             else:
                 print(f"Agents open: {', '.join(status['agents']) or 'none'}")  # type: ignore[arg-type]
                 print(f"Socket: {status['socket']}")
@@ -1855,7 +1906,11 @@ def _host_command(args: argparse.Namespace) -> int:
             print(
                 "Service: installed (starts at login)"
                 if status["service_installed"]
-                else "Service: not installed (daita host install)"
+                else (
+                    "Service: not installed (daita host install)"
+                    if service_root is None
+                    else f"Service: installed for another state root ({service_root})"
+                )
             )
         print(f"Log: {paths.log}")
         return 0
@@ -1864,6 +1919,23 @@ def _host_command(args: argparse.Namespace) -> int:
     if args.follow:
         _follow_log(paths.log)
     return 0
+
+
+def _describe_host(item: Mapping[str, object]) -> str:
+    from .host.paths import HostPaths
+    from .host.supervise import host_status
+
+    root = Path(str(item["root"]))
+    head = f"pid {item['pid']}  {root}"
+    if not root.is_dir():
+        return f"{head}  state root deleted; stop it with: kill {item['pid']}"
+    status = host_status(HostPaths(root))
+    if status is None:
+        return f"{head}  not answering; see {HostPaths(root).log}"
+    if status.get("version_mismatch"):
+        return f"{head}  version {status['version']} (not this program's)"
+    agents = ", ".join(status.get("agents", ())) or "none"  # type: ignore[arg-type]
+    return f"{head}  version {status['version']}  agents: {agents}"
 
 
 def _serve_host(args: argparse.Namespace, paths: object) -> int:

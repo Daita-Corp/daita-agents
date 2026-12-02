@@ -51,7 +51,7 @@ from daita.host.protocol import (
     WorkspaceBusyError,
 )
 from daita.host.server import AREAS
-from daita.host.supervise import host_status, stop_host
+from daita.host.supervise import host_is_newer, host_status, stop_host
 from daita.hosting.errors import AgentNotFoundError
 from daita.hosting.sources import SourceEditPreview
 from daita.llm.models import (
@@ -857,6 +857,26 @@ async def test_a_host_of_another_version_is_drained_and_replaced(
     assert (status["version"], status["protocol"]) == (daita.__version__, 1)
     assert status["pid"] != os.getpid()
     assert not harness.paths.socket.exists()
+
+
+@pytest.mark.integration
+async def test_a_newer_host_is_left_running(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host_server, "__version__", "999.0.0")
+    harness = await start_host()
+
+    with pytest.raises(HostUnavailableError):
+        await RemoteAgent.list(root=harness.root)
+    assert not harness.task.done()
+
+
+@pytest.mark.unit
+def test_only_a_later_release_counts_as_newer() -> None:
+    assert host_is_newer("999.0.0")
+    assert not host_is_newer("0.0.0+old")
+    assert not host_is_newer(daita.__version__)
+    assert not host_is_newer(None)
 
 
 @pytest.mark.unit

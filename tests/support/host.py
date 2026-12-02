@@ -30,6 +30,7 @@ from daita.host.codec import decode
 from daita.host.paths import HostPaths, host_paths
 from daita.host.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION, VERSION_HEADER
 from daita.host.server import Host, serve_host
+from daita.host.supervise import stop_host
 from daita.llm import subscription_auth
 from daita.llm.models import (
     FinishReason,
@@ -53,6 +54,9 @@ def short_root() -> Path:
 
 
 def remove_root(root: Path) -> None:
+    # A client may have auto-spawned a host for this root; never orphan it.
+    with contextlib.suppress(Exception):
+        stop_host(HostPaths(root), timeout=10)
     # Work folders sit beside the root; workspace_for() makes hidden ones there.
     siblings = (
         *root.parent.glob(f"{root.name}-*"),

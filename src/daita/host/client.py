@@ -99,7 +99,7 @@ from .protocol import (
     parse_event,
 )
 from .runs import ACTIVE_STATES
-from .supervise import HostStartError, host_status, start_host, stop_host
+from .supervise import HostStartError, ensure_host, host_is_newer
 
 if TYPE_CHECKING:
 
@@ -209,11 +209,8 @@ class HostClient:
 
 def _ensure_host(paths: HostPaths) -> None:
     # Idempotent, so a second caller after a recovery finds the host ready.
-    status = host_status(paths)
-    if status is not None and status.get("version_mismatch"):
-        stop_host(paths, reason="upgrade")
     try:
-        start_host(paths)
+        ensure_host(paths)
     except HostStartError as error:
         raise HostUnavailableError(str(error)) from error
 
@@ -498,7 +495,8 @@ class RemoteAgent:
 
     @property
     def connection(self) -> str:
-        """This client's event stream: connected, reconnecting or stopped."""
+        """This client's event stream: connected, reconnecting, stopped or
+        outdated (a newer host runs, so this program must be reopened)."""
 
         return self._connection
 
@@ -825,7 +823,17 @@ class RemoteAgent:
             except Exception as error:
                 _LOGGER.debug("host event stream dropped: %s", type(error).__name__)
                 # Nothing listens on the socket: the host is gone, not restarting.
-                self._connection = "stopped" if _refused(error) else "reconnecting"
+                self._connection = (
+                    "stopped"
+                    if _refused(error)
+                    # A newer host refuses this window until it is reopened.
+                    else (
+                        "outdated"
+                        if isinstance(error, HostVersionMismatch)
+                        and host_is_newer(error.version)
+                        else "reconnecting"
+                    )
+                )
             # Waiting runs re-read their state, or learn that the host is gone.
             self._wake()
             await asyncio.sleep(delay)
