@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.3.5 (2026-12-02)
+
+Home revision unchanged (4). No home is migrated by this release.
+
+- **HTTP API sources.** Attach an HTTP API as a source (**Attach a source →
+  HTTP API** in the terminal app, `daita attach <agent> http --url ...`, or
+  `daita.HttpSource`) and the agent reads it with one new tool, `api_fetch`.
+  Each response is saved, with a `.fetch` receipt beside it, in a folder the
+  agent manages for that source (`<agent home>/source-data/<id>`, deleted on
+  detach), so `data_query`, `file_read`, `file_search` and the catalog treat it
+  like any attached folder. Requests stay on the base URL's path or declared
+  download hosts; POST is allowed only on declared paths; the key is kept in
+  the OS keychain and sent only to the base host. See
+  [HTTP API sources](docs/HTTP_API_SOURCES.md) (#169).
+- **The agent can reach an API you name.** In a run you start, a plain request
+  such as "Using the USAspending API at ..., list ..." now works without
+  attaching anything first. A public URL or keyless API is read with
+  `api_fetch` in the same run: you approve one card per host, the response
+  comes back as text 16 KiB at a time (HTML reduced to plain text), and the
+  agent reads on with `offset`. An API that needs a key, or a database, is
+  connected with the new `source_connect` tool: its approval card shows what
+  will be reached and takes the key in a private field the model never sees,
+  then the agent answers your request again with the new source. Scheduled
+  routines and jobs get neither route (#170).
+- **Approval cards can ask for one secret.** `ApprovalRequest.secret_label`
+  names it, and a handler answers with `SecretApproval(secret)`. The terminal
+  app shows a password field, the CLI prompts without echo, and the host keeps
+  the secret out of the published interaction record (#170).
+- **When a step fails, the agent tries another way.** A general rule now tells
+  the agent to find out why a step failed and try another way with its tools,
+  asking you only for what it still needs, instead of ending on a plan it did
+  not carry out (#170).
+
 ## 1.3.4 (2026-11-29)
 
 Home revision unchanged (4). No home is migrated by this release.
