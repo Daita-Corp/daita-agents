@@ -175,8 +175,8 @@ current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
 computer files, and creating, changing or running routines and jobs). Reads
 just run; a write or external action is refused at once (`approval_unavailable`)
-and the occurrence fails, because nobody can answer while it runs and
-invariant 5 allows no standing grant. An uncertain receipt from an earlier
+and the occurrence fails, because nobody can answer while it runs and grants
+at creation (invariant 5) are stored only from home revision 5. An uncertain receipt from an earlier
 version pauses the routine until a person resolves it.
 
 Routine occurrences validate committed artifacts against one fixed code

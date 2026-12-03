@@ -3321,8 +3321,9 @@ class CapabilityRuntime:
             raise ValueError(
                 "receipt-bearing effects require a canonical domain intent"
             )
-        # Every effect is approved by a person at the time (invariant 5); runs
-        # whose mode cannot ask refuse before this point.
+        # Every effect is approved by a person (invariant 5). Grants arrive
+        # with home revision 5, so today that approval is at the time, and
+        # runs whose mode cannot ask refuse before this point.
         if not plan.approval_required:
             raise ValueError("external effects require exact per-call approval")
 

@@ -281,8 +281,10 @@ it. Every effect asks a person at the time through the agent's
 `ApprovalHandler`, and only a chat run can ask (`run_modes.MODE_POLICIES`).
 One-shot, job and routine runs, and a chat run with no handler, refuse the
 effect at once with `approval_unavailable` and open no card; a job or routine
-run then ends, so the job waits as Needs you and the occurrence fails. There are
-no standing grants: a capability declares
+run then ends, so the job waits as Needs you and the occurrence fails.
+Invariant 5 allows narrow grants given when a routine or job is created; they
+are stored from home revision 5, and until then there are none: a capability
+declares
 no unattended eligibility, and scheduled and job runs may use every capability
 except the exclusion list in `hosting/embedded.py` (routine and job management;
 local computer files are outside their scope). Older run scopes and receipts may

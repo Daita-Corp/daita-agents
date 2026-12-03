@@ -133,12 +133,21 @@ These protect users. Each comes with the reason it exists.
    function rules; the engine resolves names inside a read-only transaction. The
    catalog is advisory and never grants or denies access. *Why: model text cannot
    be trusted, and a cached description of a source cannot be trusted either.*
-5. **External effects are approved at the time, receipted and never replayed.**
-   Every external effect is approved by a person at the time, bound to its exact
-   arguments, receipted before dispatch, and never retried or replayed. An
-   uncertain outcome stays uncertain until a person resolves it. A run that
-   cannot ask a person cannot perform effects. *Why: duplicate or unexplained
-   writes to a user's systems are the worst failure Daita can cause.*
+5. **External effects are approved by a person, receipted and never replayed.**
+   Every external effect is approved by a person, either at the time, bound to
+   its exact arguments, or in advance through a narrow grant. A grant is shown
+   to the person when they create the routine or job, names the capability,
+   source, resource and kind of operation it allows (never "any SQL"), becomes
+   void when the routine's or job's prompt or sources change, and can be
+   revoked. Approving one refused action allows it once; widening a grant is a
+   separate choice the person sees. Every effect is receipted before dispatch
+   and never retried or replayed, and an uncertain outcome stays uncertain
+   until a person resolves it. A run that can neither ask a person nor rely on
+   a matching grant refuses the effect at once. Grants are stored from home
+   revision 5; until then only approval at the time exists. *Why: duplicate or
+   unexplained writes to a user's systems are the worst failure Daita can
+   cause, and unattended work is where nobody would notice them; but a person
+   approving the same scheduled write every day stops reading the card.*
 6. **A run's scope is fixed when the run starts.** Model text and tool results
    cannot widen it during the run. *Why: unattended work must stay within what
    the person set up, and a prompt injection must not reach new sources.*

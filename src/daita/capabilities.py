@@ -405,8 +405,9 @@ class CapabilityGrant:
     """A standing grant recorded by an older routine run; decoded, never issued.
 
     Released home revisions stored grants inside run scopes, and their
-    decoders still read them. No current code creates or honours one: every
-    effect is approved at the time (invariant 5).
+    decoders still read them. No current code creates or honours one: until
+    grants are stored (home revision 5), every effect is approved at the time
+    (invariant 5).
     """
 
     grant_id: str
