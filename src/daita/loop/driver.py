@@ -325,6 +325,77 @@ class PreparedLoopRun:
 _DEADLINE_REASONS = frozenset({"wall_time_exhausted", ProviderErrorCode.TIMEOUT.value})
 
 
+class _StepBounds:
+    """When one run's model calls and tool batches must finish, and why they stop.
+
+    The run's total time moves back by time spent on approval cards. With an
+    idle limit, each model call or tool batch must also finish within it from
+    its start; an answered card's time does not count against it, and an open
+    card is bounded by the run's approval rule instead.
+    """
+
+    def __init__(
+        self,
+        session: RunSession,
+        started: float,
+        wall_seconds: float,
+        idle: float | None,
+    ) -> None:
+        self._session = session
+        self._started = started
+        self._wall_seconds = wall_seconds
+        self._idle = idle
+        self._step_idle_at: float | None = None
+        self._answered_at_start = 0.0
+
+    def total(self) -> float:
+        pauses = self._session.approval_pauses
+        return min(
+            self._session.deadline,
+            self._started + self._wall_seconds + pauses.seconds(),
+        )
+
+    def begin_step(self) -> None:
+        """A model call or tool batch starts; its idle bound counts from now."""
+        if self._idle is None:
+            return
+        self._step_idle_at = asyncio.get_running_loop().time() + self._idle
+        self._answered_at_start = self._session.approval_pauses.closed_seconds()
+
+    def end_step(self) -> None:
+        self._step_idle_at = None
+
+    def deadline(self) -> float:
+        idle = self._step_idle()
+        return self.total() if idle is None else min(self.total(), idle)
+
+    def stop_reason(self, reason: str) -> str:
+        """Name a deadline stop idle_timeout when the step's idle bound ended it."""
+        idle = self._step_idle()
+        if (
+            reason in _DEADLINE_REASONS
+            and idle is not None
+            and idle < self.total()
+            and asyncio.get_running_loop().time() >= idle
+        ):
+            return IDLE_TIMEOUT
+        return reason
+
+    def batch_stop_reason(self) -> str:
+        """Why a tool batch stopped at its deadline."""
+        if self._session.evidence.approval_unanswered:
+            return APPROVAL_UNANSWERED
+        return self.stop_reason("wall_time_exhausted")
+
+    def _step_idle(self) -> float | None:
+        if self._step_idle_at is None:
+            return None
+        answered = (
+            self._session.approval_pauses.closed_seconds() - self._answered_at_start
+        )
+        return self._step_idle_at + answered
+
+
 class LoopPreparationError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -579,34 +650,14 @@ class AgentLoop:
         )
 
         policy = MODE_POLICIES[run.mode]
-        # The idle bound of the model call or tool batch in progress, when it
-        # comes before the run's total deadline.
-        idle_until: float | None = None
+        bounds: _StepBounds | None = None
         time_warned = False
-
-        def idle_bound(total: float) -> float:
-            nonlocal idle_until
-            idle_until = None
-            if policy.idle_seconds is None:
-                return total
-            bound = asyncio.get_running_loop().time() + policy.idle_seconds
-            if bound < total:
-                idle_until = bound
-            return min(total, bound)
-
-        def deadline_reason(reason: str) -> str:
-            if (
-                reason in _DEADLINE_REASONS
-                and idle_until is not None
-                and asyncio.get_running_loop().time() >= idle_until
-            ):
-                return IDLE_TIMEOUT
-            return reason
 
         async def finish(
             kind: LoopExitKind, reason: str, steps: int, **details: Any
         ) -> LoopExit:
-            reason = deadline_reason(reason)
+            if bounds is not None:
+                reason = bounds.stop_reason(reason)
             return await self._finish(
                 run,
                 writer,
@@ -626,17 +677,10 @@ class AgentLoop:
             await writer.append(start_message, position=writer.next_position)
             messages = (*messages, start_message)
             started = asyncio.get_running_loop().time()
-
-            def current_deadline() -> float:
-                # Time spent on approval cards moves both bounds back.
-                return min(
-                    session.deadline,
-                    started
-                    + limits.max_wall_time_seconds
-                    + session.approval_pauses.seconds(),
-                )
-
-            deadline = current_deadline()
+            bounds = _StepBounds(
+                session, started, limits.max_wall_time_seconds, policy.idle_seconds
+            )
+            deadline = bounds.total()
             if prepared is None:
                 async with self._preparing(run):
                     tool_catalog = await _before(
@@ -657,7 +701,6 @@ class AgentLoop:
                 context_snapshot = prepared.context_snapshot
             for step in range(1, limits.max_steps + 1):
                 session.cancellation.raise_if_cancelled()
-                deadline = current_deadline()
                 sensitivity = max(
                     sensitivity,
                     writer.analysis_sensitivity,
@@ -694,7 +737,8 @@ class AgentLoop:
                 sensitivity = max(
                     sensitivity, request.sensitivity, key=lambda item: item.routing_rank
                 )
-                deadline = idle_bound(deadline)
+                bounds.begin_step()
+                deadline = bounds.deadline()
                 try:
                     request = replace(
                         request,
@@ -780,7 +824,7 @@ class AgentLoop:
                             provider_id=None,
                         )
                     raise
-                idle_until = None
+                bounds.end_step()
                 model_duration_ms = (
                     _duration_ms(model_started) if model_started is not None else None
                 )
@@ -880,20 +924,9 @@ class AgentLoop:
                 await writer.append(assistant, position=writer.next_position)
                 messages = (*messages, assistant)
 
-                batch_bound = idle_bound(current_deadline())
-                batch_idle = idle_until
-                answered_before = session.approval_pauses.closed_seconds()
-
-                def batch_deadline() -> float:
-                    # An open card has its own bound (the approval rule's); an
-                    # answered one does not count, so the call keeps its window.
-                    answered = (
-                        session.approval_pauses.closed_seconds() - answered_before
-                    )
-                    return min(current_deadline(), batch_bound + answered)
-
+                bounds.begin_step()
                 outcome, cancellation_requested = await _tool_batch_before(
-                    current_deadline if batch_idle is None else batch_deadline,
+                    bounds.deadline,
                     session,
                     _execute_tools(
                         self._tools,
@@ -910,12 +943,8 @@ class AgentLoop:
                     ),
                     card_seconds=run.approval_rule.card_seconds,
                 )
-                if idle_until is not None:
-                    idle_until += (
-                        session.approval_pauses.closed_seconds() - answered_before
-                    )
-                batch_deadline_reason = deadline_reason("wall_time_exhausted")
-                idle_until = None
+                batch_stop_reason = bounds.batch_stop_reason()
+                bounds.end_step()
                 results = outcome.ordered_results
                 sensitivity = max(
                     (
@@ -993,7 +1022,7 @@ class AgentLoop:
                         artifact_deliveries.append(receipt)
 
                 terminal_batch = await self._finish_terminal_tool_batch(
-                    deadline_reason=batch_deadline_reason,
+                    deadline_reason=batch_stop_reason,
                     outcome=outcome,
                     cancellation_requested=cancellation_requested,
                     session=session,
@@ -1356,11 +1385,7 @@ class AgentLoop:
                 raise asyncio.CancelledError
             if outcome.interruption_kind is ToolBatchInterruption.DEADLINE:
                 kind = LoopExitKind.FAILED
-                reason = (
-                    APPROVAL_UNANSWERED
-                    if session.evidence.approval_unanswered
-                    else deadline_reason
-                )
+                reason = deadline_reason
             else:
                 kind = LoopExitKind.INTERRUPTED
                 reason = "tool_batch_interrupted"

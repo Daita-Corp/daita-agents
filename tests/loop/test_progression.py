@@ -1353,3 +1353,32 @@ async def test_a_mode_with_a_time_budget_tells_the_model_the_time_left(monkeypat
     assert result.final_text == "answer"
     assert "seconds remain" not in repr(provider.requests[0])
     assert "seconds remain" in repr(provider.requests[1])
+
+
+async def test_an_answered_card_gives_a_step_its_time_back_and_an_open_one_does_not():
+    from types import SimpleNamespace
+
+    from daita.loop.driver import _StepBounds
+    from daita.loop.session import ApprovalPauses
+
+    pauses = ApprovalPauses()
+    session = SimpleNamespace(
+        approval_pauses=pauses,
+        deadline=asyncio.get_running_loop().time() + 3_600,
+        evidence=SimpleNamespace(approval_unanswered=False),
+    )
+    bounds = _StepBounds(
+        session, asyncio.get_running_loop().time(), 3_600, idle=10.0  # type: ignore[arg-type]
+    )
+    bounds.begin_step()
+    before = bounds.deadline()
+
+    pauses.enter()
+    await asyncio.sleep(0.01)
+    assert bounds.deadline() == before
+    pauses.leave()
+
+    assert bounds.deadline() == pytest.approx(before + pauses.closed_seconds())
+    assert bounds.batch_stop_reason() == "wall_time_exhausted"
+    session.evidence.approval_unanswered = True
+    assert bounds.batch_stop_reason() == "approval_unanswered"
