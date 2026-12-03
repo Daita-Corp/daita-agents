@@ -17,8 +17,9 @@ def let_machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
     use is unchanged, so its tests run routine effects through an approval.
     """
 
+    routine = MODE_POLICIES[RunMode.ROUTINE]
     monkeypatch.setitem(
         MODE_POLICIES,
         RunMode.ROUTINE,
-        replace(MODE_POLICIES[RunMode.ROUTINE], asks_person=True),
+        replace(routine, approval=replace(routine.approval, asks_person=True)),
     )

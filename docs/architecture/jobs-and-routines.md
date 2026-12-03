@@ -110,8 +110,8 @@ inside their main run's lease and deadline, at most `HostCapacityLimits.
 job_parallelism` (default 2) per agent at once.
 
 A job's main run asks a person for each effect, with its clock stopped while
-the card is open; a card unanswered for the idle limit (10 minutes) ends the
-run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
+the card is open; a card unanswered for the rule's card time (10 minutes,
+counted from when it opens) ends the run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
 refuse effects at once, since a card would hold their main run's delegate call.
 A receipt is reserved only after approval, and a job receipt requires its job
 to be running. An uncertain receipt holds the job as **Needs you** until a

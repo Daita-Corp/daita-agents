@@ -83,12 +83,15 @@ Runs come from two places:
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
   its `ExecutionScope` when the run starts. A job's main run asks the person
   for approval and its clock stops while the card is open; a card nobody
-  answers within the idle limit holds the job as Needs you. Routine
+  answers within 10 minutes holds the job as Needs you. Routine
   occurrences and sub-runs refuse effects at once, since nobody can approve
   while they run.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
-`run_modes.MODE_POLICIES` holds each mode's approval rule and limits.
+`run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
+it asks, how long a card may stay open, whether a refusal ends the run, and
+the refusal text), plus the rule for a job's sub-runs; `RunInput.approval_rule`
+picks the one that applies.
 
 ## System map
 

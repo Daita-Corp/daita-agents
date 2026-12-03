@@ -14,7 +14,6 @@ from threading import Lock
 from .._json import canonical_json
 from ..capabilities import ExecutionPreference, RecoveryKind
 from ..llm.models import ToolCall, ToolResultBlock
-from ..run_modes import MODE_POLICIES
 from .models import RunInput, RunOrigin
 from .transcripts import ConversationPredecessor, RunSessionWriter
 
@@ -96,10 +95,10 @@ class RunSessionEvidence:
         self.tool_calls_attempted = 0
         self.tool_budget_exhausted = False
         self.analysis_budget_exhausted = False
-        # Set when a job or routine run's approval was refused at once; the
-        # loop ends the run after the batch's results are retained.
+        # Set when a refusal at once ends the run (ApprovalRule.refusal_ends_run);
+        # the loop ends it after the batch's results are retained.
         self.approval_refused = False
-        # Set when a run's time or idle limit ended an approval nobody answered.
+        # Set when a card was still open when its bound or the run's ended.
         self.approval_unanswered = False
         self.run_started_monotonic: float | None = None
         self.programmatic_tool_calls_attempted = 0
@@ -375,7 +374,7 @@ class _SingleUse:
 class ApprovalPauses:
     """Time a person spent on approval cards; it does not use the run's time."""
 
-    __slots__ = ("_open", "_since", "_total", "resumed")
+    __slots__ = ("_open", "_since", "_total", "opened", "resumed")
 
     def __init__(self) -> None:
         self._open = 0
@@ -383,6 +382,7 @@ class ApprovalPauses:
         self._total = 0.0
         self.resumed = asyncio.Event()
         self.resumed.set()
+        self.opened = asyncio.Event()
 
     @property
     def paused(self) -> bool:
@@ -392,6 +392,11 @@ class ApprovalPauses:
         current = asyncio.get_running_loop().time() - self._since if self._open else 0.0
         return self._total + current
 
+    @property
+    def opened_at(self) -> float:
+        """When the current wait began; meaningful only while paused."""
+        return self._since
+
     def closed_seconds(self) -> float:
         """Paused time of waits that have ended."""
         return self._total
@@ -400,6 +405,7 @@ class ApprovalPauses:
         if not self._open:
             self._since = asyncio.get_running_loop().time()
             self.resumed.clear()
+            self.opened.set()
         self._open += 1
 
     def leave(self) -> float:
@@ -409,6 +415,7 @@ class ApprovalPauses:
             return 0.0
         elapsed = asyncio.get_running_loop().time() - self._since
         self._total += elapsed
+        self.opened.clear()
         self.resumed.set()
         return elapsed
 
@@ -477,7 +484,7 @@ class RunSession:
     def approval_wait(self) -> Iterator[None]:
         """Stop the run's clock while a person decides, in modes that ask one."""
         # Other modes refuse before a card opens; their clock never stops.
-        if not MODE_POLICIES[self.run.mode].asks_person:
+        if not self.run.approval_rule.asks_person:
             yield
             return
         self.approval_pauses.enter()

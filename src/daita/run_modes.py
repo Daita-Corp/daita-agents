@@ -24,18 +24,34 @@ class RunMode(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class ApprovalRule:
+    """What a run does when an action needs a person's approval."""
+
+    # True opens a card and stops the run's clock while it is open.
+    asks_person: bool
+    # How long a card may stay open; unanswered by then, the run ends as
+    # approval_unanswered. None waits until it is answered or expires.
+    card_seconds: float | None
+    # Whether refusing at once (the rule cannot ask, or no handler is set)
+    # ends the run, so its outcome reflects the refusal. Otherwise the run
+    # goes on and the model reports it.
+    refusal_ends_run: bool
+    # The factual reason the model is given for a refusal at once.
+    refusal: str
+
+
+@dataclass(frozen=True, slots=True)
 class ModePolicy:
-    """Code-owned limits for one mode.
+    """Code-owned approval rules and limits for one mode.
 
     Every mode runs with the agent's own step, token and cost limits per run
     (``LoopLimits``); the fields here are what differs by mode. Waiting for an
     execution slot never uses a run's time, in any mode.
     """
 
-    # True asks a person and stops the run's clock while they decide; with an
-    # idle limit, a card unanswered that long ends the run. False refuses at
-    # once inside the run, and a job or routine run then ends.
-    asks_person: bool
+    approval: ApprovalRule
+    # Sub-runs this mode's runs delegate to, or None where there are none.
+    subrun_approval: ApprovalRule | None
     # Total time for one run, or None for the agent's configured run limit.
     run_seconds: float | None
     # A run ends when one model call or tool batch makes no progress this long.
@@ -54,7 +70,9 @@ class ModePolicy:
 
 
 def _policy(
-    asks_person: bool,
+    approval: ApprovalRule,
+    *,
+    subrun_approval: ApprovalRule | None = None,
     run_seconds: float | None,
     idle_seconds: float | None,
     statement_seconds: float,
@@ -62,7 +80,8 @@ def _policy(
     tables_per_call: int,
 ) -> ModePolicy:
     return ModePolicy(
-        asks_person=asks_person,
+        approval=approval,
+        subrun_approval=subrun_approval,
         run_seconds=run_seconds,
         idle_seconds=idle_seconds,
         warn_at_share=None if run_seconds is None else 0.8,
@@ -72,13 +91,81 @@ def _policy(
     )
 
 
-# asks, run s, idle s, statement s, call s, tables per call. Jobs and routines
-# share one call lane, so their query limits must stay equal.
+# Jobs and routines share one call lane, so their query limits must be equal.
 MODE_POLICIES: dict[RunMode, ModePolicy] = {
-    RunMode.CHAT: _policy(True, None, None, 5.0, 15.0, 64),
-    RunMode.ONE_SHOT: _policy(False, None, None, 5.0, 15.0, 64),
-    RunMode.JOB: _policy(True, 30 * 60.0, 600.0, 120.0, 300.0, 16),
-    RunMode.ROUTINE: _policy(False, 15 * 60.0, 600.0, 120.0, 300.0, 16),
+    RunMode.CHAT: _policy(
+        ApprovalRule(
+            asks_person=True,
+            card_seconds=None,
+            refusal_ends_run=False,
+            refusal="No approval path exists in this run; the action was not performed.",
+        ),
+        run_seconds=None,
+        idle_seconds=None,
+        tables_per_call=64,
+        statement_seconds=5.0,
+        call_seconds=15.0,
+    ),
+    RunMode.ONE_SHOT: _policy(
+        ApprovalRule(
+            asks_person=False,
+            card_seconds=None,
+            refusal_ends_run=False,
+            refusal=(
+                "This run is unattended (one-shot), so nobody can approve this "
+                "action; it was not performed."
+            ),
+        ),
+        run_seconds=None,
+        idle_seconds=None,
+        tables_per_call=64,
+        statement_seconds=5.0,
+        call_seconds=15.0,
+    ),
+    RunMode.JOB: _policy(
+        ApprovalRule(
+            asks_person=True,
+            card_seconds=600.0,
+            refusal_ends_run=True,
+            refusal=(
+                "No approval handler is available to this job, so this action "
+                "was not performed and the job now waits for you."
+            ),
+        ),
+        # A sub-run's card would hold its main run's delegate call; the main
+        # run can ask for the action instead.
+        subrun_approval=ApprovalRule(
+            asks_person=False,
+            card_seconds=None,
+            refusal_ends_run=False,
+            refusal=(
+                "A delegated sub-run cannot ask for approval; this action was "
+                "not performed. The job's main run can ask for it."
+            ),
+        ),
+        run_seconds=30 * 60.0,
+        idle_seconds=600.0,
+        tables_per_call=16,
+        statement_seconds=120.0,
+        call_seconds=300.0,
+    ),
+    RunMode.ROUTINE: _policy(
+        # Until grants at creation are stored (home revision 5).
+        ApprovalRule(
+            asks_person=False,
+            card_seconds=None,
+            refusal_ends_run=True,
+            refusal=(
+                "A routine cannot ask for approval while it runs; this action "
+                "was not performed and the occurrence counts as failed."
+            ),
+        ),
+        run_seconds=15 * 60.0,
+        idle_seconds=600.0,
+        tables_per_call=16,
+        statement_seconds=120.0,
+        call_seconds=300.0,
+    ),
 }
 
 # Work across runs. A job fails after this many runs, or this many times the
@@ -110,31 +197,6 @@ APPROVAL_UNANSWERED = "approval_unanswered"
 IDLE_TIMEOUT = "idle_timeout"
 
 
-def approval_refusal(mode: RunMode) -> str:
-    """The factual reason an approval is refused at once in ``mode``."""
-
-    return {
-        RunMode.ONE_SHOT: (
-            "This run is unattended (one-shot), so nobody can approve this "
-            "action; it was not performed."
-        ),
-        RunMode.JOB: (
-            "No approval handler is available to this job, so this action "
-            "was not performed and the job now waits for you."
-        ),
-        RunMode.ROUTINE: (
-            "A routine cannot ask for approval while it runs; this action was "
-            "not performed and the occurrence counts as failed."
-        ),
-    }.get(mode, "No approval path exists in this run; the action was not performed.")
-
-
-SUBRUN_APPROVAL_REFUSAL = (
-    "A delegated sub-run cannot ask for approval; this action was not "
-    "performed. The job's main run can ask for it."
-)
-
-
 def time_warning(seconds_left: float) -> str:
     return (
         "Run status from Daita: most of this run's time is used; about "
@@ -143,6 +205,7 @@ def time_warning(seconds_left: float) -> str:
 
 
 __all__ = [
+    "ApprovalRule",
     "APPROVAL_UNANSWERED",
     "APPROVAL_UNAVAILABLE",
     "IDLE_TIMEOUT",
@@ -153,8 +216,6 @@ __all__ = [
     "ModePolicy",
     "ROUTINE_FAILURE_LIMIT",
     "RunMode",
-    "SUBRUN_APPROVAL_REFUSAL",
-    "approval_refusal",
     "query_times",
     "time_warning",
 ]

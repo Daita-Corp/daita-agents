@@ -28,7 +28,7 @@ from ..llm.models import (
     ToolCall,
     ToolResultBlock,
 )
-from ..run_modes import RunMode
+from ..run_modes import MODE_POLICIES, ApprovalRule, RunMode
 from ..scope import EffectiveSourceScope
 
 _MIN_TOOL_RESULT_BYTES = 128
@@ -340,6 +340,14 @@ class RunInput:
         if scope is not None and _SCOPE_MODES[scope.scope_kind] is not mode:
             raise ValueError("run origin and execution scope name different modes")
         return mode
+
+    @property
+    def approval_rule(self) -> ApprovalRule:
+        """The run-mode table's approval rule for this run."""
+        policy = MODE_POLICIES[self.mode]
+        if self.origin is RunOrigin.JOB_SUBRUN and policy.subrun_approval:
+            return policy.subrun_approval
+        return policy.approval
 
     def start_message(self) -> CanonicalMessage:
         assert self.start is not None

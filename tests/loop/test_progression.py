@@ -1263,22 +1263,28 @@ async def test_time_on_an_approval_card_does_not_use_the_run_limit():
     assert result.final_text == "done", result.reason
 
 
-async def test_only_a_mode_that_asks_stops_its_clock_for_an_approval():
+async def test_only_a_rule_that_asks_stops_its_clock_for_an_approval():
     from types import SimpleNamespace
 
     from daita.loop.session import ApprovalPauses, RunSession
-    from daita.run_modes import MODE_POLICIES, RunMode
+    from daita.run_modes import MODE_POLICIES
 
-    # A mode that cannot ask refuses before any card, so its clock never stops.
-    for mode in RunMode:
+    # A rule that cannot ask refuses before any card, so its clock never stops.
+    rules = [
+        rule
+        for policy in MODE_POLICIES.values()
+        for rule in (policy.approval, policy.subrun_approval)
+        if rule is not None
+    ]
+    for rule in rules:
         session = SimpleNamespace(
-            run=SimpleNamespace(mode=mode),
+            run=SimpleNamespace(approval_rule=rule),
             approval_pauses=ApprovalPauses(),
             admission_lease=None,
         )
         with RunSession.approval_wait(session):  # type: ignore[arg-type]
             paused = session.approval_pauses.paused
-        assert paused is MODE_POLICIES[mode].asks_person
+        assert paused is rule.asks_person
 
 
 async def test_a_mode_idle_limit_ends_a_stalled_model_call_as_idle_timeout(

@@ -126,10 +126,11 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
 async def test_an_unanswered_job_approval_holds_the_job_as_needs_you(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    policy = MODE_POLICIES[RunMode.JOB]
     monkeypatch.setitem(
         MODE_POLICIES,
         RunMode.JOB,
-        replace(MODE_POLICIES[RunMode.JOB], idle_seconds=0.5),
+        replace(policy, approval=replace(policy.approval, card_seconds=0.5)),
     )
 
     async def never_answered(request: ApprovalRequest) -> ApprovalDecision:

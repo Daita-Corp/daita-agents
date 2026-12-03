@@ -143,13 +143,7 @@ from .loop.models import (
 )
 from .loop.session import RunCancellationToken, RunSession
 from .observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
-from .run_modes import (
-    APPROVAL_UNAVAILABLE,
-    MODE_POLICIES,
-    SUBRUN_APPROVAL_REFUSAL,
-    RunMode,
-    approval_refusal,
-)
+from .run_modes import APPROVAL_UNAVAILABLE, RunMode
 from .scope import EffectiveSourceScope
 
 if TYPE_CHECKING:
@@ -2896,35 +2890,26 @@ class CapabilityRuntime:
             self._validate_effect_plan(run, capability, domain, plan)
         approval_secret: str | None = None
         if plan.approval_required:
-            mode = run.mode
-            # A sub-run's card would hold its main run's delegate call; the
-            # main run can ask for the action instead.
-            subrun = run.origin is RunOrigin.JOB_SUBRUN
-            if (
-                subrun
-                or not MODE_POLICIES[mode].asks_person
-                or self._approval_handler is None
-            ):
-                # Nobody can answer: refuse now. A job or routine run then ends,
-                # so its outcome says so; other runs go on and report it.
-                if (
-                    session is not None
-                    and not subrun
-                    and mode in (RunMode.JOB, RunMode.ROUTINE)
-                ):
+            rule = run.approval_rule
+            if not rule.asks_person or self._approval_handler is None:
+                # Nobody can answer: refuse now, as the run's rule says.
+                if session is not None and rule.refusal_ends_run:
                     session.evidence.approval_refused = True
                 return (
                     _error(
                         call,
                         APPROVAL_UNAVAILABLE,
-                        SUBRUN_APPROVAL_REFUSAL if subrun else approval_refusal(mode),
+                        rule.refusal,
                         recovery_details(
                             ToolRecovery(
                                 RecoveryKind.TERMINAL,
                                 "Report that the action needs a person's approval; "
                                 "do not retry it in this run.",
                             ),
-                            {"capability_id": capability.id, "run_mode": mode.value},
+                            {
+                                "capability_id": capability.id,
+                                "run_mode": run.mode.value,
+                            },
                         ),
                     ),
                     None,

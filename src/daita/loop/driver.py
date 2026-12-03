@@ -885,8 +885,8 @@ class AgentLoop:
                 answered_before = session.approval_pauses.closed_seconds()
 
                 def batch_deadline() -> float:
-                    # An open card is bounded by card_until; an answered one
-                    # does not count, so the approved call keeps its window.
+                    # An open card has its own bound (the approval rule's); an
+                    # answered one does not count, so the call keeps its window.
                     answered = (
                         session.approval_pauses.closed_seconds() - answered_before
                     )
@@ -908,7 +908,7 @@ class AgentLoop:
                     recovery_timeout_seconds=(
                         limits.side_effect_recovery_timeout_seconds + 0.25
                     ),
-                    card_until=None if policy.idle_seconds is None else batch_bound,
+                    card_seconds=run.approval_rule.card_seconds,
                 )
                 if idle_until is not None:
                     idle_until += (
@@ -1812,7 +1812,7 @@ async def _tool_batch_before(
     calls: tuple[ToolCall, ...],
     *,
     recovery_timeout_seconds: float,
-    card_until: float | None = None,
+    card_seconds: float | None = None,
 ) -> tuple[ToolBatchOutcome, bool]:
     worker: asyncio.Future[ToolBatchOutcome] = asyncio.ensure_future(awaitable)
     pauses = session.approval_pauses
@@ -1822,7 +1822,10 @@ async def _tool_batch_before(
         while True:
             if pauses.paused:
                 # A person is deciding: wait for the batch or the card, untimed
-                # unless the mode bounds how long a card may stay open.
+                # unless the run's approval rule bounds how long it stays open.
+                card_until = (
+                    None if card_seconds is None else pauses.opened_at + card_seconds
+                )
                 resumed = asyncio.ensure_future(pauses.resumed.wait())
                 try:
                     await asyncio.wait(
@@ -1844,7 +1847,17 @@ async def _tool_batch_before(
                 ):
                     break
             remaining = max(0.0, deadline() - loop.time())
-            done, _pending = await asyncio.wait((worker,), timeout=remaining)
+            # Wake when a card opens, so its own bound applies from then.
+            opened = asyncio.ensure_future(pauses.opened.wait())
+            try:
+                await asyncio.wait(
+                    (worker, opened),
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                opened.cancel()
+            done = {worker} if worker.done() else set()
             # A card opened or closed meanwhile moves the deadline; wait again.
             if done or (not pauses.paused and deadline() <= loop.time()):
                 break
