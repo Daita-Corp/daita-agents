@@ -9,9 +9,11 @@ import shutil
 import stat
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -778,26 +780,29 @@ async def test_multiple_parsers_and_replacement_preserve_cumulative_cpu(
         await agent.close()
 
 
-async def test_parser_exhaustion_denies_user_code_dispatch(tmp_path):
+async def _run_cell_on_csv(
+    tmp_path: Path, csv_expression: str, limits: AnalysisLimits | None
+) -> tuple[Agent, Any, tuple[Any, ...]]:
+    """Retain a CSV artifact, then run one cell that takes it as an input."""
+
     from daita import AgentConfig
 
     agent = await create(
         tmp_path,
         cell(
             "seed",
-            # Near the row and file bounds: parsing costs about 0.2 CPU seconds.
-            "open('input.csv','w').write('a,b,c,d,e,f,g,h\\n'"
-            "+'1,2,3,4,5,6,7,8\\n'*990000)\noutputs.add('input','input.csv')",
+            f"open('input.csv','w').write({csv_expression})\n"
+            "outputs.add('input','input.csv')",
             save_output="input",
         ),
     )
-    seed = await agent.run("Retain a real large CSV fixture.")
+    seed = await agent.run("Retain a real CSV fixture.")
     await agent.close()
     model = ToolboxAwareMockModelProvider(
         (
             cell(
                 "input",
-                "print('must not dispatch')",
+                "print('dispatched')",
                 inputs={
                     "fixture": {
                         "kind": "artifact",
@@ -814,21 +819,55 @@ async def test_parser_exhaustion_denies_user_code_dispatch(tmp_path):
         workspace=workspace_for(tmp_path),
         model=model,
         model_profile=_profile(model),
-        # Worker start uses about 0.02 CPU seconds (0.05 under heavy load) and
-        # parsing about 0.2, so the parser is admitted and then exhausts this.
-        config=AgentConfig(analysis_limits=AnalysisLimits(cpu_seconds=0.1)),
+        config=None if limits is None else AgentConfig(analysis_limits=limits),
+    )
+    result = await agent.run("Parsing consumes the finite cumulative allowance.")
+    return agent, result, tuple(await agent.analysis_evidence(result.run_id))
+
+
+def _cpu(facts: Mapping[str, Any]) -> float:
+    return float(facts["usage"]["user_cpu_seconds"]) + float(
+        facts["usage"]["system_cpu_seconds"]
+    )
+
+
+async def test_input_parsing_cpu_counts_toward_the_run_allowance(tmp_path):
+    agent, result, records = await _run_cell_on_csv(
+        tmp_path, "'n,v\\n'+'1,2\\n'*10000", None
     )
     try:
-        result = await agent.run("Parsing consumes the finite cumulative allowance.")
-        records = await agent.analysis_evidence(result.run_id)
-        assert any(r.evidence_id == "parser-1" for r in records), [
-            evidence_facts(r) for r in records
-        ]
-        execution = next(r for r in records if r.kind == "cell")
-        assert evidence_facts(execution)["status"] == "interrupted"
-        assert result.kind is LoopExitKind.FAILED
+        assert result.kind is LoopExitKind.COMPLETED, result.reason
+        generations = {
+            r.evidence_id: evidence_facts(r) for r in records if r.kind == "generation"
+        }
+        parser = generations["parser-1"]
+        assert parser["role"] == "output_parser" and _cpu(parser) > 0
         measured = await usage(agent, result.run_id)
-        assert measured["user_cpu_seconds"] + measured["system_cpu_seconds"] >= 0.1
+        charged = measured["user_cpu_seconds"] + measured["system_cpu_seconds"]
+        assert charged == pytest.approx(
+            sum(_cpu(facts) for facts in generations.values()), abs=1e-3
+        )
+    finally:
+        await agent.close()
+
+
+async def test_an_exhausted_allowance_denies_user_code_dispatch(tmp_path):
+    # Worker start plus parsing this input (near the row and file bounds) uses
+    # several times this allowance on any machine; whichever stage exhausts it,
+    # the cell's code never runs.
+    agent, result, records = await _run_cell_on_csv(
+        tmp_path,
+        "'a,b,c,d,e,f,g,h\\n'+'1,2,3,4,5,6,7,8\\n'*990000",
+        AnalysisLimits(cpu_seconds=0.05),
+    )
+    try:
+        assert result.kind is LoopExitKind.FAILED
+        assert result.reason == "analysis_compute_budget_exhausted"
+        execution = evidence_facts(next(r for r in records if r.kind == "cell"))
+        assert execution["status"] == "interrupted"
+        assert "stdout" not in (execution.get("result") or {})
+        measured = await usage(agent, result.run_id)
+        assert measured["user_cpu_seconds"] + measured["system_cpu_seconds"] >= 0.05
         assert all(
             evidence_facts(r)["cleanup"]["process_reaped"] is True
             and evidence_facts(r)["cleanup"]["scratch_deleted"] is True
