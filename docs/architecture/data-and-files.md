@@ -535,8 +535,10 @@ run itself.
 
 Local files reach the agent only through the `folder` source type
 (`adapters/folder.py`), which wraps the descriptor-contained
-`LocalWorkspaceBackend` and its private DuckDB worker. There are two kinds of
-folder source:
+`LocalWorkspaceBackend` and its private DuckDB worker. A query's time limit
+starts when the worker is ready, so starting the worker and binding its inputs
+(bounded separately, 30 s) never use up a short statement time. There are two
+kinds of folder source:
 
 - An **attached folder** (`Agent.attach(FolderSource(root, subpaths=...))`) is a
   durable, cataloged source like any other. `reconcile` catalogs only its data

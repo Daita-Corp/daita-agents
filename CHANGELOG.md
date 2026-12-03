@@ -23,6 +23,10 @@ to open: upgrade again rather than downgrading.
   need no approval. Keep anything that matters as an artifact. A new source
   can no longer be named `scratchpad`. No home migration: scratchpad files are
   disposable and an unreadable one is deleted.
+- **File-query time.** A folder, join or scratchpad query's time limit now
+  starts when its DuckDB worker is ready, so a busy machine's slow worker
+  start no longer times out a quick query. Starting the worker and binding its
+  inputs have their own 30 s bound.
 - **Run modes.** Every run is a chat, one-shot, job or routine run, worked out
   from how it started; the model never chooses. One table in
   `daita.run_modes` holds each mode's approval rule and limits, replacing

@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:d37cf837a7e1aa82d7e2bcbc6c3c6e8d91491d246362e6f37d2dd6ed2c600c1f",
+  "surface_digest": "sha256:8a1fcba900553086c1fd1b31357758acfccffa1f72ef1b927186cecd1c2cbb70",
   "recorded_on": "2026-12-03",
   "billing": "subscription",
   "cases": {
@@ -9,7 +9,7 @@
     "tests/live/benchmarks/test_catalog_scale.py::test_immediate_target_survives_catalog_distractors[64]": "passed",
     "tests/live/benchmarks/test_paraphrases.py::test_paraphrased_immediate_reads_do_not_create_jobs[quick-lookup]": "passed",
     "tests/live/data/test_api_fetch.py::test_live_model_fetches_pages_and_totals_them": "passed",
-    "tests/live/data/test_model_scratchpad.py::test_live_model_exports_the_set_it_kept[0]": "passed_on_rerun",
+    "tests/live/data/test_model_scratchpad.py::test_live_model_exports_the_set_it_kept[0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_drift_during_approval_does_not_reapply[openai:gpt-5.6-terra-0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_mixed_upsert_and_repeat[openai:gpt-5.6-terra-0]": "passed",
     "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed",

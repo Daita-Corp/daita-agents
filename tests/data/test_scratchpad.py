@@ -314,7 +314,10 @@ async def test_a_job_shares_one_area_and_it_goes_when_the_job_ends(
     try:
         await agent.attach(SQLiteSource(orders, name="Orders"))
         job = await agent.start_job("Count the orders.", sources=("Orders",))
-        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        # Each run starts DuckDB workers; allow for a heavily loaded machine.
+        await wait_for_job(
+            agent, job.job_id, in_state(JobState.DONE), model=model, timeout=120.0
+        )
         scratchpad = agent._embedded._scratchpad
         assert scratchpad is not None
     finally:

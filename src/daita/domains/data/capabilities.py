@@ -154,6 +154,7 @@ _DATA_QUERY_PATH_USAGE = (
 _DATA_QUERY_SCRATCHPAD = (
     " Scratchpad: save_as=<name> keeps a complete result (of sql, path_pattern "
     "or inputs) as a table for this conversation; a job's runs share one. "
+    "To keep a set, select its rows, not a count. "
     "source=scratchpad runs DuckDB SQL over saved tables and scratch_tables "
     "(name, row_count, columns, read_at, sources); output exports them. inputs "
     "also take {alias, artifact_id} for a CSV or Parquet artifact. Results show "

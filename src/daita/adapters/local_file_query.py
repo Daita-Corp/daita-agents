@@ -53,6 +53,8 @@ _MAX_READ_BYTES = 64 * _MIB
 # describe() bounds only its schema output.
 _MAX_DESCRIBE_BYTES = 4 * _MIB
 _JOIN_CHECK_SECONDS = 5.0
+# Starting the worker and binding its inputs, before the query's own time starts.
+_WORKER_START_SECONDS = 30.0
 _MAX_COLUMN_NAME_BYTES = 256
 _MAX_VALUE_DEPTH = 16
 _POLL_SECONDS = 0.01
@@ -484,7 +486,10 @@ def _run_private_worker(
                     or peak_rss > limits.max_worker_rss_bytes
                 ):
                     termination = "after_result"
-            elif now - started >= limits.max_query_seconds:
+            elif (
+                now - received.get("ready_at", started + _WORKER_START_SECONDS)
+                >= limits.max_query_seconds
+            ):
                 termination = "timeout"
             elif peak_spill > limits.max_spill_bytes:
                 termination = "spill_limit"
@@ -2121,7 +2126,9 @@ def _receive_messages(
                 "folder_query_invalid",
                 "The private file-query worker returned an invalid result.",
             )
-        if message.get("kind") == "final":
+        if message.get("kind") == "ready":
+            received.setdefault("ready_at", time.monotonic())
+        elif message.get("kind") == "final":
             received["final"] = message
             received.setdefault("final_at", time.monotonic())
         elif message.get("kind") == "join_checks":

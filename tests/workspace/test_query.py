@@ -707,6 +707,13 @@ async def test_rss_and_spill_overruns_reap_worker_clean_scratch_and_allow_reuse(
     assert {child.pid for child in multiprocessing.active_children()} <= before
 
 
+# Far longer than either case allows, on any machine.
+_SLOW_SQL = (
+    "SELECT count(*) FROM data a, data b, data c "
+    "WHERE a.amount + b.amount + c.amount > 0"
+)
+
+
 async def test_timeout_and_cancellation_terminate_workers_and_remove_scratch(
     tmp_path: Path,
 ) -> None:
@@ -714,11 +721,14 @@ async def test_timeout_and_cancellation_terminate_workers_and_remove_scratch(
     backend, workspace, home = await _backend(
         tmp_path / "timeout", query_limits=timeout_limits
     )
-    (workspace / "orders.csv").write_text("region,amount\nnorth,1\n", encoding="utf-8")
+    # The query's time starts once the worker is ready, so it must be slow itself.
+    (workspace / "orders.csv").write_text(
+        "region,amount\n" + "north,1\n" * 2_000, encoding="utf-8"
+    )
     before = {child.pid for child in multiprocessing.active_children()}
     try:
         with pytest.raises(LocalFileQueryError) as timeout:
-            await _query(backend, "orders.csv")
+            await _query(backend, "orders.csv", _SLOW_SQL)
         assert timeout.value.code == "folder_query_timeout"
         scratch = home / "file-query-scratch"
         assert not scratch.exists() or not tuple(scratch.iterdir())
@@ -728,10 +738,11 @@ async def test_timeout_and_cancellation_terminate_workers_and_remove_scratch(
     cancelled_backend, cancelled_workspace, cancelled_home = await _backend(
         tmp_path / "cancelled"
     )
+    # Cancel a query that can't finish first, however slowly the worker starts.
     (cancelled_workspace / "orders.csv").write_text(
-        "region,amount\nnorth,1\n", encoding="utf-8"
+        "region,amount\n" + "north,1\n" * 2_000, encoding="utf-8"
     )
-    task = asyncio.create_task(_query(cancelled_backend, "orders.csv"))
+    task = asyncio.create_task(_query(cancelled_backend, "orders.csv", _SLOW_SQL))
     await asyncio.sleep(0.01)
     task.cancel()
     try:
