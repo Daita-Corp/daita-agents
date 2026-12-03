@@ -41,6 +41,7 @@ from ...capabilities import (
     source_id_schema,
 )
 from ...errors import DaitaError
+from ...run_modes import MODE_POLICIES, RunMode, query_times
 from .controller import (
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
     DATA_QUERY_CAPABILITY_ID,
@@ -90,7 +91,7 @@ _DATA_QUERY_CAPABILITY_DESCRIPTION = (
     "Run read-only SQL on the cataloged tables of one source, named by its "
     "display name. Use sql, or statements for up to 8 reads in one call. "
     "Returns columns, rows, tables_touched, truncation "
-    "and timing. Limits: 5s per statement, 15s total, 100 rows and 16 KB "
+    f"and timing. Limits: {query_times(RunMode.CHAT)}, 100 rows and 16 KB "
     "shared by all statements. "
     'Example: {"source": "Shop", '
     '"sql": "SELECT region, sum(total) FROM orders GROUP BY region"}. '
@@ -100,8 +101,7 @@ _DATA_QUERY_CAPABILITY_DESCRIPTION = (
 DATA_QUERY_DESCRIPTION = (
     "Read-only SQL on the cataloged tables of one source, named by its display "
     "name. Use sql, or statements for up to 8 reads. "
-    "Limits: 5s per statement, 15s "
-    "total, 100 rows and 16 KB shared."
+    f"Limits: {query_times(RunMode.CHAT)}, 100 rows and 16 KB shared."
 )
 _DATA_QUERY_USAGE = (
     " Profile with aggregates (COUNT, COUNT(DISTINCT), null counts, MIN/MAX)."
@@ -120,8 +120,9 @@ _DATA_QUERY_COMBINED_CAPABILITY_DESCRIPTION = (
     "one bounded read. Each input runs read-only SQL in its own source's dialect "
     "on exact tables, or reads exact columns of one table with optional eq, in "
     "and range filters; sql is one DuckDB SELECT or UNION, at most 8 KiB, that "
-    "reads every input alias and nothing else. Limits: 5s per input, 15s for all "
-    f"inputs, {COMBINED_QUERY_TOTAL_MAX_ROWS:,} rows shared by all inputs, 100 "
+    "reads every input alias and nothing else. Limits: "
+    f"{query_times(RunMode.CHAT, 'input')}, "
+    f"{COMBINED_QUERY_TOTAL_MAX_ROWS:,} rows shared by all inputs, 100 "
     "rows and 16 KB in the result. An input too large to join completely "
     "refuses the call, so aggregate or filter inside each input. The result "
     "reports join match counts."
@@ -448,18 +449,54 @@ class DataQueryDeclarations:
 
 
 DATA_QUERY_MAX_STATEMENTS = 8
-# Resource safety ceiling for one foreground read; job runs keep their own.
-DATA_QUERY_MAX_RESOURCES = 64
+# Tables per call and query times come from the run-mode table; the schema
+# admits the widest ceiling and the runtime holds each run to its mode's.
+DATA_QUERY_MAX_RESOURCES = max(
+    policy.query_tables_per_call for policy in MODE_POLICIES.values()
+)
 DATA_QUERY_MAX_ROWS = 100
 DATA_QUERY_MAX_BYTES = 16_384
-DATA_QUERY_STATEMENT_TIMEOUT_SECONDS = 5.0
-DATA_QUERY_TOTAL_TIMEOUT_SECONDS = 15.0
 # Advisory checks after a read share this budget and never delay it further.
 DATA_QUERY_ADVICE_SECONDS = 1.0
 _ADVICE_MAX_TABLES = 4
 _ADVICE_PROBE_BYTES = 2_048
 _PROBE_ROWS = 10
 _AGGREGATE_CALL = re.compile(r"\b(?:sum|avg|count)\s*\(", re.IGNORECASE)
+
+
+def _with_job_offer(error: Exception, mode: RunMode) -> Exception:
+    """In chat, a read that ran out of time may continue as a background job.
+
+    Jobs allow minutes per statement (the run-mode table); the advice names the
+    tool that starts one, so the model can offer it to the person.
+    """
+
+    code = getattr(error, "code", None)
+    if mode is RunMode.CHAT and code in _TIME_LIMIT_CODES:
+        job = MODE_POLICIES[RunMode.JOB]
+        details = getattr(error, "details", None)
+        error.details = recovery_details(  # type: ignore[attr-defined]
+            ToolRecovery(
+                RecoveryKind.REDUCE_SCOPE,
+                "Narrow the query, or offer the person to continue this work as "
+                f"a background job, where each statement may run "
+                f"{job.query_statement_seconds:g}s and a call "
+                f"{job.query_call_seconds:g}s.",
+                tool_name="job_start",
+            ),
+            details if isinstance(details, Mapping) else None,
+        )
+    return error
+
+
+_TIME_LIMIT_CODES = frozenset(
+    {
+        "query_time_limit",
+        "postgresql_query_timeout",
+        "sqlite_query_timeout",
+        "folder_query_timeout",
+    }
+)
 
 
 class DataQueryError(DaitaError):
@@ -486,25 +523,25 @@ class DataQueryExecutor:
         *,
         max_rows: int = DATA_QUERY_MAX_ROWS,
         max_bytes: int = DATA_QUERY_MAX_BYTES,
-        statement_timeout_seconds: float = DATA_QUERY_STATEMENT_TIMEOUT_SECONDS,
-        total_timeout_seconds: float = DATA_QUERY_TOTAL_TIMEOUT_SECONDS,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         request_refresh: RefreshRequest = lambda source_id, names: None,
     ) -> None:
-        if not 0 < statement_timeout_seconds <= total_timeout_seconds:
-            raise ValueError("statement timeout must be positive and within total")
         self._agent_id = agent_id
         self._request_refresh = request_refresh
         self._backends = dict(backends)
         self._max_rows = max_rows
         self._max_bytes = max_bytes
-        self._statement_timeout_seconds = float(statement_timeout_seconds)
-        self._total_timeout_seconds = float(total_timeout_seconds)
         self._clock = clock
         self._wall_clock = wall_clock
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
+        try:
+            return await self._execute(request)
+        except Exception as error:
+            raise _with_job_offer(error, request.run_mode)
+
+    async def _execute(self, request: ToolExecution) -> ToolOutput:
         source_id = request.arguments["source_id"]
         adapter_id = request.arguments["_adapter_id"]
         assert isinstance(source_id, str)
@@ -513,8 +550,9 @@ class DataQueryExecutor:
         backend = self._backends.get(adapter_id)
         if backend is None:
             raise ValueError("relational query adapter binding is unsupported")
+        policy = MODE_POLICIES[request.run_mode]
         started = self._clock()
-        deadline = started + self._total_timeout_seconds
+        deadline = started + policy.query_call_seconds
         remaining_rows = self._max_rows
         remaining_bytes = self._max_bytes
         results: list[tuple[SqlReadResult | None, int, str]] = []
@@ -529,7 +567,7 @@ class DataQueryExecutor:
                 raise DataQueryError(
                     "query_time_limit",
                     "The statements exceeded the total read deadline of "
-                    f"{self._total_timeout_seconds:g} seconds.",
+                    f"{policy.query_call_seconds:g} seconds.",
                 )
             statement_started = self._clock()
             read_at = self._wall_clock().isoformat()
@@ -541,7 +579,7 @@ class DataQueryExecutor:
                 read=read,
                 max_rows=remaining_rows,
                 max_bytes=remaining_bytes,
-                timeout_seconds=min(self._statement_timeout_seconds, remaining_seconds),
+                timeout_seconds=min(policy.query_statement_seconds, remaining_seconds),
             )
             elapsed_ms = _elapsed_ms(statement_started, self._clock())
             if not isinstance(result, SqlReadResult) or result.source_id != source_id:
@@ -552,8 +590,8 @@ class DataQueryExecutor:
         executed = tuple(result for result, _, _ in results if result is not None)
         timing = {
             "elapsed_ms": _elapsed_ms(started, self._clock()),
-            "statement_timeout_ms": int(self._statement_timeout_seconds * 1_000),
-            "total_timeout_ms": int(self._total_timeout_seconds * 1_000),
+            "statement_timeout_ms": int(policy.query_statement_seconds * 1_000),
+            "total_timeout_ms": int(policy.query_call_seconds * 1_000),
         }
         if len(reads) == 1:
             data = executed[0].tool_data().to_dict()
@@ -906,9 +944,16 @@ class DataQueryCombinedExecutor:
         self._clock = clock
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
+        try:
+            return await self._execute(request)
+        except Exception as error:
+            raise _with_job_offer(error, request.run_mode)
+
+    async def _execute(self, request: ToolExecution) -> ToolOutput:
         inputs = cast(tuple[Mapping[str, object], ...], request.arguments["inputs"])
+        policy = MODE_POLICIES[request.run_mode]
         started = self._clock()
-        deadline = started + DATA_QUERY_TOTAL_TIMEOUT_SECONDS
+        deadline = started + policy.query_call_seconds
         budget = _ReadBudget(
             COMBINED_QUERY_TOTAL_MAX_ROWS, COMBINED_QUERY_TOTAL_MAX_BYTES
         )
@@ -917,7 +962,7 @@ class DataQueryCombinedExecutor:
         # Python 3.11 never takes back) off this call's task, so
         # ``cancelling()`` below means only an outside cancellation.
         reading = asyncio.ensure_future(
-            self._read_groups(inputs, budget, deadline, attempts)
+            self._read_groups(inputs, budget, deadline, attempts, request.run_mode)
         )
         try:
             await reading
@@ -932,7 +977,7 @@ class DataQueryCombinedExecutor:
             read, grant, reasons = attempts[index]
             if read is None:
                 read, _, again = await self._read_input(
-                    inputs[index], budget, 1, deadline, beyond=grant
+                    inputs[index], budget, 1, deadline, request.run_mode, beyond=grant
                 )
                 if read is None:
                     raise _truncated(inputs[index], again or reasons)
@@ -989,10 +1034,8 @@ class DataQueryCombinedExecutor:
                 "tables_touched": tables_touched(names.items()),
                 "timing": {
                     "elapsed_ms": _elapsed_ms(started, self._clock()),
-                    "statement_timeout_ms": int(
-                        DATA_QUERY_STATEMENT_TIMEOUT_SECONDS * 1_000
-                    ),
-                    "total_timeout_ms": int(DATA_QUERY_TOTAL_TIMEOUT_SECONDS * 1_000),
+                    "statement_timeout_ms": int(policy.query_statement_seconds * 1_000),
+                    "total_timeout_ms": int(policy.query_call_seconds * 1_000),
                 },
             }
         )
@@ -1011,6 +1054,7 @@ class DataQueryCombinedExecutor:
         budget: _ReadBudget,
         deadline: float,
         attempts: _Attempts,
+        mode: RunMode,
     ) -> None:
         """Read each source's inputs in order, the sources at the same time."""
 
@@ -1024,7 +1068,7 @@ class DataQueryCombinedExecutor:
             for index in indexes:
                 waiting, ungranted = ungranted, ungranted - 1
                 attempts[index] = await self._read_input(
-                    inputs[index], budget, waiting, deadline
+                    inputs[index], budget, waiting, deadline, mode
                 )
 
         async with asyncio.TaskGroup() as group:
@@ -1037,6 +1081,7 @@ class DataQueryCombinedExecutor:
         budget: _ReadBudget,
         waiting: int,
         deadline: float,
+        mode: RunMode,
         beyond: tuple[int, int] | None = None,
     ) -> tuple[_InputRead | None, tuple[int, int], tuple[str, ...]]:
         """Read one input within its share; None when it did not fit.
@@ -1046,12 +1091,13 @@ class DataQueryCombinedExecutor:
         input that did not fit are dropped, never joined.
         """
 
+        policy = MODE_POLICIES[mode]
         remaining = deadline - self._clock()
         if remaining < _MIN_READ_SECONDS:
             raise DataQueryError(
                 "query_time_limit",
                 "The inputs exceeded the total read deadline of "
-                f"{DATA_QUERY_TOTAL_TIMEOUT_SECONDS:g} seconds.",
+                f"{policy.query_call_seconds:g} seconds.",
             )
         grant = budget.grant(waiting)
         rows, size = grant
@@ -1062,7 +1108,7 @@ class DataQueryCombinedExecutor:
         ):
             budget.settle(grant, (0, 0))
             return None, grant, ()
-        timeout = min(DATA_QUERY_STATEMENT_TIMEOUT_SECONDS, remaining)
+        timeout = min(policy.query_statement_seconds, remaining)
         used = (0, 0)
         try:
             began = self._clock()
@@ -1561,8 +1607,8 @@ def _query_declarations(
             inline_eligible=True,
             graph_v1_eligible=True,
             target_count_argument="resource_ids",
-            inline_max_targets=DATA_QUERY_MAX_RESOURCES,
-            graph_max_targets=16,
+            inline_max_targets=MODE_POLICIES[RunMode.CHAT].query_tables_per_call,
+            graph_max_targets=MODE_POLICIES[RunMode.JOB].query_tables_per_call,
         ),
     )
     alias_rule = {"type": "string", "pattern": r"^[a-z][a-z0-9_]{0,31}$"}

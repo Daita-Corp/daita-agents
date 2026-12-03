@@ -1,4 +1,9 @@
-"""Scheduled runs ask a person at the time before they write (invariant 5)."""
+"""Scheduled writes: refused at once today, receipted once when allowed.
+
+A routine cannot ask while it runs, so its writes are refused at once (D6).
+Grants at creation (home revision 5) will let them through the same receipt
+path, which the ``machine_runs_ask`` tests cover by letting the routine ask.
+"""
 
 from __future__ import annotations
 
@@ -50,10 +55,17 @@ from tests.support.native_writes import (
     response,
     scheduled_write_script,
 )
+from tests.support.run_modes import let_machine_runs_ask
 from tests.support.workspace import workspace_for
 from tests.support.write_database import Database
 
 pytestmark = [pytest.mark.acceptance, pytest.mark.integration]
+
+
+@pytest.fixture
+def machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    let_machine_runs_ask(monkeypatch)
+
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 NAME = "native-acceptance"
@@ -150,6 +162,7 @@ async def _result(harness: Any, routine_id: str) -> tuple[Any, Any, Any]:
         raise
 
 
+@pytest.mark.usefixtures("machine_runs_ask")
 async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -189,6 +202,7 @@ async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
         await remote.close()
 
 
+@pytest.mark.usefixtures("machine_runs_ask")
 async def test_waiting_for_an_approval_fails_at_once_when_the_run_ends_without_asking(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -204,6 +218,7 @@ async def test_waiting_for_an_approval_fails_at_once_when_the_run_ends_without_a
     assert time.monotonic() - started < 30
 
 
+@pytest.mark.usefixtures("machine_runs_ask")
 async def test_a_denied_scheduled_write_finishes_with_the_refusal_and_writes_nothing(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -228,54 +243,7 @@ async def test_a_denied_scheduled_write_finishes_with_the_refusal_and_writes_not
         await remote.close()
 
 
-async def test_an_unanswered_scheduled_write_expires_into_needs_you(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    harness, provider, db, _sent, routine_id = await _scheduled_write(
-        start_host, monkeypatch, interaction_expiry=timedelta(seconds=1)
-    )
-    await pending_interaction(harness.http, NAME, timeout=30)
-    remote, card, outcome = await _result(harness, routine_id)
-    try:
-        # Expiry interrupts the run; it never counts as a denial.
-        assert outcome.conclusion_state is OutcomeState.FAILED
-        assert card.column is WorkColumn.NEEDS_YOU
-        assert value(await harness.http.get(f"/v1/agents/{NAME}/interactions")) == ()
-        assert not db.rows and _inserts(db) == 0
-        assert await remote.list_effects() == ()
-        # The model was never asked to continue after the expired question.
-        assert len(provider.steps) == 1
-    finally:
-        await remote.close()
-
-
-async def test_a_scheduled_write_pending_when_the_host_restarts_never_writes_unasked(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    harness, provider, db, _sent, routine_id = await _scheduled_write(
-        start_host, monkeypatch, drain_seconds=0.2
-    )
-    await pending_interaction(harness.http, NAME, timeout=30)
-    # The host stops with the question open; the run cannot keep waiting.
-    await harness.stop()
-    assert not db.rows and _inserts(db) == 0
-    steps_at_stop = len(provider.steps)
-
-    restarted = await start_host(model=provider, root=harness.root)
-    remote, card, outcome = await _result(restarted, routine_id)
-    try:
-        # Questions live in host memory: the restarted host has none, and the
-        # interrupted occurrence needs a person rather than writing unasked.
-        assert value(await restarted.http.get(f"/v1/agents/{NAME}/interactions")) == ()
-        assert card.column is WorkColumn.NEEDS_YOU
-        assert outcome.conclusion_state is OutcomeState.FAILED
-        assert not db.rows and _inserts(db) == 0
-        assert await remote.list_effects() == ()
-        assert len(provider.steps) == steps_at_stop
-    finally:
-        await remote.close()
-
-
+@pytest.mark.usefixtures("machine_runs_ask")
 async def test_a_host_killed_after_a_scheduled_write_dispatches_never_replays_it(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -371,6 +339,24 @@ async def test_a_host_killed_after_a_scheduled_write_dispatches_never_replays_it
         await remote.close()
 
 
+async def test_a_scheduled_write_is_refused_at_once_with_no_card_or_notification(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, provider, db, sent, routine_id = await _scheduled_write(
+        start_host, monkeypatch
+    )
+    remote, card, outcome = await _result(harness, routine_id)
+    try:
+        assert card.column is WorkColumn.NEEDS_YOU
+        assert outcome.conclusion_state is OutcomeState.FAILED
+        assert value(await harness.http.get(f"/v1/agents/{NAME}/interactions")) == ()
+        assert sent.texts() == []
+        assert not db.rows and _inserts(db) == 0
+        assert await remote.list_effects() == ()
+    finally:
+        await remote.close()
+
+
 async def test_library_mode_without_an_approval_handler_refuses_a_scheduled_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -418,7 +404,7 @@ async def test_library_mode_without_an_approval_handler_refuses_a_scheduled_writ
             return deliveries[0] if deliveries else None
 
         delivery = await bounded(delivered, timeout=30)
-        assert "refused (approval_required)" in delivery.conclusion_preview
+        assert "approval_unavailable" in delivery.conclusion_preview
         assert not db.rows and _inserts(db) == 0
         assert await agent.list_effects() == ()
         assert approvals == []

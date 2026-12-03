@@ -226,9 +226,11 @@ Detaching the source removes its scopes and credential, not database grants.
 
 ## Routines and jobs
 
-A routine occurrence or job run writes exactly as a foreground run does: one call, one
-approval at the time (the card names the routine or job), the same recheck and receipt.
-There is no standing permission to write without asking.
+A routine occurrence or job run cannot write: nobody can approve while it runs, so
+the write is refused at once with `approval_unavailable` and no card opens. The job
+waits as Needs you; the routine occurrence fails. There is no standing permission to
+write without asking; permissions granted at creation are planned for a later home
+revision.
 
 The full request's classification must fit the source's: higher-classified context
 cannot be stored in a lower-classified source merely because columns are writable.

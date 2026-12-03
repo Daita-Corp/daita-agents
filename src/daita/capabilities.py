@@ -26,6 +26,7 @@ from .llm.models import (
     ToolResultRefs,
     tool_result_refs,
 )
+from .run_modes import RunMode, query_times
 from .scope import (
     RESOURCE_REF_PREFIX,
     SOURCE_REF_PREFIX,
@@ -102,11 +103,11 @@ class ExecutionPreference(str, Enum):
 
 
 class CallTargetLane(str, Enum):
-    """Which enforced per-call target ceiling governs one run's calls.
+    """Which enforced per-call limits govern one run's calls.
 
-    Foreground user calls are bounded by the inline ceiling; job runs and
-    sub-runs by the job ceiling (the policy's ``graph_*`` fields). The runtime
-    maps each run origin to at most one lane.
+    Chat and one-shot calls are bounded by the inline ceiling; jobs, sub-runs
+    and routines by the job ceiling (the policy's ``graph_*`` fields) and the
+    run-mode table's machine query times. The runtime maps each mode to one lane.
     """
 
     FOREGROUND = "foreground"
@@ -127,10 +128,6 @@ class ExecutionAdmissionPolicy:
     target_count_argument: str | None
     inline_max_targets: int
     graph_max_targets: int
-    inline_max_wall_seconds: int = 30
-    graph_max_wall_seconds: int = 300
-    inline_max_result_bytes: int = 64 * 1024
-    graph_max_result_bytes: int = 64 * 1024
     synchronous_only: bool = True
 
     def __post_init__(self) -> None:
@@ -144,10 +141,6 @@ class ExecutionAdmissionPolicy:
         for value, name in (
             (self.inline_max_targets, "inline target ceiling"),
             (self.graph_max_targets, "graph target ceiling"),
-            (self.inline_max_wall_seconds, "inline wall-time ceiling"),
-            (self.graph_max_wall_seconds, "graph wall-time ceiling"),
-            (self.inline_max_result_bytes, "inline result ceiling"),
-            (self.graph_max_result_bytes, "graph result ceiling"),
         ):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} is invalid")
@@ -1967,10 +1960,6 @@ def capability_contract_digest(
                     "target_count_argument": capability.execution_admission_policy.target_count_argument,
                     "inline_max_targets": capability.execution_admission_policy.inline_max_targets,
                     "graph_max_targets": capability.execution_admission_policy.graph_max_targets,
-                    "inline_max_wall_seconds": capability.execution_admission_policy.inline_max_wall_seconds,
-                    "graph_max_wall_seconds": capability.execution_admission_policy.graph_max_wall_seconds,
-                    "inline_max_result_bytes": capability.execution_admission_policy.inline_max_result_bytes,
-                    "graph_max_result_bytes": capability.execution_admission_policy.graph_max_result_bytes,
                     "synchronous_only": capability.execution_admission_policy.synchronous_only,
                 }
             }
@@ -2186,6 +2175,8 @@ class ToolExecution:
     execution_scope: ExecutionScope | None = None
     caller_principal_verified: bool = True
     provenance: CallProvenance = CallProvenance()
+    # The run's mode; executors read their per-mode limits from it.
+    run_mode: RunMode = RunMode.CHAT
     # The preflight a person approved and the runtime rechecked; set only for
     # the dispatch of a side effect, so the executor binds what was reviewed.
     approved_preflight: FrozenJsonObject | None = None
@@ -2912,6 +2903,12 @@ class CapabilityRegistry:
             for capability_id, note in view.route_notes
             if capability_id in admitted_ids
         )
+        if lane is CallTargetLane.JOB:
+            # Descriptions state chat's query times; jobs and routines get theirs.
+            for unit in ("statement", "input"):
+                description = description.replace(
+                    query_times(RunMode.CHAT, unit), query_times(RunMode.JOB, unit)
+                )
         policy = capability.execution_admission_policy
         sentence = None if policy is None else policy.limits_sentence(lane)
         if sentence is not None:

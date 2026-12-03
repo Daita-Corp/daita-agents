@@ -70,6 +70,14 @@ class AgentEvent:
         _validate_data(data)
         object.__setattr__(self, "data", data)
 
+    @property
+    def started_by_person(self) -> bool:
+        """True for a chat or one-shot run; False for a job or routine run."""
+
+        from .loop.models import USER_ORIGINS  # loop imports this module
+
+        return self.run_origin in USER_ORIGINS
+
 
 class AgentObserver(Protocol):
     """Synchronous observer that must return promptly."""

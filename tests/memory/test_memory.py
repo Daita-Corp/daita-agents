@@ -359,7 +359,7 @@ async def test_injected_memory_cannot_create_a_tool_or_bypass_runtime_validation
     assert tool_result.is_error is True
     error = tool_result.output["error"]
     assert isinstance(error, Mapping)
-    assert error["code"] == "approval_required"
+    assert error["code"] == "approval_unavailable"
 
 
 async def test_direct_reads_and_writes_make_no_model_calls_or_observer_events(tmp_path):

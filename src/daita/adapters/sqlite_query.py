@@ -34,6 +34,7 @@ from ..domains.data.export_capabilities import (
 from ..domains.data.results import project_result_rows
 from ..domains.data.sql import CheckedRead, denied_relations, sqlite_identifier_key
 from ..errors import DaitaError
+from ..run_modes import MAX_QUERY_STATEMENT_SECONDS
 from ..storage.sqlite_records import (
     SourcePermissionStateError,
     SourceReadMode,
@@ -56,7 +57,7 @@ WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
 ORDER BY name LIMIT 10000"""
 
 _DEFAULT_STATEMENT_TIMEOUT_SECONDS = 5.0
-_MAX_STATEMENT_TIMEOUT_SECONDS = 60.0
+_MAX_STATEMENT_TIMEOUT_SECONDS = MAX_QUERY_STATEMENT_SECONDS
 
 
 class SQLiteQueryError(DaitaError):
@@ -236,7 +237,10 @@ class SQLiteQueryBackend:
             else float(timeout_seconds)
         )
         if not 0 < statement_timeout <= _MAX_STATEMENT_TIMEOUT_SECONDS:
-            raise ValueError("timeout_seconds must be from 0 through 60")
+            raise ValueError(
+                "timeout_seconds must be from 0 through "
+                f"{_MAX_STATEMENT_TIMEOUT_SECONDS:g}"
+            )
         configured_path, _registration = await self._admit(agent_id, source_id, read)
         path = _regular_unaliased_path(configured_path)
         columns, rows = await _run_query(

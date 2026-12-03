@@ -237,6 +237,7 @@ from ..loop.models import (
     LoopLimits,
     RunInput,
     RunOrigin,
+    RunStartEnvelope,
     Transcript,
 )
 from ..loop.session import (
@@ -276,6 +277,7 @@ from ..routines.models import (
 )
 from ..routines.owner import PreparedRoutine, RoutineOwner
 from ..routines.supervisor import RoutineSupervisor
+from ..run_modes import MODE_POLICIES
 from ..scope import (
     EffectiveSourceScope,
     resolve_effective_source_scope,
@@ -895,7 +897,7 @@ class EmbeddedAgent:
         model_profile: ModelProfile | None = None,
         context_builder: ContextBuilder | None = None,
         tools: ToolRuntime | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -1051,7 +1053,7 @@ class EmbeddedAgent:
         model_profile: ModelProfile | None = None,
         context_builder: ContextBuilder | None = None,
         tools: ToolRuntime | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -1098,7 +1100,8 @@ class EmbeddedAgent:
             model = None
             model_profile = None
             model_route = None
-            limits = limit_override or LoopLimits()
+            # Resolved against the saved configuration once the home is open.
+            limits = LoopLimits()
         _validate_custom_loop(model, model_profile, context_builder, tools)
         (home, writer_lock), cancelled = await _await_sync_completion(
             lambda: _admit_agent_home(name, root, False)
@@ -1251,7 +1254,7 @@ class EmbeddedAgent:
         config: AgentConfig | None = None,
         model: ModelProvider | None = None,
         model_profile: ModelProfile | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -2116,7 +2119,10 @@ class EmbeddedAgent:
             options = RunSessionOptions(
                 requester=requester, stop_after_input_tokens=stop_after_input_tokens
             )
-            deadline = asyncio.get_running_loop().time() + limits.max_wall_time_seconds
+            run_seconds = MODE_POLICIES[run_input.mode].wall_seconds(
+                limits.max_wall_time_seconds
+            )
+            deadline = asyncio.get_running_loop().time() + run_seconds
 
             async def execute(
                 lease: AdmissionLease | None, until: float
@@ -2134,15 +2140,7 @@ class EmbeddedAgent:
                     predecessor=predecessor,
                 )
                 prepared = await loop.prepare(session)
-                try:
-                    return await loop.run(session.with_prepared(prepared))
-                except asyncio.CancelledError:
-                    executing = asyncio.current_task()
-                    if executing is None or executing.cancelling():
-                        raise
-                    # An unanswered approval interrupted the run, not the job:
-                    # the supervisor reads the exit the loop recorded.
-                    return await store.result(run_input.id)
+                return await loop.run(session.with_prepared(prepared))
 
             if not main:
                 # A sub-run runs inside its main run's admission and deadline.
@@ -2157,7 +2155,7 @@ class EmbeddedAgent:
                     run_input.id,
                     conversation_id=conversation_id,
                     absolute_deadline=deadline,
-                    run_seconds=limits.max_wall_time_seconds,
+                    run_seconds=run_seconds,
                 )
             except TimeoutError:
                 return None
@@ -2209,12 +2207,16 @@ class EmbeddedAgent:
                 return None
             async with _source_snapshot(store, identity.id):
                 run_input = await capability_runtime.freeze_source_scope(run_input)
-            deadline = asyncio.get_running_loop().time() + limits.max_wall_time_seconds
+            run_seconds = MODE_POLICIES[run_input.mode].wall_seconds(
+                limits.max_wall_time_seconds
+            )
+            # Waiting for a slot is bounded but does not use the run's time.
             lease = await admission_coordinator.admit_execution(
                 WorkloadClass.ROUTINE,
                 run_input.id,
                 conversation_id=run_input.conversation_id or run_input.id,
-                absolute_deadline=deadline,
+                absolute_deadline=asyncio.get_running_loop().time() + run_seconds,
+                run_seconds=run_seconds,
             )
             async with lease:
                 # A routine is self-contained. The conversation owns its inbox
@@ -2237,7 +2239,7 @@ class EmbeddedAgent:
                         run_input,
                         predecessor=predecessor,
                     ),
-                    absolute_deadline=deadline,
+                    absolute_deadline=lease.absolute_deadline,
                     cancellation=lease.cancellation,
                     options=RunSessionOptions(requester=routine.title),
                     admission_lease=lease,
@@ -2259,19 +2261,10 @@ class EmbeddedAgent:
                 )
                 if bound is None:
                     return None
-                try:
-                    return await loop.run(
-                        session.with_prepared(prepared),
-                        prior_messages=prior_messages,
-                    )
-                except asyncio.CancelledError:
-                    executing = asyncio.current_task()
-                    if executing is None or executing.cancelling():
-                        raise
-                    # An unanswered approval interrupted the run, not the
-                    # supervisor: finish the occurrence from the exit the loop
-                    # recorded so it shows as Needs you.
-                    return await store.result(run_input.id)
+                return await loop.run(
+                    session.with_prepared(prepared),
+                    prior_messages=prior_messages,
+                )
 
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,
@@ -2589,6 +2582,7 @@ class EmbeddedAgent:
         source_scope_ids: tuple[str, ...] = (),
         files_only: bool = False,
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         result = await self._run(
             message,
@@ -2596,6 +2590,7 @@ class EmbeddedAgent:
             source_scope_ids=source_scope_ids,
             files_only=files_only,
             caller_principal_id=caller_principal_id,
+            unattended=unattended,
         )
         try:
             for _ in range(_MAX_CONNECT_CONTINUATIONS):
@@ -2613,6 +2608,7 @@ class EmbeddedAgent:
                     ),
                     files_only=False,
                     caller_principal_id=caller_principal_id,
+                    unattended=unattended,
                 )
         finally:
             self._connected_in_run.pop(result.run_id, None)
@@ -2625,6 +2621,7 @@ class EmbeddedAgent:
         conversation_id: str | None = None,
         source_scope_ids: tuple[str, ...] = (),
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         """Run one explicit user-authorized foreground learning action."""
 
@@ -2634,6 +2631,7 @@ class EmbeddedAgent:
             source_scope_ids=source_scope_ids,
             explicit_learning=True,
             caller_principal_id=caller_principal_id,
+            unattended=unattended,
         )
 
     async def _run(
@@ -2648,9 +2646,19 @@ class EmbeddedAgent:
         evidence: RunSessionEvidence | None = None,
         one_time_artifact_destinations: tuple[ArtifactDestinationGrant, ...] = (),
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         if not isinstance(message, str) or not message.strip():
             raise ValueError("message must be a non-empty string")
+        if not isinstance(unattended, bool):
+            raise TypeError("unattended must be bool")
+        # The entry point declares a one-shot run; without a handler nobody can
+        # answer, so the run is one-shot too.
+        origin = (
+            RunOrigin.ONE_SHOT
+            if unattended or self._approval_handler is None
+            else RunOrigin.USER
+        )
         principal_id = self._resolve_caller_principal(caller_principal_id)
         if not isinstance(source_scope_ids, tuple) or any(
             not isinstance(item, str) or not item.strip() for item in source_scope_ids
@@ -2720,6 +2728,7 @@ class EmbeddedAgent:
                     not self._hosted or caller_principal_id is not None
                 ),
                 message=message.strip(),
+                start=RunStartEnvelope.user(message.strip(), origin),
                 created_at=self._clock(),
                 conversation_id=resolved_conversation,
                 source_scope_ids=source_scope_ids,

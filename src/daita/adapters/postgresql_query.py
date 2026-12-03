@@ -36,6 +36,7 @@ from ..domains.data.results import project_result_rows
 from ..domains.data.sql import CheckedRead, denied_relations, resource_id_in_scope
 from ..errors import DaitaError, ErrorRetryability
 from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
+from ..run_modes import MAX_QUERY_STATEMENT_SECONDS
 from ..security import SecretProvider, SecretReference, default_secret_provider
 from ..storage.sqlite_records import (
     SourcePermissionStateError,
@@ -776,9 +777,14 @@ class PostgreSQLQueryBackend:
     ) -> PostgreSQLReadResult:
         statement_timeout = self._statement_timeout_seconds
         if timeout_seconds is not None:
-            if not 0 < float(timeout_seconds) <= 60:
-                raise ValueError("timeout_seconds must be from 0 through 60")
-            statement_timeout = min(statement_timeout, float(timeout_seconds))
+            if not 0 < float(timeout_seconds) <= MAX_QUERY_STATEMENT_SECONDS:
+                raise ValueError(
+                    "timeout_seconds must be from 0 through "
+                    f"{MAX_QUERY_STATEMENT_SECONDS:g}"
+                )
+            # The caller's per-mode limit governs; the configured time is the
+            # default for reads that state none.
+            statement_timeout = float(timeout_seconds)
         if (
             not isinstance(max_rows, int)
             or isinstance(max_rows, bool)

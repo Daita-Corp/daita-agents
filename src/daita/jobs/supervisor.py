@@ -40,6 +40,7 @@ from ..loop.models import (
     Transcript,
 )
 from ..observation import SupervisorStatus
+from ..run_modes import APPROVAL_UNAVAILABLE, IDLE_TIMEOUT
 from ..storage.errors import StorageError, StorageUnavailableError
 from ..storage.sqlite_records import (
     MAX_UNEXPECTED_FAILURES,
@@ -48,9 +49,9 @@ from ..storage.sqlite_records import (
     unexpected_is_retryable,
 )
 from .models import (
+    APPROVAL_REFUSED_QUESTION,
     INTERRUPTED_BY_RESTART,
     JOB_CONTEXT_THRESHOLD,
-    UNANSWERED_APPROVAL_QUESTION,
     UNCERTAIN_WRITE_QUESTION,
     Delegation,
     DelegationState,
@@ -77,6 +78,7 @@ _CONTINUE_REASONS = frozenset(
     {
         "step_limit_reached",
         "wall_time_exhausted",
+        IDLE_TIMEOUT,
         "token_limit_reached",
         "token_budget_insufficient",
         # A stalled provider is transient; the job's run limit bounds retries.
@@ -662,9 +664,9 @@ def _outcome(
     if result.kind is LoopExitKind.MACHINE_TERMINATED:
         # ask_user already holds the job; a full context continues it.
         return None, None, None
-    if result.kind is LoopExitKind.INTERRUPTED:
-        # Only an unanswered approval interrupts a run that is not cancelled.
-        return JobState.WAITING_FOR_YOU, UNANSWERED_APPROVAL_QUESTION, None
+    if result.reason == APPROVAL_UNAVAILABLE:
+        # The run refused an approval at once; a person decides what next.
+        return JobState.WAITING_FOR_YOU, APPROVAL_REFUSED_QUESTION, None
     if result.reason in _CONTINUE_REASONS:
         return None, None, None
     if result.reason == ProviderErrorCode.RATE_LIMIT_ERROR.value:

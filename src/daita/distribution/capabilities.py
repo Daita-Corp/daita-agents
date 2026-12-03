@@ -21,7 +21,7 @@ from ..capabilities import (
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
-from ..loop.models import RunInput, RunOrigin
+from ..loop.models import USER_ORIGINS, RunInput
 from .models import (
     MAX_DELIVERY_LIST_PAGE_SIZE,
     delivery_inspection_projection,
@@ -132,7 +132,7 @@ class DistributionCapabilityDomain:
         return self._declarations
 
     async def project(self, run: RunInput) -> tuple[str, ...]:
-        if run.agent_id != self._owner.agent_id or run.origin is not RunOrigin.USER:
+        if run.agent_id != self._owner.agent_id or run.origin not in USER_ORIGINS:
             return ()
         return tuple(item.name for item in self._views)
 
@@ -154,7 +154,7 @@ class DistributionCapabilityDomain:
         request_sensitivity: ModelSensitivity,
     ) -> FrozenJsonObject:
         del call, capability, request_sensitivity
-        if run.agent_id != self._owner.agent_id or run.origin is not RunOrigin.USER:
+        if run.agent_id != self._owner.agent_id or run.origin not in USER_ORIGINS:
             raise ValueError("distribution_foreground_required")
         return arguments
 

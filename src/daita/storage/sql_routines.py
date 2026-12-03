@@ -39,7 +39,6 @@ from ..routines.models import (
     MAX_ROUTINE_CONSECUTIVE_FAILURES,
     MAX_SCHEDULED_ROUTINES_PER_AGENT,
     ROUTINE_CLAIM_LEASE_SECONDS,
-    ROUTINE_FAILURE_LIMIT,
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
     RoutineOccurrence,
@@ -56,6 +55,7 @@ from ..routines.schedule import (
     scheduled_slot_key,
     select_due_slot,
 )
+from ..run_modes import ROUTINE_FAILURE_LIMIT
 from .sql_connection import SQLConnection
 from .sql_deliveries import reserve_delivery_slot
 from .sqlite_codecs import (
@@ -1117,8 +1117,19 @@ def finalize_occurrence(
         following = routine.next_due_at
     else:
         following = next_slot(routine.schedule, after=current.scheduled_for)
+        overlapped = 0
         while following is not None and following <= finalized_at:
+            # This occurrence was still running at that time: skip it.
+            overlapped += 1
             following = next_slot(routine.schedule, after=following)
+        if overlapped:
+            # Reported, not stored: a durable count needs a home revision.
+            _logger.warning(
+                "routine %s was still running at %d of its scheduled times; "
+                "skipped them",
+                routine.routine_id,
+                overlapped,
+            )
     # A quota rejection is the provider's pause, not the routine failing;
     # the supervisor holds new claims until the quota window passes.
     failures = (

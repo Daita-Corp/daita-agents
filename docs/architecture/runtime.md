@@ -28,7 +28,11 @@ were used keep its run-local handles. Code that reads call arguments uses the ex
 public `Agent.tool_evidence`), never per-reader re-resolution;
 `tests/architecture` enforces this.
 
-Outer step, wall-time, token, and estimated-cost limits bound the loop. Every
+Outer step, wall-time, token, and estimated-cost limits bound the loop. A run's
+mode (`run_modes.RunMode`, from its stored origin) sets its time:
+chat and one-shot runs use the configured wall time; job and routine runs have
+a fixed total, end as `idle_timeout` when one model call or tool batch makes no
+progress for the idle limit, and tell the model the time left at 80%. Every
 requested tool call receives exactly one result in call order, including when
 independent reads execute concurrently or another call fails.
 
@@ -273,9 +277,12 @@ domain.
 
 External native data effects and admitted external actions declare an
 `EffectReceiptPolicy`. Effect-free and local management capabilities cannot use
-it. Every effect, in a foreground or a machine run, asks a person at the time
-through the agent's `ApprovalHandler`; a run with no handler refuses the effect
-with `approval_required`. There are no standing grants: a capability declares
+it. Every effect asks a person at the time through the agent's
+`ApprovalHandler`, and only a chat run can ask (`run_modes.MODE_POLICIES`).
+One-shot, job and routine runs, and a chat run with no handler, refuse the
+effect at once with `approval_unavailable` and open no card; a job or routine
+run then ends, so the job waits as Needs you and the occurrence fails. There are
+no standing grants: a capability declares
 no unattended eligibility, and scheduled and job runs may use every capability
 except the exclusion list in `hosting/embedded.py` (routine and job management;
 local computer files are outside their scope). Older run scopes and receipts may

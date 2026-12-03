@@ -58,6 +58,7 @@ from daita.loop.models import (
     RunOrigin,
     RunStartEnvelope,
 )
+from daita.run_modes import MODE_POLICIES, RunMode
 from tests.support.capability_runtime import frozen_execution_bindings
 from tests.support.checked_read import checked_read
 from tests.support.distribution import inbox_distribution_plan
@@ -876,3 +877,64 @@ def test_result_projection_keeps_only_whole_rows_within_the_byte_limit(slack: in
     assert projection.returned_rows == kept
     assert projection.utf8_bytes == len(canonical_json(list(rows[:kept])))
     assert projection.truncation_reasons == ("row_limit", "byte_limit")
+
+
+def _mode_query(mode: RunMode) -> ToolExecution:
+    return ToolExecution(
+        run_id="run-relational",
+        call_id="call-sqlite",
+        capability_id=DATA_QUERY_CAPABILITY_ID,
+        arguments={
+            "source_id": "source-sqlite",
+            "resource_ids": ("resource-sqlite",),
+            "sql": "SELECT id FROM items",
+            "_adapter_id": "sqlite",
+            "_reads": (_prepared_read("resource-sqlite"),),
+        },
+        run_mode=mode,
+    )
+
+
+@pytest.mark.parametrize("mode", tuple(RunMode))
+async def test_each_run_mode_reads_with_its_own_query_limits(mode: RunMode) -> None:
+    timeouts: list[object] = []
+
+    class Timed(_ReadBackend):
+        async def execute_read(self, **arguments: object):
+            timeouts.append(arguments["timeout_seconds"])
+            return await super().execute_read(**arguments)
+
+    executor = DataQueryExecutor("agent-relational", {"sqlite": Timed("sqlite")})
+
+    output = await executor.execute(_mode_query(mode))
+
+    policy = MODE_POLICIES[mode]
+    (timeout,) = timeouts
+    assert timeout == pytest.approx(policy.query_statement_seconds, abs=1.0)
+    timing = output.data["timing"]
+    assert isinstance(timing, Mapping)
+    assert timing["statement_timeout_ms"] == int(policy.query_statement_seconds * 1_000)
+    assert timing["total_timeout_ms"] == int(policy.query_call_seconds * 1_000)
+    # Rows and bytes the model sees are the same in every mode.
+    assert output.data["row_limit"] == 100
+    assert output.data["byte_limit"] == 16_384
+
+
+@pytest.mark.parametrize("mode", tuple(RunMode))
+async def test_only_a_chat_query_out_of_time_suggests_a_background_job(
+    mode: RunMode,
+) -> None:
+    class Slow(_ReadBackend):
+        async def execute_read(self, **arguments: object):
+            raise SQLiteQueryError("sqlite_query_timeout", "The read timed out.")
+
+    executor = DataQueryExecutor("agent-relational", {"sqlite": Slow("sqlite")})
+
+    with pytest.raises(SQLiteQueryError) as raised:
+        await executor.execute(_mode_query(mode))
+
+    recovery = (getattr(raised.value, "details", None) or {}).get("recovery")
+    offers_job = isinstance(recovery, Mapping) and (
+        recovery.get("tool_name") == "job_start"
+    )
+    assert offers_job is (mode is RunMode.CHAT)

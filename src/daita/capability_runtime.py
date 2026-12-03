@@ -133,6 +133,7 @@ from .llm.models import (
     tool_result_refs,
 )
 from .loop.models import (
+    USER_ORIGINS,
     LoopLimits,
     RunInput,
     RunOrigin,
@@ -142,6 +143,12 @@ from .loop.models import (
 )
 from .loop.session import RunCancellationToken, RunSession
 from .observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
+from .run_modes import (
+    APPROVAL_UNAVAILABLE,
+    MODE_POLICIES,
+    RunMode,
+    approval_refusal,
+)
 from .scope import EffectiveSourceScope
 
 if TYPE_CHECKING:
@@ -581,20 +588,18 @@ class _ToolOutcomeUnknown(RuntimeError):
     pass
 
 
-def call_target_lane(origin: RunOrigin) -> CallTargetLane | None:
-    """Return the per-call target lane a run origin is held to.
+def call_target_lane(mode: RunMode) -> CallTargetLane:
+    """Return the per-call target lane a run mode is held to.
 
     Enforcement and every model-facing limit text read the lane through this
     one mapping, so a run is shown exactly the ceiling that admits its calls.
-    Foreground user calls use the inline ceiling, job runs and sub-runs the job
-    ceiling; other machine origins carry no per-call target ceiling.
+    Chat and one-shot calls use the inline ceiling; jobs and routines the
+    machine ceiling, which the run-mode table sets for both.
     """
 
-    if origin is RunOrigin.USER:
+    if mode in (RunMode.CHAT, RunMode.ONE_SHOT):
         return CallTargetLane.FOREGROUND
-    if origin in {RunOrigin.JOB, RunOrigin.JOB_SUBRUN}:
-        return CallTargetLane.JOB
-    return None
+    return CallTargetLane.JOB
 
 
 def _require_call_target_ceiling(
@@ -1033,7 +1038,7 @@ class CapabilityRuntime:
                 maximum_catalog_bytes=self._limits.max_run_tool_catalog_bytes,
             )
         catalog_digest = _sha256_digest(catalog_material)
-        lane = call_target_lane(run.origin)
+        lane = call_target_lane(run.mode)
         pinned_entries = tuple(
             entry for entry in entries if entry.load_mode is ToolLoadMode.PINNED
         )
@@ -1272,7 +1277,7 @@ class CapabilityRuntime:
             lane=projection.call_target_lane,
         )
         if (
-            projection.call_target_lane is not call_target_lane(run.origin)
+            projection.call_target_lane is not call_target_lane(run.mode)
             or projection.loaded_entries != loaded
             or projection.activation_digest != activation_digest
             or projection.transcript_digest != transcript_digest
@@ -2420,7 +2425,7 @@ class CapabilityRuntime:
                 if session is None
                 else session.options.execution_preference
             )
-            if run.origin is RunOrigin.USER:
+            if run.origin in USER_ORIGINS:
                 policy = capability.execution_admission_policy
                 if policy is not None:
                     admission_error = policy.admission_error(arguments, preference)
@@ -2449,7 +2454,7 @@ class CapabilityRuntime:
             else:
                 _require_call_target_ceiling(
                     capability.execution_admission_policy,
-                    call_target_lane(run.origin),
+                    call_target_lane(run.mode),
                     arguments,
                 )
             arguments = await _domain_prepare_call(
@@ -2480,6 +2485,7 @@ class CapabilityRuntime:
                 caller_principal_id=run.caller_principal_id,
                 caller_principal_verified=run.caller_principal_verified,
                 execution_scope=run.execution_scope,
+                run_mode=run.mode,
                 arguments=arguments,
                 conversation_id=run.conversation_id or run.id,
                 source_scope=run.resolved_source_scope,
@@ -2665,6 +2671,7 @@ class CapabilityRuntime:
             caller_principal_id=run.caller_principal_id,
             caller_principal_verified=run.caller_principal_verified,
             execution_scope=run.execution_scope,
+            run_mode=run.mode,
             arguments=arguments,
             conversation_id=run.conversation_id or run.id,
             source_scope=run.resolved_source_scope,
@@ -2888,19 +2895,25 @@ class CapabilityRuntime:
             self._validate_effect_plan(run, capability, domain, plan)
         approval_secret: str | None = None
         if plan.approval_required:
-            if self._approval_handler is None:
+            mode = run.mode
+            if not MODE_POLICIES[mode].asks_person or self._approval_handler is None:
+                # Nobody can answer: refuse now, never open a card that waits
+                # while the run's clock runs. A job or routine run then ends, so
+                # its outcome says so; other runs go on and report the refusal.
+                if session is not None and mode in (RunMode.JOB, RunMode.ROUTINE):
+                    session.evidence.approval_refused = True
                 return (
                     _error(
                         call,
-                        "approval_required",
-                        "This side effect requires an approval handler.",
+                        APPROVAL_UNAVAILABLE,
+                        approval_refusal(mode),
                         recovery_details(
                             ToolRecovery(
-                                RecoveryKind.REQUIRES_HUMAN_PERMISSION,
-                                "A person must approve this action; no approval "
-                                "path exists in this run.",
+                                RecoveryKind.TERMINAL,
+                                "Report that the action needs a person's approval "
+                                "in a chat run; do not retry it in this run.",
                             ),
-                            {"capability_id": capability.id},
+                            {"capability_id": capability.id, "run_mode": mode.value},
                         ),
                     ),
                     None,
@@ -3308,7 +3321,8 @@ class CapabilityRuntime:
             raise ValueError(
                 "receipt-bearing effects require a canonical domain intent"
             )
-        # Every run, foreground or machine, asks a person at the time (invariant 5).
+        # Every effect is approved by a person at the time (invariant 5); runs
+        # whose mode cannot ask refuse before this point.
         if not plan.approval_required:
             raise ValueError("external effects require exact per-call approval")
 

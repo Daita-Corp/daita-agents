@@ -378,8 +378,8 @@ expands views to their base tables.
 operations, insert and update columns and a row limit, and reads no catalog.
 Receipts from the removed tools (`data.update_rows`, `data.upsert_rows`) still decode, list
 and resolve.
-A native write in a scheduled or job run asks a person at the time, exactly as a
-foreground write does; the card carries the routine or job title. Full request
+A native write in a scheduled or job run is refused at once
+(`approval_unavailable`): nobody can approve while it runs. Full request
 sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
 a statement's own `RETURNING`, chunking, automatic retry and replay are not supported.
 

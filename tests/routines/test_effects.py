@@ -53,7 +53,14 @@ from tests.support.capability_runtime import (
     machine_scope_builder,
     presentation_metadata,
 )
+from tests.support.run_modes import let_machine_runs_ask
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 class _Context:

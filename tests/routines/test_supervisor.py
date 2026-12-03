@@ -31,6 +31,7 @@ from daita.routines.models import (
 )
 from daita.routines.owner import RoutineOwner
 from daita.routines.supervisor import RoutineSupervisor
+from daita.run_modes import APPROVAL_UNAVAILABLE, ROUTINE_FAILURE_LIMIT
 from daita.storage.errors import StorageUnavailableError
 from daita.storage.sqlite import SQLiteStateStore
 from tests.routines._supervisor_support import _ids
@@ -726,3 +727,137 @@ async def test_recovery_finishes_exhausted_or_unstarted_occurrence_without_repla
     finally:
         await supervisor.close()
         await store.close()
+
+
+async def _run_occurrences(
+    tmp_path,
+    result_for,
+    clock: list[datetime],
+    count: int,
+) -> tuple[ScheduledRoutine, list[RoutineOccurrence]]:
+    """Run ``count`` occurrences in turn; each run ends as ``result_for`` says."""
+
+    store = await SQLiteStateStore.open(tmp_path / "state.db")
+    await _seed_conversation(store)
+    admitted = await store.admit_scheduled_routine(_routine())
+    distribution = DistributionOwner(agent_id="agent-1", store=store)
+    artifacts = await AgentHomeArtifactStore.open(
+        agent_id="agent-1", agent_home=tmp_path, registry=store
+    )
+
+    async def execute(occurrence: RoutineOccurrence, run: RunInput) -> LoopExit:
+        assert run.execution_scope is not None
+        bound = await store.bind_routine_occurrence_run(
+            "agent-1",
+            occurrence.occurrence_id,
+            claim_token=cast(str, occurrence.claim_token),
+            run_id=run.id,
+            execution_scope=run.execution_scope,
+            bound_at=clock[0],
+        )
+        assert bound is not None
+        await store.start(run)
+        await store.append(run.id, run.start_message())
+        result = result_for(run)
+        if result.kind is LoopExitKind.COMPLETED:
+            await store.complete(
+                result,
+                CanonicalMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=(TextBlock(cast(str, result.final_text)),),
+                ),
+            )
+        else:
+            await store.finish(result)
+        return result
+
+    supervisor = RoutineSupervisor(
+        agent_id="agent-1",
+        store=store,
+        owner=cast(RoutineOwner, _Owner()),
+        runtime=cast(CapabilityRuntime, _UnusedRuntime()),
+        distribution=distribution,
+        artifacts=artifacts,
+        execute_run=execute,
+        machine_scope=_SCOPE,
+        model_routes=("mock",),
+        per_run_max_tokens=1_000,
+        per_run_max_cost_usd=Decimal("0.10"),
+        clock=lambda: clock[0],
+        id_factory=_ids(),
+        poll_seconds=0.02,
+    )
+    terminals: list[RoutineOccurrence] = []
+    try:
+        await supervisor.start()
+        while True:
+            occurrence_id = await _wait_for_occurrence_id(store, admitted.routine_id)
+            if terminals and occurrence_id == terminals[-1].occurrence_id:
+                await asyncio.sleep(0.01)
+                continue
+            terminals.append(await _wait_for_terminal(store, occurrence_id))
+            persisted = await store.load_scheduled_routine(
+                "agent-1", admitted.routine_id
+            )
+            assert persisted is not None
+            if len(terminals) == count or persisted.next_due_at is None:
+                return persisted, terminals
+            # Move to the next slot so the supervisor claims it.
+            clock[0] = max(clock[0], persisted.next_due_at)
+            supervisor.wake()
+    finally:
+        await supervisor.close()
+        await store.close()
+
+
+def _exit(run: RunInput, kind: LoopExitKind, reason: str, at: datetime) -> LoopExit:
+    return LoopExit(
+        run_id=run.id,
+        conversation_id="conversation-1",
+        kind=kind,
+        reason=reason,
+        created_at=at,
+        final_text=(
+            "The current value is 42." if kind is LoopExitKind.COMPLETED else None
+        ),
+        steps=1,
+        usage=ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0"))),
+    )
+
+
+async def test_repeated_approval_refusals_pause_the_routine_as_needs_you(
+    tmp_path,
+) -> None:
+    clock = [NOW]
+    persisted, terminals = await _run_occurrences(
+        tmp_path,
+        lambda run: _exit(run, LoopExitKind.FAILED, APPROVAL_UNAVAILABLE, clock[0]),
+        clock,
+        ROUTINE_FAILURE_LIMIT,
+    )
+
+    assert len(terminals) == ROUTINE_FAILURE_LIMIT
+    assert all(
+        item.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
+        for item in terminals
+    )
+    assert persisted.state is RoutineState.NEEDS_ATTENTION
+
+
+async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_logged(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = [NOW]
+    finished_at = NOW + timedelta(hours=2, minutes=30)
+
+    def long_run(run: RunInput) -> LoopExit:
+        # The hourly run outlasts two later slots.
+        clock[0] = finished_at
+        return _exit(run, LoopExitKind.COMPLETED, "assistant_text", finished_at)
+
+    with caplog.at_level("WARNING", logger="daita.storage.sql_routines"):
+        persisted, (terminal,) = await _run_occurrences(tmp_path, long_run, clock, 1)
+
+    assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
+    assert persisted.next_due_at is not None and persisted.next_due_at > finished_at
+    assert "skipped them" in caplog.text

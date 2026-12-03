@@ -90,6 +90,7 @@ class RunManager:
         source_scope_ids: tuple[str, ...],
         files_only: bool,
         mode: str,
+        unattended: bool = False,
     ) -> Run:
         if self._shutting_down:
             raise HostShuttingDownError("the Daita host is shutting down")
@@ -111,6 +112,7 @@ class RunManager:
                 message,
                 conversation_id=conversation_id,
                 source_scope_ids=source_scope_ids,
+                unattended=unattended,
             )
         else:
             call = agent.run(
@@ -118,6 +120,7 @@ class RunManager:
                 conversation_id=conversation_id,
                 source_scope_ids=source_scope_ids,
                 files_only=files_only,
+                unattended=unattended,
             )
         context = contextvars.copy_context()
         context.run(CURRENT_RUN.set, run.run_ref)

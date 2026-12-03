@@ -26,7 +26,7 @@ from ..capabilities import (
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
-from ..loop.models import RunInput, RunOrigin
+from ..loop.models import USER_ORIGINS, RunInput, RunOrigin
 from ..scope import scope_refs
 from .models import (
     LIVE_JOB_STATES,
@@ -427,10 +427,10 @@ class JobCapabilityDomain(_JobDomainBase):
     """job_start, job_list, job_inspect and job_cancel, in foreground runs."""
 
     domain_owner_id = JOB_DOMAIN_OWNER_ID
-    _origins = frozenset({RunOrigin.USER})
+    _origins = USER_ORIGINS
 
     async def project(self, run: RunInput) -> tuple[str, ...]:
-        if run.agent_id != self._owner.agent_id or run.origin is not RunOrigin.USER:
+        if run.agent_id != self._owner.agent_id or run.origin not in USER_ORIGINS:
             return ()
         names = [JOB_START_TOOL_NAME, JOB_LIST_TOOL_NAME]
         if await self._owner.list(limit=1):

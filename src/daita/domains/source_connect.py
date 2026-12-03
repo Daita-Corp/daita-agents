@@ -36,7 +36,7 @@ from ..capabilities import (
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
-from ..loop.models import RunInput, RunOrigin
+from ..loop.models import USER_ORIGINS, RunInput
 from ..loop.session import RunSession
 from ..security import SecretProvider, SecretReference, looks_like_secret
 
@@ -361,7 +361,7 @@ class SourceConnectDomain:
     ) -> tuple[str, ...]:
         del session
         # A person must be there to approve and to type the credential.
-        if run.origin is not RunOrigin.USER:
+        if run.origin not in USER_ORIGINS:
             return ()
         return tuple(view.name for view in self._declarations.tool_views)
 

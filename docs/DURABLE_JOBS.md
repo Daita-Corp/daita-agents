@@ -18,10 +18,11 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays
-inside them. Writes and external actions ask you at the time, exactly as
-in a scheduled routine: approve and the job continues; deny and it carries on
-with the refusal. An approval nobody answers within 24 hours stops the run and
-the job waits for you. Sub-runs cannot start further sub-runs, ask you
+inside them. A job cannot ask for approval while it runs, so a write or
+external action is refused at once with `approval_unavailable`: nothing is
+written, the run ends and the job waits as *Needs you*. Answer to let it
+continue without that step, or cancel it and do the step in a chat. Sub-runs
+cannot start further sub-runs, ask you
 questions or start jobs.
 
 ## Surviving restarts
@@ -29,15 +30,20 @@ questions or start jobs.
 A job continues by starting a new run from what it saved: its objective,
 checklist, sub-run summaries, your answers, the writes already made and the
 last message of its previous run. That happens when the host restarts, when a
-run's context fills up, and when you answer a question. Sub-runs that were
+run's context fills up or its time runs out, and when you answer a question. Sub-runs that were
 running at a restart are reported to the job as interrupted, and it can start
-them again. A write that was waiting for your approval at a restart was never
-made; the job asks again if it still needs it. A write whose outcome is
-uncertain holds the job until you resolve it under [Effects](EFFECT_RECEIPTS.md).
+them again. A write from an earlier version whose outcome is uncertain holds the
+job until you resolve it under [Effects](EFFECT_RECEIPTS.md).
 
 ## Limits
 
-Each run has the agent's normal run limits. A job stops as failed after 20
+Each run has the agent's normal step, token and cost limits. Its time is fixed
+by Daita: 30 minutes in total per run, and a run ends when one model call or
+tool batch makes no progress for 10 minutes; either way the job continues in a
+new run. At 80% of the total the model is told how much time is left. Waiting
+for an execution slot does not count. A `data_query` call may run each
+statement for 120 seconds and 300 seconds in all, and name at most 16 tables;
+rows and bytes returned are the same as in a chat. A job stops as failed after 20
 runs or ten times the per-run token limit in total, whichever comes first.
 Answer it to raise both limits by the same amount and let it continue. At most
 two sub-runs per agent run at once

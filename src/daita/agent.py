@@ -160,7 +160,7 @@ class Agent:
         config: AgentConfig | None = None,
         model: ModelProvider | None = None,
         model_profile: ModelProfile | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -218,7 +218,7 @@ class Agent:
         config: AgentConfig | None = None,
         model: ModelProvider | None = None,
         model_profile: ModelProfile | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -276,7 +276,7 @@ class Agent:
         config: AgentConfig | None = None,
         model: ModelProvider | None = None,
         model_profile: ModelProfile | None = None,
-        limits: LoopLimits | None = None,
+        limits: LoopLimits | Mapping[str, object] | None = None,
         clock: Callable[[], datetime] | None = None,
         id_factory: Callable[[str], str] | None = None,
         secret_provider: SecretProvider | None = None,
@@ -451,13 +451,18 @@ class Agent:
         source_scope_ids: tuple[str, ...] = (),
         files_only: bool = False,
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
+        """Run one request. ``unattended`` (or opening the agent without an
+        approval handler) makes it one-shot: approvals are refused at once."""
+
         return await self._embedded.run(
             message,
             conversation_id=conversation_id,
             source_scope_ids=source_scope_ids,
             files_only=files_only,
             caller_principal_id=caller_principal_id,
+            unattended=unattended,
         )
 
     async def learn(
@@ -467,6 +472,7 @@ class Agent:
         conversation_id: str | None = None,
         source_scope_ids: tuple[str, ...] = (),
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         """Run one explicit user-authorized foreground learning action."""
 
@@ -475,6 +481,7 @@ class Agent:
             conversation_id=conversation_id,
             source_scope_ids=source_scope_ids,
             caller_principal_id=caller_principal_id,
+            unattended=unattended,
         )
 
     async def transcript(
@@ -1009,8 +1016,8 @@ class Agent:
     ) -> MCPBindingStatus:
         """Admit exact locally classified tools; actions default to per-call approval.
 
-        Remote metadata never supplies authority. Every action, in a scheduled
-        or job run too, asks a person at the time.
+        Remote metadata never supplies authority. Every action asks a person
+        at the time; runs that cannot ask (one-shot, jobs, routines) refuse it.
         """
         return await self._embedded.attach_mcp_server(
             endpoint=endpoint,

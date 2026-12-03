@@ -136,7 +136,7 @@ async def test_missing_handler_and_denial_are_model_visible_and_do_not_mutate(
     agent = await _agent(tmp_path, "missing-handler")
     try:
         result = (await _execute(agent, _memory_call(content="blocked")))[0]
-        assert _error_code(result) == "approval_required"
+        assert _error_code(result) == "approval_unavailable"
         assert await agent.read_memory() == ""
     finally:
         await agent.close()
@@ -727,7 +727,7 @@ async def test_approval_state_is_not_persisted_across_restart(tmp_path):
     )
     try:
         result = (await _execute(reopened, _memory_call(content="not-approved")))[0]
-        assert _error_code(result) == "approval_required"
+        assert _error_code(result) == "approval_unavailable"
         assert await reopened.read_memory() == "approved-once"
     finally:
         await reopened.close()

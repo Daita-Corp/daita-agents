@@ -23,6 +23,7 @@ from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
 from tests.support.jobs import in_state, wait_for_job
 from tests.support.live_billing import cost_cap, live_provider
 from tests.support.postgresql_live import WriteTesterSecrets, live_write_source
+from tests.support.run_modes import let_machine_runs_ask
 from tests.support.workspace import workspace_for
 
 pytestmark = [
@@ -48,6 +49,12 @@ _TWO_PARTS = (
     "parts: hand each table's summary (row count and total amount) to its own "
     "sub-run, then combine them into one short comparison."
 )
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 def _api_key() -> str:

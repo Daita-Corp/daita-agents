@@ -14,6 +14,7 @@ from threading import Lock
 from .._json import canonical_json
 from ..capabilities import ExecutionPreference, RecoveryKind
 from ..llm.models import ToolCall, ToolResultBlock
+from ..run_modes import MODE_POLICIES
 from .models import RunInput, RunOrigin
 from .transcripts import ConversationPredecessor, RunSessionWriter
 
@@ -80,6 +81,7 @@ class RunSessionEvidence:
         "tool_calls_attempted",
         "tool_budget_exhausted",
         "analysis_budget_exhausted",
+        "approval_refused",
         "run_started_monotonic",
         "programmatic_tool_calls_attempted",
         "_outer_dispatched",
@@ -93,6 +95,9 @@ class RunSessionEvidence:
         self.tool_calls_attempted = 0
         self.tool_budget_exhausted = False
         self.analysis_budget_exhausted = False
+        # Set when a job or routine run's approval was refused at once; the
+        # loop ends the run after the batch's results are retained.
+        self.approval_refused = False
         self.run_started_monotonic: float | None = None
         self.programmatic_tool_calls_attempted = 0
         self._outer_dispatched: set[str] = set()
@@ -463,10 +468,9 @@ class RunSession:
 
     @contextmanager
     def approval_wait(self) -> Iterator[None]:
-        """Stop the run's clock while a person decides, for runs they started."""
-        # Background runs keep their clock, or one unanswered card (up to its
-        # 24-hour expiry) would hold a background slot that long.
-        if self.run.origin is not RunOrigin.USER:
+        """Stop the run's clock while a person decides, in modes that ask one."""
+        # Other modes refuse before a card opens; their clock never stops.
+        if not MODE_POLICIES[self.run.mode].asks_person:
             yield
             return
         self.approval_pauses.enter()

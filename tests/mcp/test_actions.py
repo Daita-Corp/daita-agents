@@ -41,6 +41,13 @@ from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_records import EffectResolutionDecision
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.support.jobs import wait_for_job
+from tests.support.run_modes import let_machine_runs_ask
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 @pytest.fixture

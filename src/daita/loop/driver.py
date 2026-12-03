@@ -65,6 +65,13 @@ from ..llm.protocols import (
     provider_supports_request_policy,
 )
 from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
+from ..run_modes import (
+    APPROVAL_UNAVAILABLE,
+    IDLE_TIMEOUT,
+    MODE_POLICIES,
+    ModePolicy,
+    time_warning,
+)
 from .analysis import AnalysisEvidence
 from .models import (
     CONTEXT_THRESHOLD_REASON,
@@ -313,6 +320,10 @@ class PreparedLoopRun:
     session_options: RunSessionOptions = field(default_factory=RunSessionOptions)
 
 
+# Exit reasons a passed deadline produces; an idle bound reports idle_timeout.
+_DEADLINE_REASONS = frozenset({"wall_time_exhausted", ProviderErrorCode.TIMEOUT.value})
+
+
 class LoopPreparationError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -320,20 +331,25 @@ class LoopPreparationError(RuntimeError):
 
 
 def _effective_run_limits(configured: LoopLimits, run: RunInput) -> LoopLimits:
-    """Narrow ordinary loop budgets to one immutable machine-run ceiling."""
+    """The agent's limits, with the run mode's time and a machine run's caps.
 
+    A machine run's token and cost caps were fixed in its scope when it was
+    prepared (invariant 6), so they are its budget as recorded.
+    """
+
+    limits = replace(
+        configured,
+        max_wall_time_seconds=MODE_POLICIES[run.mode].wall_seconds(
+            configured.max_wall_time_seconds
+        ),
+    )
     scope = run.execution_scope
     if scope is None:
-        return configured
-    costs = [
-        cost
-        for cost in (configured.max_estimated_cost_usd, scope.per_run_max_cost_usd)
-        if cost is not None
-    ]
+        return limits
     return replace(
-        configured,
-        max_total_tokens=min(configured.max_total_tokens, scope.per_run_max_tokens),
-        max_estimated_cost_usd=min(costs) if costs else None,
+        limits,
+        max_total_tokens=scope.per_run_max_tokens,
+        max_estimated_cost_usd=scope.per_run_max_cost_usd,
     )
 
 
@@ -561,9 +577,35 @@ class AgentLoop:
             else prepared.limits
         )
 
+        policy = MODE_POLICIES[run.mode]
+        # The idle bound of the model call or tool batch in progress, when it
+        # comes before the run's total deadline.
+        idle_until: float | None = None
+        time_warned = False
+
+        def idle_bound(total: float) -> float:
+            nonlocal idle_until
+            idle_until = None
+            if policy.idle_seconds is None:
+                return total
+            bound = asyncio.get_running_loop().time() + policy.idle_seconds
+            if bound < total:
+                idle_until = bound
+            return min(total, bound)
+
+        def deadline_reason(reason: str) -> str:
+            if (
+                reason in _DEADLINE_REASONS
+                and idle_until is not None
+                and asyncio.get_running_loop().time() >= idle_until
+            ):
+                return IDLE_TIMEOUT
+            return reason
+
         async def finish(
             kind: LoopExitKind, reason: str, steps: int, **details: Any
         ) -> LoopExit:
+            reason = deadline_reason(reason)
             return await self._finish(
                 run,
                 writer,
@@ -651,6 +693,7 @@ class AgentLoop:
                 sensitivity = max(
                     sensitivity, request.sensitivity, key=lambda item: item.routing_rank
                 )
+                deadline = idle_bound(deadline)
                 try:
                     request = replace(
                         request,
@@ -736,6 +779,7 @@ class AgentLoop:
                             provider_id=None,
                         )
                     raise
+                idle_until = None
                 model_duration_ms = (
                     _duration_ms(model_started) if model_started is not None else None
                 )
@@ -835,8 +879,14 @@ class AgentLoop:
                 await writer.append(assistant, position=writer.next_position)
                 messages = (*messages, assistant)
 
+                batch_bound = idle_bound(current_deadline())
+                batch_idle = idle_until
                 outcome, cancellation_requested = await _tool_batch_before(
-                    current_deadline,
+                    (
+                        current_deadline
+                        if batch_idle is None
+                        else lambda: min(current_deadline(), batch_bound)
+                    ),
                     session,
                     _execute_tools(
                         self._tools,
@@ -852,6 +902,8 @@ class AgentLoop:
                         limits.side_effect_recovery_timeout_seconds + 0.25
                     ),
                 )
+                batch_deadline_reason = deadline_reason("wall_time_exhausted")
+                idle_until = None
                 results = outcome.ordered_results
                 sensitivity = max(
                     (
@@ -874,6 +926,10 @@ class AgentLoop:
                     )
                     run_note = None
                     if result is results[-1]:
+                        time_note = self._time_warning(
+                            policy, limits, session, started, time_warned
+                        )
+                        time_warned = time_warned or time_note is not None
                         warnings = session.evidence.progress_warnings(
                             frozenset(
                                 entry.view.name
@@ -890,8 +946,13 @@ class AgentLoop:
                             request_input_tokens=previous_request_input_tokens,
                             request_input_growth_tokens=request_input_growth_tokens,
                             response_output_tokens=response.usage.output_tokens,
-                            new_warnings=tuple(
-                                item for item in warnings if item not in noted_warnings
+                            new_warnings=(
+                                *(
+                                    item
+                                    for item in warnings
+                                    if item not in noted_warnings
+                                ),
+                                *(() if time_note is None else (time_note,)),
                             ),
                             job_continues=run.origin is RunOrigin.JOB,
                         )
@@ -920,6 +981,7 @@ class AgentLoop:
                         artifact_deliveries.append(receipt)
 
                 terminal_batch = await self._finish_terminal_tool_batch(
+                    deadline_reason=batch_deadline_reason,
                     outcome=outcome,
                     cancellation_requested=cancellation_requested,
                     session=session,
@@ -1244,6 +1306,7 @@ class AgentLoop:
     async def _finish_terminal_tool_batch(
         self,
         *,
+        deadline_reason: str,
         outcome: ToolBatchOutcome,
         cancellation_requested: bool,
         session: RunSession,
@@ -1269,6 +1332,10 @@ class AgentLoop:
         elif session.evidence.tool_budget_exhausted:
             kind = LoopExitKind.FAILED
             reason = "tool_calls_per_run_exceeded"
+        elif session.evidence.approval_refused:
+            # Nobody can approve in this mode; the refusal is the run's end.
+            kind = LoopExitKind.FAILED
+            reason = APPROVAL_UNAVAILABLE
         elif outcome.machine_run_directive is not None:
             kind = LoopExitKind.MACHINE_TERMINATED
             reason = outcome.machine_run_directive.kind.value
@@ -1277,7 +1344,7 @@ class AgentLoop:
                 raise asyncio.CancelledError
             if outcome.interruption_kind is ToolBatchInterruption.DEADLINE:
                 kind = LoopExitKind.FAILED
-                reason = "wall_time_exhausted"
+                reason = deadline_reason
             else:
                 kind = LoopExitKind.INTERRUPTED
                 reason = "tool_batch_interrupted"
@@ -1421,6 +1488,27 @@ class AgentLoop:
             self._observer,
             event,
         )
+
+    def _time_warning(
+        self,
+        policy: ModePolicy,
+        limits: LoopLimits,
+        session: RunSession,
+        started: float,
+        warned: bool,
+    ) -> str | None:
+        """Tell the model once when its mode's share of the run time is used."""
+
+        if warned or policy.warn_at_share is None:
+            return None
+        elapsed = (
+            asyncio.get_running_loop().time()
+            - started
+            - session.approval_pauses.seconds()
+        )
+        if elapsed < policy.warn_at_share * limits.max_wall_time_seconds:
+            return None
+        return time_warning(limits.max_wall_time_seconds - elapsed)
 
     def _wall_time_exhausted(
         self, started: float, limits: LoopLimits, session: RunSession

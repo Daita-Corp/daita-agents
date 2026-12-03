@@ -48,6 +48,13 @@ from tests.support.mcp_routine_harness import (
     repeats,
     summarize_reports,
 )
+from tests.support.run_modes import let_machine_runs_ask
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 class HarnessModel(ActionModel):
@@ -192,7 +199,7 @@ async def test_routine_setup_context_follows_working_set_and_actual_usage(tmp_pa
         # The code-owned run-start clock is part of the fixed setup context.
         assert len(texts[0].encode()) < 7200
         assert '"kind":"toolbox"' not in texts[0]
-        scheduled = "Scheduled runs ask a person before any write."
+        scheduled = "Routines and jobs cannot ask for approval while they run"
         assert scheduled not in texts[0]
         assert scheduled in texts[1]
         assert scheduled not in texts[3]

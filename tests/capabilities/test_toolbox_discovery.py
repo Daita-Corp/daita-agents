@@ -219,7 +219,7 @@ async def test_search_discovers_effects_across_toolboxes_but_cannot_approve_them
             messages=messages,
         )
     ).ordered_results[0]
-    assert _error_code(denied) == "approval_required"
+    assert _error_code(denied) == "approval_unavailable"
     assert all(executor.execute_calls == 0 for executor in executors)
 
 

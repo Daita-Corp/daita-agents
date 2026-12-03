@@ -1263,17 +1263,87 @@ async def test_time_on_an_approval_card_does_not_use_the_run_limit():
     assert result.final_text == "done", result.reason
 
 
-async def test_background_runs_keep_their_clock_on_approval_cards():
+async def test_only_a_mode_that_asks_stops_its_clock_for_an_approval():
     from types import SimpleNamespace
 
     from daita.loop.session import ApprovalPauses, RunSession
+    from daita.run_modes import MODE_POLICIES, RunMode
 
-    # An unanswered card could otherwise hold a background slot for 24 hours.
-    session = SimpleNamespace(
-        run=SimpleNamespace(origin=RunOrigin.SCHEDULED_ROUTINE),
-        approval_pauses=ApprovalPauses(),
-        admission_lease=None,
+    # A mode that cannot ask refuses before any card, so its clock never stops.
+    for mode in RunMode:
+        session = SimpleNamespace(
+            run=SimpleNamespace(mode=mode),
+            approval_pauses=ApprovalPauses(),
+            admission_lease=None,
+        )
+        with RunSession.approval_wait(session):  # type: ignore[arg-type]
+            paused = session.approval_pauses.paused
+        assert paused is MODE_POLICIES[mode].asks_person
+
+
+async def test_a_mode_idle_limit_ends_a_stalled_model_call_as_idle_timeout(
+    monkeypatch,
+):
+    from daita.run_modes import MODE_POLICIES, RunMode
+
+    chat = MODE_POLICIES[RunMode.CHAT]
+    monkeypatch.setitem(MODE_POLICIES, RunMode.CHAT, replace(chat, idle_seconds=0.01))
+
+    class HangingProvider:
+        provider_id = "mock:hanging"
+
+        def supports_request_policy(self, request):
+            return True
+
+        async def generate(self, request) -> ModelResponse:
+            del request
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    loop = AgentLoop(
+        model=HangingProvider(),
+        context_builder=TranscriptContext(),
+        tools=ScriptedTools({}),
+        limits=LoopLimits(max_wall_time_seconds=60),
+        clock=lambda: NOW,
     )
-    with RunSession.approval_wait(session):  # type: ignore[arg-type]
-        assert not session.approval_pauses.paused
-    assert session.approval_pauses.seconds() == 0.0
+
+    result = await loop.run(
+        RunInput(id="run-idle", agent_id="agent-1", message="question", created_at=NOW)
+    )
+
+    assert result.kind is LoopExitKind.FAILED
+    assert result.reason == "idle_timeout"
+
+
+async def test_a_mode_with_a_time_budget_tells_the_model_the_time_left(monkeypatch):
+    from daita.run_modes import MODE_POLICIES, RunMode
+
+    chat = MODE_POLICIES[RunMode.CHAT]
+    monkeypatch.setitem(
+        MODE_POLICIES,
+        RunMode.CHAT,
+        replace(chat, run_seconds=60.0, warn_at_share=0.0),
+    )
+    provider = MockModelProvider(
+        (
+            response_with_calls("one"),
+            ModelResponse(finish_reason=FinishReason.STOP, text="answer"),
+        )
+    )
+    loop = AgentLoop(
+        model=provider,
+        context_builder=TranscriptContext(),
+        tools=ScriptedTools(
+            {"one": ToolResultBlock(call_id="one", output={"value": 1})}
+        ),
+        clock=lambda: NOW,
+    )
+
+    result = await loop.run(
+        RunInput(id="run-warn", agent_id="agent-1", message="question", created_at=NOW)
+    )
+
+    assert result.final_text == "answer"
+    assert "seconds remain" not in repr(provider.requests[0])
+    assert "seconds remain" in repr(provider.requests[1])

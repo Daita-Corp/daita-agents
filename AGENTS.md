@@ -77,10 +77,15 @@ wall-time, token and estimated-cost limits bound every run.
 Runs come from two places:
 
 - **Foreground runs**: a person asks through the TUI, CLI or Python API.
-  Effects need interactive approval.
+  Effects need interactive approval. A run nobody watches (`daita run`,
+  `Agent.run` without an approval handler, an `unattended` host run) is
+  one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts and asks a person, through the host,
-  before every effect.
+  its `ExecutionScope` when the run starts and refuses effects at once, since
+  nobody can approve while it runs.
+
+A run's mode (`run_modes.RunMode`) follows from its stored origin, and
+`run_modes.MODE_POLICIES` holds each mode's approval rule and limits.
 
 ## System map
 
@@ -249,8 +254,8 @@ user's side.
    than creating a new domain.
 2. Declare a `Capability` in that domain's declarations with a stable `id`,
    input and output schemas, `access_mode` and `operational_effect`. Add an
-   `EffectReceiptPolicy` for external effects; every run asks a person before
-   performing one.
+   `EffectReceiptPolicy` for external effects; a chat run asks a person before
+   performing one, and every other run refuses it.
 3. Implement its `Executor`, plus an optional `ToolView` for the model-facing
    shape.
 4. In the domain, project when the tool applies, bind arguments and revalidate
@@ -265,8 +270,8 @@ user's side.
 Nothing to do: every capability is usable by scheduled and job runs unless it is
 on the exclusion list in `hosting/embedded.py` (local computer files, and
 creating, changing or running routines and jobs). An effectful capability still
-needs an `EffectReceiptPolicy`; the run asks a person before performing it.
-Check the scheduled-run limits in `docs/architecture/jobs-and-routines.md`.
+needs an `EffectReceiptPolicy`, and machine runs refuse it until grants at
+creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 
 ### Add a source type
 1. Register a `SourceType`: built-in in `adapters/registry.py`, or passed at
@@ -570,8 +575,8 @@ protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run, which asks a person before
-  effects.
+  run: a routine occurrence, job run or sub-run, which refuses effects because
+  nobody can approve while it runs.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

@@ -24,7 +24,7 @@ from ..capabilities import (
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
-from ..loop.models import RunInput, RunOrigin
+from ..loop.models import USER_ORIGINS, RunInput
 from .models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
@@ -255,7 +255,7 @@ class RoutineCapabilityDomain:
         return self._declarations
 
     async def project(self, run: RunInput) -> tuple[str, ...]:
-        if run.agent_id != self._owner.agent_id or run.origin is not RunOrigin.USER:
+        if run.agent_id != self._owner.agent_id or run.origin not in USER_ORIGINS:
             return ()
         names = {ROUTINE_LIST_TOOL_NAME, ROUTINE_SAVE_TOOL_NAME}
         if await self._owner.list(limit=1):
@@ -282,7 +282,7 @@ class RoutineCapabilityDomain:
         del call, request_sensitivity
         if (
             run.agent_id != self._owner.agent_id
-            or run.origin is not RunOrigin.USER
+            or run.origin not in USER_ORIGINS
             or run.conversation_id is None
         ):
             raise CapabilityInputError(

@@ -11,6 +11,7 @@ from enum import Enum
 from ..capabilities import ToolRecovery, recovery_details
 from ..errors import DaitaError, ErrorRetryability
 from ..llm.models import ModelSensitivity
+from ..run_modes import JOB_RUN_LIMIT, JOB_TOKEN_LIMIT_RUNS
 from ..tui.sanitization import sanitize_terminal_text
 
 MAX_CHECKLIST_ITEMS = 64
@@ -27,10 +28,6 @@ MAX_SUMMARY_CHARACTERS = 4_000
 MAX_QUESTION_CHARACTERS = 2_000
 MAX_ANSWER_CHARACTERS = 4_000
 MAX_FINAL_SUMMARY_CHARACTERS = 16_384
-# Code-owned limits: a job stops as failed after this many runs or this many
-# times the per-run token limit in total; raising them grants the same again.
-JOB_RUN_LIMIT = 20
-JOB_TOKEN_LIMIT_RUNS = 10
 # A main run ends after its current step once its context passes this share of
 # the model's input window; the job continues in a new run.
 JOB_CONTEXT_THRESHOLD = 0.6
@@ -40,9 +37,10 @@ UNCERTAIN_WRITE_QUESTION = (
     "A write's outcome is uncertain. Resolve it under Effects; the job "
     "continues once nothing is uncertain."
 )
-UNANSWERED_APPROVAL_QUESTION = (
-    "An approval this job asked for was not answered in time. Answer to "
-    "continue; the job asks again if it still needs to write."
+APPROVAL_REFUSED_QUESTION = (
+    "This job needed a person's approval for an action, and a job cannot ask "
+    "while it runs, so the action was not performed. Answer to continue "
+    "without it, or cancel the job and do that step in a chat."
 )
 
 _ITEM_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\Z")
@@ -458,7 +456,7 @@ __all__ = [
     "MAX_CHECKLIST_ITEMS",
     "MAX_JOB_LIST_PAGE_SIZE",
     "TERMINAL_JOB_STATES",
-    "UNANSWERED_APPROVAL_QUESTION",
+    "APPROVAL_REFUSED_QUESTION",
     "UNCERTAIN_WRITE_QUESTION",
     "UPGRADED_JOB_SUMMARY",
     "ChecklistItem",

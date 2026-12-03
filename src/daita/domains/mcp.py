@@ -701,7 +701,7 @@ class MCPCapabilityDomain:
                     "maximum_sensitivity": (binding.maximum_outbound_sensitivity.value),
                 },
             )
-        # MCP actions in machine runs ask a person at the time, like foreground ones.
+        # MCP actions need a person's approval at the time; unattended modes refuse.
         await validate_mcp_schema_value(
             tool.raw_input_schema or tool.input_schema, arguments
         )
