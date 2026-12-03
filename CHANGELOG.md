@@ -11,14 +11,15 @@ to open: upgrade again rather than downgrading.
   from how it started; the model never chooses. One table in
   `daita.run_modes` holds each mode's approval rule and limits, replacing
   constants spread across the runtime.
-- **Unattended runs never wait on a card.** Only a chat run can ask for
-  approval. A one-shot run refuses a write or external action at once with
-  `approval_unavailable` and tells the model why. A job run ends and the job
-  waits as *Needs you*; answer to continue without that step. A routine
+- **Approvals by run mode.** A chat run and a job's main run ask a person. A
+  job's clock stops while its card is open, and a card nobody answers within
+  10 minutes holds the job as *Needs you* instead of waiting until the card
+  expires. A one-shot run and a job sub-run refuse a write or external action
+  at once with `approval_unavailable` and tell the model why. A routine
   occurrence fails, and a routine that keeps trying to write pauses as *Needs
-  you* after 3 occurrences. **Jobs and routines therefore cannot write or run
-  MCP actions until permissions granted at creation arrive with home revision
-  5;** do those steps in a chat. `daita run` through the host no longer answers
+  you* after 3 occurrences. **Routines therefore cannot write or run MCP
+  actions until permissions granted at creation arrive with home revision 5;**
+  do those steps in a chat or a job. `daita run` through the host no longer answers
   other runs' approval cards with a denial, and no client answers a card for a
   run it did not start.
 - **Time limits for background work.** A job run has 30 minutes and a routine

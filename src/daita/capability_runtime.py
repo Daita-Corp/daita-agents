@@ -146,6 +146,7 @@ from .observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 from .run_modes import (
     APPROVAL_UNAVAILABLE,
     MODE_POLICIES,
+    SUBRUN_APPROVAL_REFUSAL,
     RunMode,
     approval_refusal,
 )
@@ -2896,22 +2897,32 @@ class CapabilityRuntime:
         approval_secret: str | None = None
         if plan.approval_required:
             mode = run.mode
-            if not MODE_POLICIES[mode].asks_person or self._approval_handler is None:
-                # Nobody can answer: refuse now, never open a card that waits
-                # while the run's clock runs. A job or routine run then ends, so
-                # its outcome says so; other runs go on and report the refusal.
-                if session is not None and mode in (RunMode.JOB, RunMode.ROUTINE):
+            # A sub-run's card would hold its main run's delegate call; the
+            # main run can ask for the action instead.
+            subrun = run.origin is RunOrigin.JOB_SUBRUN
+            if (
+                subrun
+                or not MODE_POLICIES[mode].asks_person
+                or self._approval_handler is None
+            ):
+                # Nobody can answer: refuse now. A job or routine run then ends,
+                # so its outcome says so; other runs go on and report it.
+                if (
+                    session is not None
+                    and not subrun
+                    and mode in (RunMode.JOB, RunMode.ROUTINE)
+                ):
                     session.evidence.approval_refused = True
                 return (
                     _error(
                         call,
                         APPROVAL_UNAVAILABLE,
-                        approval_refusal(mode),
+                        SUBRUN_APPROVAL_REFUSAL if subrun else approval_refusal(mode),
                         recovery_details(
                             ToolRecovery(
                                 RecoveryKind.TERMINAL,
-                                "Report that the action needs a person's approval "
-                                "in a chat run; do not retry it in this run.",
+                                "Report that the action needs a person's approval; "
+                                "do not retry it in this run.",
                             ),
                             {"capability_id": capability.id, "run_mode": mode.value},
                         ),

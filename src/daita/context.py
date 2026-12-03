@@ -2804,8 +2804,8 @@ def _tool_guidance(
         )
     if capability_ids & {"routines.create", "routines.update"}:
         instructions.append(
-            "Routines and jobs cannot ask for approval while they run, so a "
-            "write in one is refused; writes need a chat."
+            "Routines cannot ask for approval while they run, so a write in "
+            "one is refused; writes need a chat or a job."
         )
     if job_tools_available:
         instructions.append(

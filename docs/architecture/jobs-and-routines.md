@@ -69,8 +69,8 @@ is in `hosting/embedded.py`.
 A main run (`RunOrigin.JOB`) is a machine run: its scope is fixed at start from
 the job's sources (or every current source) and every capability except the
 exclusions, it has the agent's step, token and cost limits and the `JOB` time
-limits in `run_modes.MODE_POLICIES`, and an approval is refused at once
-(`approval_unavailable`): the run ends and the job waits as **Needs you**. Its start is a code-owned instruction plus an untrusted
+limits in `run_modes.MODE_POLICIES`, and it asks a person for approval (see
+*Limits, writes and cancellation*). Its start is a code-owned instruction plus an untrusted
 payload: the objective, checklist, delegation summaries, answers, the writes
 already committed (from receipts) and the previous run's last assistant
 message, shrunk oldest-first to fit its bound. Main runs live in a conversation
@@ -95,8 +95,8 @@ holds the job for five minutes without using one of its runs, charging only
 measured tokens; twelve holds in a row (an hour) fail the job as
 `job_run_rate_limit_error`. Exhausted credits or spending limits report
 `billing_error` and fail the job at once, since waiting cannot restore them. A
-refused approval holds the job as **Needs you** with a code-written question;
-any other run failure fails the job.
+refused or unanswered approval holds the job as **Needs you** with a
+code-written question; any other run failure fails the job.
 
 ### Limits, writes and cancellation
 
@@ -109,11 +109,14 @@ wait that times out leaves the job running to try again. Sub-runs run
 inside their main run's lease and deadline, at most `HostCapacityLimits.
 job_parallelism` (default 2) per agent at once.
 
+A job's main run asks a person for each effect, with its clock stopped while
+the card is open; a card unanswered for the idle limit (10 minutes) ends the
+run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
+refuse effects at once, since a card would hold their main run's delegate call.
 A receipt is reserved only after approval, and a job receipt requires its job
-to be running, so a job reserves none until grants at creation exist (revision
-5). An uncertain receipt from an earlier version
-holds the job as **Needs you** until a person resolves it, and resolving the
-job's last uncertain write lets it continue.
+to be running. An uncertain receipt holds the job as **Needs you** until a
+person resolves it, and resolving the job's last uncertain write lets it
+continue.
 
 `job_cancel` stops the main run and its sub-runs at once; a cancelled job never
 restarts. Agent identity is the job authorization boundary; the originating

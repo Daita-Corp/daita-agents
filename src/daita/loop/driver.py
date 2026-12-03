@@ -66,6 +66,7 @@ from ..llm.protocols import (
 )
 from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 from ..run_modes import (
+    APPROVAL_UNANSWERED,
     APPROVAL_UNAVAILABLE,
     IDLE_TIMEOUT,
     MODE_POLICIES,
@@ -881,12 +882,18 @@ class AgentLoop:
 
                 batch_bound = idle_bound(current_deadline())
                 batch_idle = idle_until
+                answered_before = session.approval_pauses.closed_seconds()
+
+                def batch_deadline() -> float:
+                    # An open card is bounded by card_until; an answered one
+                    # does not count, so the approved call keeps its window.
+                    answered = (
+                        session.approval_pauses.closed_seconds() - answered_before
+                    )
+                    return min(current_deadline(), batch_bound + answered)
+
                 outcome, cancellation_requested = await _tool_batch_before(
-                    (
-                        current_deadline
-                        if batch_idle is None
-                        else lambda: min(current_deadline(), batch_bound)
-                    ),
+                    current_deadline if batch_idle is None else batch_deadline,
                     session,
                     _execute_tools(
                         self._tools,
@@ -901,7 +908,12 @@ class AgentLoop:
                     recovery_timeout_seconds=(
                         limits.side_effect_recovery_timeout_seconds + 0.25
                     ),
+                    card_until=None if policy.idle_seconds is None else batch_bound,
                 )
+                if idle_until is not None:
+                    idle_until += (
+                        session.approval_pauses.closed_seconds() - answered_before
+                    )
                 batch_deadline_reason = deadline_reason("wall_time_exhausted")
                 idle_until = None
                 results = outcome.ordered_results
@@ -1344,7 +1356,11 @@ class AgentLoop:
                 raise asyncio.CancelledError
             if outcome.interruption_kind is ToolBatchInterruption.DEADLINE:
                 kind = LoopExitKind.FAILED
-                reason = deadline_reason
+                reason = (
+                    APPROVAL_UNANSWERED
+                    if session.evidence.approval_unanswered
+                    else deadline_reason
+                )
             else:
                 kind = LoopExitKind.INTERRUPTED
                 reason = "tool_batch_interrupted"
@@ -1796,21 +1812,37 @@ async def _tool_batch_before(
     calls: tuple[ToolCall, ...],
     *,
     recovery_timeout_seconds: float,
+    card_until: float | None = None,
 ) -> tuple[ToolBatchOutcome, bool]:
     worker: asyncio.Future[ToolBatchOutcome] = asyncio.ensure_future(awaitable)
     pauses = session.approval_pauses
+    done: set[asyncio.Future[ToolBatchOutcome]] = set()
     try:
         loop = asyncio.get_running_loop()
         while True:
             if pauses.paused:
-                # A person is deciding: wait for the batch or the card, untimed.
+                # A person is deciding: wait for the batch or the card, untimed
+                # unless the mode bounds how long a card may stay open.
                 resumed = asyncio.ensure_future(pauses.resumed.wait())
                 try:
                     await asyncio.wait(
-                        (worker, resumed), return_when=asyncio.FIRST_COMPLETED
+                        (worker, resumed),
+                        timeout=(
+                            None
+                            if card_until is None
+                            else max(0.0, card_until - loop.time())
+                        ),
+                        return_when=asyncio.FIRST_COMPLETED,
                     )
                 finally:
                     resumed.cancel()
+                if (
+                    pauses.paused
+                    and not worker.done()
+                    and card_until is not None
+                    and loop.time() >= card_until
+                ):
+                    break
             remaining = max(0.0, deadline() - loop.time())
             done, _pending = await asyncio.wait((worker,), timeout=remaining)
             # A card opened or closed meanwhile moves the deadline; wait again.

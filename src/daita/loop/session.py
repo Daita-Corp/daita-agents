@@ -82,6 +82,7 @@ class RunSessionEvidence:
         "tool_budget_exhausted",
         "analysis_budget_exhausted",
         "approval_refused",
+        "approval_unanswered",
         "run_started_monotonic",
         "programmatic_tool_calls_attempted",
         "_outer_dispatched",
@@ -98,6 +99,8 @@ class RunSessionEvidence:
         # Set when a job or routine run's approval was refused at once; the
         # loop ends the run after the batch's results are retained.
         self.approval_refused = False
+        # Set when a run's time or idle limit ended an approval nobody answered.
+        self.approval_unanswered = False
         self.run_started_monotonic: float | None = None
         self.programmatic_tool_calls_attempted = 0
         self._outer_dispatched: set[str] = set()
@@ -389,6 +392,10 @@ class ApprovalPauses:
         current = asyncio.get_running_loop().time() - self._since if self._open else 0.0
         return self._total + current
 
+    def closed_seconds(self) -> float:
+        """Paused time of waits that have ended."""
+        return self._total
+
     def enter(self) -> None:
         if not self._open:
             self._since = asyncio.get_running_loop().time()
@@ -476,6 +483,9 @@ class RunSession:
         self.approval_pauses.enter()
         try:
             yield
+        except asyncio.CancelledError:
+            self.evidence.approval_unanswered = True
+            raise
         finally:
             elapsed = self.approval_pauses.leave()
             lease = self.admission_lease

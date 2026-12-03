@@ -199,7 +199,7 @@ async def test_routine_setup_context_follows_working_set_and_actual_usage(tmp_pa
         # The code-owned run-start clock is part of the fixed setup context.
         assert len(texts[0].encode()) < 7200
         assert '"kind":"toolbox"' not in texts[0]
-        scheduled = "Routines and jobs cannot ask for approval while they run"
+        scheduled = "Routines cannot ask for approval while they run"
         assert scheduled not in texts[0]
         assert scheduled in texts[1]
         assert scheduled not in texts[3]

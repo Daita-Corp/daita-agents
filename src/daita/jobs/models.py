@@ -38,9 +38,14 @@ UNCERTAIN_WRITE_QUESTION = (
     "continues once nothing is uncertain."
 )
 APPROVAL_REFUSED_QUESTION = (
-    "This job needed a person's approval for an action, and a job cannot ask "
-    "while it runs, so the action was not performed. Answer to continue "
-    "without it, or cancel the job and do that step in a chat."
+    "This job needed a person's approval for an action and no approval "
+    "handler was available, so the action was not performed. Answer to "
+    "continue without it, or cancel the job and do that step in a chat."
+)
+UNANSWERED_APPROVAL_QUESTION = (
+    "An approval this job asked for was not answered in time, so the action "
+    "was not performed. Answer to continue; the job asks again if it still "
+    "needs it."
 )
 
 _ITEM_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\Z")
@@ -457,6 +462,7 @@ __all__ = [
     "MAX_JOB_LIST_PAGE_SIZE",
     "TERMINAL_JOB_STATES",
     "APPROVAL_REFUSED_QUESTION",
+    "UNANSWERED_APPROVAL_QUESTION",
     "UNCERTAIN_WRITE_QUESTION",
     "UPGRADED_JOB_SUMMARY",
     "ChecklistItem",

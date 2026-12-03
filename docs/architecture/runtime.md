@@ -278,10 +278,13 @@ domain.
 External native data effects and admitted external actions declare an
 `EffectReceiptPolicy`. Effect-free and local management capabilities cannot use
 it. Every effect asks a person at the time through the agent's
-`ApprovalHandler`, and only a chat run can ask (`run_modes.MODE_POLICIES`).
-One-shot, job and routine runs, and a chat run with no handler, refuse the
-effect at once with `approval_unavailable` and open no card; a job or routine
-run then ends, so the job waits as Needs you and the occurrence fails.
+`ApprovalHandler`, and only chat and job runs ask (`run_modes.MODE_POLICIES`).
+Both stop the run's clock while a card is open; a job's idle limit also bounds
+an open card, and a card nobody answers within it ends the run as
+`approval_unanswered`, holding the job as Needs you. One-shot and routine runs,
+job sub-runs, and any run with no handler refuse the effect at once with
+`approval_unavailable` and open no card; a job main run or routine run then
+ends, so the job waits as Needs you and the occurrence fails.
 Invariant 5 allows narrow grants given when a routine or job is created; they
 are stored from home revision 5, and until then there are none: a capability
 declares

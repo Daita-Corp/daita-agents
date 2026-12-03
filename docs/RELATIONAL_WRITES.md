@@ -226,11 +226,12 @@ Detaching the source removes its scopes and credential, not database grants.
 
 ## Routines and jobs
 
-A routine occurrence or job run cannot write: nobody can approve while it runs, so
-the write is refused at once with `approval_unavailable` and no card opens. The job
-waits as Needs you; the routine occurrence fails. There is no standing permission to
-write without asking; permissions granted at creation are planned for a later home
-revision.
+A job's main run asks for approval as a chat does, and its clock stops while the card
+is open; a card nobody answers within 10 minutes holds the job as Needs you. A routine
+occurrence or job sub-run cannot write: nobody can approve while it runs, so the write
+is refused at once with `approval_unavailable` and no card opens, and the routine
+occurrence fails. There is no standing permission to write without asking;
+permissions granted at creation are planned for home revision 5.
 
 The full request's classification must fit the source's: higher-classified context
 cannot be stored in a lower-classified source merely because columns are writable.

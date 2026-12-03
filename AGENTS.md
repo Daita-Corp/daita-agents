@@ -81,8 +81,11 @@ Runs come from two places:
   `Agent.run` without an approval handler, an `unattended` host run) is
   one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts and refuses effects at once, since
-  nobody can approve while it runs.
+  its `ExecutionScope` when the run starts. A job's main run asks the person
+  for approval and its clock stops while the card is open; a card nobody
+  answers within the idle limit holds the job as Needs you. Routine
+  occurrences and sub-runs refuse effects at once, since nobody can approve
+  while they run.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's approval rule and limits.
@@ -263,8 +266,8 @@ user's side.
    than creating a new domain.
 2. Declare a `Capability` in that domain's declarations with a stable `id`,
    input and output schemas, `access_mode` and `operational_effect`. Add an
-   `EffectReceiptPolicy` for external effects; a chat run asks a person before
-   performing one, and every other run refuses it.
+   `EffectReceiptPolicy` for external effects; a chat run or a job's main run
+   asks a person before performing one, and every other run refuses it.
 3. Implement its `Executor`, plus an optional `ToolView` for the model-facing
    shape.
 4. In the domain, project when the tool applies, bind arguments and revalidate
@@ -584,8 +587,9 @@ protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run, which refuses effects because
-  nobody can approve while it runs.
+  run: a routine occurrence, job run or sub-run. A job's main run asks a person
+  for approval; routine occurrences and sub-runs refuse effects because nobody
+  can approve while they run.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

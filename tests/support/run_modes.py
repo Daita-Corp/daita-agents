@@ -10,14 +10,15 @@ from daita.run_modes import MODE_POLICIES, RunMode
 
 
 def let_machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let job and routine runs ask a person for approval.
+    """Let routine runs ask a person for approval, as job runs already do.
 
-    They refuse effects at once until grants at creation exist (home revision
-    5). The receipt, recovery and no-replay machinery those grants will use is
-    unchanged, so its tests run machine effects through an approval instead.
+    Routines refuse effects at once until grants at creation exist (home
+    revision 5). The receipt, recovery and no-replay machinery those grants will
+    use is unchanged, so its tests run routine effects through an approval.
     """
 
-    for mode in (RunMode.JOB, RunMode.ROUTINE):
-        monkeypatch.setitem(
-            MODE_POLICIES, mode, replace(MODE_POLICIES[mode], asks_person=True)
-        )
+    monkeypatch.setitem(
+        MODE_POLICIES,
+        RunMode.ROUTINE,
+        replace(MODE_POLICIES[RunMode.ROUTINE], asks_person=True),
+    )

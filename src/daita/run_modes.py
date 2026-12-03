@@ -16,7 +16,8 @@ class RunMode(str, Enum):
     # Nobody will answer: `daita run`, an unattended host run, Agent.run without
     # an approval handler.
     ONE_SHOT = "one_shot"
-    # A person started it and left; it continues in new runs until done.
+    # A person started it and left; it continues in new runs until done, and
+    # its approvals ask that person, who may not be watching.
     JOB = "job"
     # A schedule started it; nobody is there.
     ROUTINE = "routine"
@@ -31,8 +32,9 @@ class ModePolicy:
     execution slot never uses a run's time, in any mode.
     """
 
-    # True asks a person and stops the run's clock while they decide. False
-    # refuses at once inside the run, which then ends with a stated reason.
+    # True asks a person and stops the run's clock while they decide; with an
+    # idle limit, a card unanswered that long ends the run. False refuses at
+    # once inside the run, and a job or routine run then ends.
     asks_person: bool
     # Total time for one run, or None for the agent's configured run limit.
     run_seconds: float | None
@@ -75,7 +77,7 @@ def _policy(
 MODE_POLICIES: dict[RunMode, ModePolicy] = {
     RunMode.CHAT: _policy(True, None, None, 5.0, 15.0, 64),
     RunMode.ONE_SHOT: _policy(False, None, None, 5.0, 15.0, 64),
-    RunMode.JOB: _policy(False, 30 * 60.0, 600.0, 120.0, 300.0, 16),
+    RunMode.JOB: _policy(True, 30 * 60.0, 600.0, 120.0, 300.0, 16),
     RunMode.ROUTINE: _policy(False, 15 * 60.0, 600.0, 120.0, 300.0, 16),
 }
 
@@ -104,6 +106,7 @@ def query_times(mode: RunMode, unit: str = "statement") -> str:
 
 
 APPROVAL_UNAVAILABLE = "approval_unavailable"
+APPROVAL_UNANSWERED = "approval_unanswered"
 IDLE_TIMEOUT = "idle_timeout"
 
 
@@ -116,14 +119,20 @@ def approval_refusal(mode: RunMode) -> str:
             "action; it was not performed."
         ),
         RunMode.JOB: (
-            "A background job cannot ask for approval while it runs; this "
-            "action was not performed and the job now waits for you."
+            "No approval handler is available to this job, so this action "
+            "was not performed and the job now waits for you."
         ),
         RunMode.ROUTINE: (
             "A routine cannot ask for approval while it runs; this action was "
             "not performed and the occurrence counts as failed."
         ),
     }.get(mode, "No approval path exists in this run; the action was not performed.")
+
+
+SUBRUN_APPROVAL_REFUSAL = (
+    "A delegated sub-run cannot ask for approval; this action was not "
+    "performed. The job's main run can ask for it."
+)
 
 
 def time_warning(seconds_left: float) -> str:
@@ -134,6 +143,7 @@ def time_warning(seconds_left: float) -> str:
 
 
 __all__ = [
+    "APPROVAL_UNANSWERED",
     "APPROVAL_UNAVAILABLE",
     "IDLE_TIMEOUT",
     "JOB_RUN_LIMIT",
@@ -143,6 +153,7 @@ __all__ = [
     "ModePolicy",
     "ROUTINE_FAILURE_LIMIT",
     "RunMode",
+    "SUBRUN_APPROVAL_REFUSAL",
     "approval_refusal",
     "query_times",
     "time_warning",

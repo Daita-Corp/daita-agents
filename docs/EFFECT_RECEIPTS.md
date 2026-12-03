@@ -7,13 +7,16 @@ silently repeating it. The receipt binds the exact capability, run, call, and
 normalized operation. A repeated operation in the same run or occurrence is
 not dispatched again, including after definite non-application.
 
-Every effect is approved by a person at the time, in a chat. Approve, and the
-receipt is reserved and the action dispatched once; deny, and the run continues
-with the refusal and nothing is written. A run nobody can answer for refuses
-the effect at once with `approval_unavailable` and opens no card: a one-shot
-run (`daita run`, or `Agent.run` without an approval handler) continues with
-the refusal; a job run ends and the job shows as *Needs you*; a routine
-occurrence ends as failed, and repeated refusals pause the routine.
+Every effect is approved by a person at the time, in a chat or a job's main
+run. Approve, and the receipt is reserved and the action dispatched once; deny,
+and the run continues with the refusal and nothing is written. A job card
+nobody answers within 10 minutes ends the run, and the job shows as *Needs
+you*. A run nobody can answer for refuses the effect at once with
+`approval_unavailable` and opens no card: a one-shot run (`daita run`, or
+`Agent.run` without an approval handler) or a job sub-run continues with the
+refusal; a job run with no approval handler ends and the job shows as *Needs
+you*; a routine occurrence ends as failed, and repeated refusals pause the
+routine.
 
 `SUCCEEDED / ADAPTER_VERIFIED` records native transaction evidence.
 `SUCCEEDED / SERVER_REPORTED` means the remote tool invocation returned normally;

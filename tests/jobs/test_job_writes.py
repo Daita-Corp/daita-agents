@@ -1,8 +1,14 @@
-"""A job cannot ask while it runs, so its writes are refused at once (D6)."""
+"""A job's writes ask a person, commit once and are never replayed.
+
+An approval nobody answers within the job's idle limit holds the job as Needs
+you; a delegated sub-run cannot ask, so its writes are refused.
+"""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -10,15 +16,23 @@ import pytest
 
 from daita import Agent
 from daita.adapters.mcp import SDKMCPClientFactory
-from daita.capabilities import ApprovalDecision, ApprovalRequest
+from daita.capabilities import (
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequest,
+    EffectOutcome,
+)
 from daita.jobs import DelegationState, JobState
-from daita.jobs.models import APPROVAL_REFUSED_QUESTION
+from daita.jobs.models import APPROVAL_REFUSED_QUESTION, UNANSWERED_APPROVAL_QUESTION
 from daita.llm.models import ModelRequest, ModelResponse, ToolCall
+from daita.run_modes import MODE_POLICIES, RunMode
+from daita.storage.sqlite_records import EffectResolutionDecision
 from tests.support.jobs import (
     JobModel,
     in_state,
     job_payload,
     reply,
+    tool_result,
     wait_for_job,
 )
 from tests.support.mcp import mock_transport
@@ -40,19 +54,15 @@ def write_steps(batch: Mapping[str, object]) -> list[Any]:
 
 
 async def _open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: JobModel
-) -> tuple[Agent, Any, Mapping[str, object], list[ApprovalRequest]]:
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    model: JobModel,
+    approve: ApprovalHandler | None,
+) -> tuple[Agent, Any, Mapping[str, object]]:
     agent, _provider, db, alpha, *_rest, batch, clock, _approvals = (
         await create_fixture(tmp_path, monkeypatch)
     )
     await agent.close()
-    asked: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        # A person is available, but a job run never asks them.
-        asked.append(request)
-        return ApprovalDecision.APPROVE
-
     reopened = await Agent.open(
         "native-acceptance",
         root=tmp_path,
@@ -63,50 +73,156 @@ async def _open(
         mcp_client_factory=SDKMCPClientFactory(http_transport=mock_transport(alpha)),
         approval_handler=approve,
     )
-    return reopened, db, batch, asked
+    return reopened, db, batch
 
 
-async def test_a_job_write_is_refused_at_once_and_the_job_waits_for_you(
+async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
     model = JobModel()
     seen: dict[str, object] = {}
 
+    def wrote(request: ModelRequest) -> ModelResponse:
+        write = tool_result(request, "write")
+        assert not write.is_error, write.output
+        return reply(ToolCall("q", "ask_user", {"question": "Anything else?"}))
+
     def resumed(request: ModelRequest) -> ModelResponse:
         seen["payload"] = job_payload(request)
-        return reply(text="Finished without the write.")
+        return reply(text="New Co is recorded.")
 
-    agent, db, batch, asked = await _open(tmp_path, monkeypatch, model)
-    model.script(main=[*write_steps(batch), resumed])
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    model.script(main=[*write_steps(batch), wrote, resumed])
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await wait_for_job(
+            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
+        )
+        (request,) = asked
+        assert request.capability_id == "data.write"
+        assert request.requester == OBJECTIVE
+        assert db.inserts() == 1
+        (receipt,) = await agent.list_effects()
+        assert receipt.outcome is EffectOutcome.SUCCEEDED
+
+        await agent.answer_job(job.job_id, "No.")
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        payload = seen["payload"]
+        assert isinstance(payload, Mapping)
+        (committed,) = payload["committed_writes"]
+        assert committed["receipt_id"] == receipt.receipt_id
+        # Resuming never replays the write, and asks nothing more.
+        assert db.inserts() == 1 and len(asked) == 1
+    finally:
+        await agent.close()
+
+
+async def test_an_unanswered_job_approval_holds_the_job_as_needs_you(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        MODE_POLICIES,
+        RunMode.JOB,
+        replace(MODE_POLICIES[RunMode.JOB], idle_seconds=0.5),
+    )
+
+    async def never_answered(request: ApprovalRequest) -> ApprovalDecision:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    model = JobModel()
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, never_answered)
+    model.script(main=write_steps(batch))
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        waiting = await wait_for_job(
+            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
+        )
+        assert waiting.question == UNANSWERED_APPROVAL_QUESTION
+        assert db.inserts() == 0 and await agent.list_effects() == ()
+    finally:
+        await agent.close()
+
+
+async def test_a_job_with_no_approval_handler_refuses_and_waits_for_you(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = JobModel()
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, None)
+    model.script(main=[*write_steps(batch), reply(text="Finished without it.")])
     try:
         job = await agent.start_job(OBJECTIVE)
         waiting = await wait_for_job(
             agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
         )
         assert waiting.question == APPROVAL_REFUSED_QUESTION
-        assert asked == [] and db.inserts() == 0
-        assert await agent.list_effects() == ()
+        assert db.inserts() == 0 and await agent.list_effects() == ()
 
         await agent.answer_job(job.job_id, "Skip it.")
         await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
-        payload = seen["payload"]
-        assert isinstance(payload, Mapping)
-        assert payload["committed_writes"] == []
-        assert asked == [] and db.inserts() == 0
+        assert db.inserts() == 0
     finally:
         await agent.close()
 
 
-async def test_a_subrun_write_is_refused_and_the_subrun_fails(
+async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        return ApprovalDecision.APPROVE
+
     model = JobModel()
-    agent, db, batch, asked = await _open(tmp_path, monkeypatch, model)
-    subrun_steps = write_steps(batch)
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    model.script(
+        main=[
+            *write_steps(batch),
+            reply(text="The write may not have committed."),
+            reply(text="Checked by hand."),
+        ]
+    )
+    db.commit_error = ConnectionError("lost")
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await wait_for_job(
+            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
+        )
+        (uncertain,) = await agent.list_effects(unresolved_only=True)
+        await agent.resolve_effect(
+            uncertain.receipt_id,
+            expected_digest=uncertain.receipt_digest,
+            decision=EffectResolutionDecision.CLOSE_WITHOUT_RETRY,
+            note="Checked the table by hand.",
+        )
+        # An idle supervisor waits minutes; only the resolution's wake gets here.
+        await wait_for_job(
+            agent, job.job_id, in_state(JobState.DONE), model=model, timeout=0.5
+        )
+    finally:
+        await agent.close()
+
+
+async def test_a_subrun_write_is_refused_and_the_subrun_reports_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    model = JobModel()
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    subrun_steps = [*write_steps(batch), reply(text="The write was refused.")]
     model.script(
         main=[
             reply(ToolCall("d", "delegate", {"goal": "Write", "context": ""})),
-            reply(text="The write needs a chat."),
+            reply(text="The write needs the main run."),
         ],
         subruns={"Write": lambda request: _next(subrun_steps, request)},
     )
@@ -115,7 +231,7 @@ async def test_a_subrun_write_is_refused_and_the_subrun_fails(
         done = await wait_for_job(
             agent, job.job_id, in_state(JobState.DONE), model=model
         )
-        assert [item.state for item in done.delegations] == [DelegationState.FAILED]
+        assert [item.state for item in done.delegations] == [DelegationState.DONE]
         assert asked == [] and db.inserts() == 0
         assert await agent.list_effects() == ()
     finally:

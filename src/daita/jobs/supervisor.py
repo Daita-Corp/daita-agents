@@ -40,7 +40,7 @@ from ..loop.models import (
     Transcript,
 )
 from ..observation import SupervisorStatus
-from ..run_modes import APPROVAL_UNAVAILABLE, IDLE_TIMEOUT
+from ..run_modes import APPROVAL_UNANSWERED, APPROVAL_UNAVAILABLE, IDLE_TIMEOUT
 from ..storage.errors import StorageError, StorageUnavailableError
 from ..storage.sqlite_records import (
     MAX_UNEXPECTED_FAILURES,
@@ -52,6 +52,7 @@ from .models import (
     APPROVAL_REFUSED_QUESTION,
     INTERRUPTED_BY_RESTART,
     JOB_CONTEXT_THRESHOLD,
+    UNANSWERED_APPROVAL_QUESTION,
     UNCERTAIN_WRITE_QUESTION,
     Delegation,
     DelegationState,
@@ -667,6 +668,10 @@ def _outcome(
     if result.reason == APPROVAL_UNAVAILABLE:
         # The run refused an approval at once; a person decides what next.
         return JobState.WAITING_FOR_YOU, APPROVAL_REFUSED_QUESTION, None
+    if result.reason == APPROVAL_UNANSWERED:
+        # Nobody answered within the idle limit; asking again in a new run
+        # would only open the same card.
+        return JobState.WAITING_FOR_YOU, UNANSWERED_APPROVAL_QUESTION, None
     if result.reason in _CONTINUE_REASONS:
         return None, None, None
     if result.reason == ProviderErrorCode.RATE_LIMIT_ERROR.value:

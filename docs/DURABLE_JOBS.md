@@ -18,12 +18,14 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays
-inside them. A job cannot ask for approval while it runs, so a write or
-external action is refused at once with `approval_unavailable`: nothing is
-written, the run ends and the job waits as *Needs you*. Answer to let it
-continue without that step, or cancel it and do the step in a chat. Sub-runs
-cannot start further sub-runs, ask you
-questions or start jobs.
+inside them. A write or external action asks you for approval, as in a chat,
+and the job's clock stops while the card is open. If nobody answers within 10
+minutes, nothing is written and the job waits as *Needs you*; answer to let it
+continue, and it asks again if it still needs that step. A job with no approval
+handler (`Agent.start_job` on an agent opened without one) refuses the action
+with `approval_unavailable` and waits the same way. Sub-runs cannot ask for
+approval, so their writes are refused and the main run can do them instead;
+nor can they start further sub-runs, ask you questions or start jobs.
 
 ## Surviving restarts
 
