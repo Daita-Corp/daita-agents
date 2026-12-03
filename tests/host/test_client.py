@@ -688,45 +688,45 @@ async def test_a_restarted_host_resets_the_stream_and_the_client_resyncs(
 
 
 @pytest.mark.integration
-async def test_questions_opened_before_connecting_reach_the_approval_handler(
+async def test_a_client_answers_approval_cards_only_for_runs_it_follows(
     start_host: StartHost,
 ) -> None:
     harness = await start_host(model=_remembering("Saved."))
     await harness.create_agent()
     run = await harness.submit(message="Remember revenue.", cwd=str(harness.work()))
-    await pending_interaction(harness.http, "sales")
-    holding = asyncio.Event()
-    withdrawn = asyncio.Event()
+    pending = await pending_interaction(harness.http, "sales")
+    bystander_asked: list[ApprovalRequest] = []
+    owner_asked: list[ApprovalRequest] = []
 
-    async def hold(request: ApprovalRequest) -> ApprovalDecision:
-        holding.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            withdrawn.set()
-        raise AssertionError("unreachable")
+    async def bystander(request: ApprovalRequest) -> ApprovalDecision:
+        bystander_asked.append(request)
+        return ApprovalDecision.DENY
 
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        await holding.wait()
+    async def owner(request: ApprovalRequest) -> ApprovalDecision:
+        owner_asked.append(request)
         return ApprovalDecision.APPROVE
 
     cwd = harness.work()
-    slow = await daita.connect(
-        "sales", cwd=cwd, root=harness.root, approval_handler=hold
+    other = await daita.connect(
+        "sales", cwd=cwd, root=harness.root, approval_handler=bystander
     )
-    fast = await daita.connect(
-        "sales", cwd=cwd, root=harness.root, approval_handler=approve
+    following = await daita.connect(
+        "sales", cwd=cwd, root=harness.root, approval_handler=owner
     )
     try:
-        finished = await finished_run(harness.http, "sales", run["run_ref"])
-        # The question was answered elsewhere, so the slow card is withdrawn.
-        await asyncio.wait_for(withdrawn.wait(), 10)
-    finally:
-        await slow.close()
-        await fast.close()
+        # Connected to the agent, but neither started nor follows that run.
+        await asyncio.sleep(0.3)
+        still = value(await harness.http.get("/v1/agents/sales/interactions"))
+        assert [item["id"] for item in still] == [pending["id"]]
+        assert bystander_asked == [] and owner_asked == []
 
-    assert finished["state"] == "completed"
-    assert finished["exit"].final_text == "Saved."
+        finished = await following.follow_run(run["run_ref"])
+    finally:
+        await other.close()
+        await following.close()
+
+    assert finished.final_text == "Saved."
+    assert len(owner_asked) == 1 and bystander_asked == []
 
 
 @pytest.mark.integration

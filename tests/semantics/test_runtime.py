@@ -357,7 +357,7 @@ async def test_missing_approval_and_denial_bind_current_evidence_without_state(
     )
     try:
         await agent.learn("When we say booked revenue, use booked_at.")
-        assert _error_code(_tool_results(provider)[0]) == "approval_required"
+        assert _error_code(_tool_results(provider)[0]) == "approval_unavailable"
         assert await agent.list_semantic_annotations() == ()
     finally:
         await agent.close()

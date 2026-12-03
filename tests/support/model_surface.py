@@ -75,12 +75,11 @@ ON_DEMAND_LOAD = (
     "routine_save",
     "skill_save",
 )
-# Lanes the model can be shown: foreground user runs, job runs and sub-runs,
-# and machine origins that carry no per-call target ceiling.
+# Lanes the model can be shown: chat and one-shot runs, and job and routine
+# runs (see run_modes.MODE_POLICIES).
 LANES: tuple[tuple[str, CallTargetLane | None], ...] = (
     ("foreground", CallTargetLane.FOREGROUND),
     ("job", CallTargetLane.JOB),
-    ("machine", None),
 )
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # A resource, source, relationship or link ID, a run-local handle as a JSON string

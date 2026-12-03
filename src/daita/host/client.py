@@ -349,6 +349,10 @@ class RemoteAgent:
         )
         self._stream: asyncio.Task[None] | None = None
         self._handlers: dict[str, asyncio.Task[None]] = {}
+        # Runs this client started or follows; it answers approvals only for
+        # these. Cards seen before their run is known here wait in _parked.
+        self._own_runs: set[str] = set()
+        self._parked: dict[str, Mapping[str, Any]] = {}
         self._claims: list[_Claim] = []
         self._runs: dict[str, asyncio.Event] = {}
         self._tasks: set[asyncio.Task[None]] = set()
@@ -574,6 +578,7 @@ class RemoteAgent:
         source_scope_ids: tuple[str, ...] = (),
         files_only: bool = False,
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         return await self._submit("run", locals())
 
@@ -584,6 +589,7 @@ class RemoteAgent:
         conversation_id: str | None = None,
         source_scope_ids: tuple[str, ...] = (),
         caller_principal_id: str | None = None,
+        unattended: bool = False,
     ) -> LoopExit:
         return await self._submit("learn", locals())
 
@@ -615,8 +621,17 @@ class RemoteAgent:
         )
 
     async def follow_run(self, run_ref: str) -> LoopExit:
-        """Wait for one host run, as run() does; cancelling the wait cancels it."""
+        """Wait for one host run, as run() does; cancelling the wait cancels it.
 
+        While following, this client's approval handler answers that run's
+        approval cards, and no other run's.
+        """
+
+        self._own_runs.add(run_ref)
+        for interaction_id, view in list(self._parked.items()):
+            if view.get("run_ref") == run_ref:
+                del self._parked[interaction_id]
+                self._interaction("opened", view)
         try:
             view = await self._finished(run_ref)
         except asyncio.CancelledError:
@@ -624,6 +639,8 @@ class RemoteAgent:
             with contextlib.suppress(Exception):
                 await self._cancel(run_ref)
             raise
+        finally:
+            self._own_runs.discard(run_ref)
         if view["exit"] is not None:
             return typing.cast(LoopExit, view["exit"])
         if view["error"] is not None:
@@ -732,6 +749,7 @@ class RemoteAgent:
     def _interaction(self, op: str, view: Mapping[str, Any]) -> None:
         interaction_id = view["id"]
         if op in ("resolved", "expired"):
+            self._parked.pop(interaction_id, None)
             task = self._handlers.pop(interaction_id, None)
             if task is not None:
                 task.cancel()
@@ -750,6 +768,10 @@ class RemoteAgent:
         context = None
         if kind is InteractionKind.TOOL_APPROVAL:
             if self._approval_handler is None:
+                return
+            if view.get("run_ref") not in self._own_runs:
+                # Another client's run, or ours before its run_ref arrives.
+                self._parked[interaction_id] = view
                 return
             respond = self._confirmation(kind, self._approval_handler).respond
         else:
@@ -877,6 +899,8 @@ class RemoteAgent:
         current = {view["id"] for view in pending}
         for interaction_id in [key for key in self._handlers if key not in current]:
             self._handlers.pop(interaction_id).cancel()
+        for interaction_id in [key for key in self._parked if key not in current]:
+            del self._parked[interaction_id]
         for view in pending:
             self._interaction("opened", view)
         await self._refresh()

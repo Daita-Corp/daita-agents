@@ -698,6 +698,7 @@ def test_run_without_model_opens_the_persisted_route_without_injection():
     agent.run.assert_awaited_once_with(
         "use persisted route",
         conversation_id=None,
+        unattended=True,
     )
     agent.close.assert_awaited_once()
 

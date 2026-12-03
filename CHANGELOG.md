@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+Home revision unchanged (4). No home is migrated by this release. A home where
+an unattended run has run (`daita run`, `Agent.run` without an approval
+handler) stores the new `one_shot` run origin, which 1.3.6 and earlier refuse
+to open: upgrade again rather than downgrading.
+
+- **Run modes.** Every run is a chat, one-shot, job or routine run, worked out
+  from how it started; the model never chooses. One table in
+  `daita.run_modes` holds each mode's approval rule and limits, replacing
+  constants spread across the runtime.
+- **Approvals by run mode.** A chat run and a job's main run ask a person. A
+  job's clock stops while its card is open, and a card nobody answers within
+  10 minutes holds the job as *Needs you* instead of waiting until the card
+  expires. A one-shot run and a job sub-run refuse a write or external action
+  at once with `approval_unavailable` and tell the model why. A routine
+  occurrence fails, and a routine that keeps trying to write pauses as *Needs
+  you* after 3 occurrences. **Routines therefore cannot write or run MCP
+  actions until permissions granted at creation arrive with home revision 5;**
+  do those steps in a chat or a job. `daita run` through the host no longer answers
+  other runs' approval cards with a denial, and no client answers a card for a
+  run it did not start.
+- **Time limits for background work.** A job run has 30 minutes and a routine
+  occurrence 15; either ends as `idle_timeout` when one model call or tool
+  batch makes no progress for 10 minutes, and the model is told the time left
+  at 80%. A job continues in a new run. A routine's wait for an execution slot
+  no longer counts against its time, as it already did not for jobs. Chat and
+  one-shot runs keep the agent's configured limit.
+- **Longer queries in jobs and routines.** `data_query` may run each statement
+  for 120 seconds and a call for 300 seconds in a job or routine (5 and 15 in a
+  chat); rows and bytes returned are unchanged. Routines now have the job
+  ceiling of 16 tables per call. A chat query that hits its time limit suggests
+  continuing as a background job.
+- **Routine overlap.** A slot that falls due while the previous run is still
+  going is skipped and logged.
+- **Overrides change only what they name.** `daita run --no-host
+  --max-cost-usd` and `Agent.open(limits={...})` with a mapping keep the saved
+  step, token and time limits.
+- Removed: the unenforced wall-time and result-size ceilings on
+  `ExecutionAdmissionPolicy`.
+
 ## 1.3.6 (2026-12-02)
 
 Home revision unchanged (4). No home is migrated by this release.

@@ -396,10 +396,10 @@ status = await agent.attach_mcp_server(
 )
 ```
 
-Admitting an action grants no standing authority. Every invocation, in a
-foreground, scheduled or job run, requires exact approval at the time through
-the ordinary runtime; in a scheduled or job run the host opens the approval and
-notifies you, and the card names the routine or job. The public typed
+Admitting an action grants no standing authority. Every invocation requires
+exact approval at the time through the ordinary runtime, so only a chat run or a
+job's main run can invoke one; a scheduled, sub-run or one-shot run is refused at
+once with `approval_unavailable`. The public typed
 admission API is a local operator control and must not be delegated to
 model-written content.
 
@@ -455,7 +455,7 @@ run-now, resume, changed arguments, revision and new effectful clones. Exact hum
 recovery records a receipt-linked decision without invoking anything. See
 [effect receipts and recovery](EFFECT_RECEIPTS.md) and
 [scheduled assignments](SCHEDULED_ROUTINES.md). A background job's MCP action
-asks a person at the time; an uncertain receipt holds the job. This implementation and
+asks for approval, and an uncertain receipt holds the job until it is resolved. This implementation and
 its deterministic fake-I/O acceptance are not production release approval.
 
 The [offline assignment and recovery walkthrough](../examples/03_offline_assignments_and_recovery.py)

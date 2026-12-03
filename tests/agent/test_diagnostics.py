@@ -185,7 +185,8 @@ async def test_foreground_records_are_private_payload_free_and_sized(tmp_path):
         for event in observed
         if event.kind.value in {record["kind"] for record in records}
     ] == [record["kind"] for record in records]
-    assert {record["run_origin"] for record in records} == {"user"}
+    # Run with no approval handler: nobody can answer, so the run is one-shot.
+    assert {record["run_origin"] for record in records} == {"one_shot"}
 
     first, second = (r["data"] for r in records if r["kind"] == "model.completed")
     assert first["cache_read_tokens"] == 64

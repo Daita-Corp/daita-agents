@@ -35,7 +35,6 @@ from . import (
     HttpSource,
     LocalFileAccess,
     LocalWorkspace,
-    LoopLimits,
     MCPAuthentication,
     MCPBindingStatus,
     MCPServerInspection,
@@ -706,7 +705,7 @@ class _RunEvents:
         self._changed = asyncio.Event()
 
     def observe(self, event: AgentEvent) -> None:
-        if event.run_origin != "user":
+        if not event.started_by_person:
             return
         self._events.setdefault(event.run_id, []).append(event)
         if event.kind is AgentEventKind.RUN_COMPLETED:
@@ -1214,12 +1213,6 @@ def _demo_guide(result: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
-async def _deny_without_prompting(request: ApprovalRequest) -> ApprovalDecision:
-    # A one-shot run never prompts or writes; in process it has no handler.
-    del request
-    return ApprovalDecision.DENY
-
-
 def _routine_intent(args: argparse.Namespace) -> RoutineIntent:
     """Read one routine from a small spec file and flags; flags win."""
 
@@ -1357,21 +1350,23 @@ async def _execute(args: argparse.Namespace) -> object:
         events = _RunEvents() if args.events_jsonl and not args.no_host else None
         try:
             if not args.no_host:
+                # No approval handler: this client answers no cards, and the
+                # run itself refuses approvals as one-shot.
                 run_agent = await _open_agent(
                     args,
                     workspace,
                     {},
                     observer=None if events is None else events.observe,
-                    approval_handler=_deny_without_prompting,
                 )
             else:
                 library: dict[str, object] = {
                     "observer": _write_event_jsonl if args.events_jsonl else None,
                     "diagnostics_path": _absolute_path(args.diagnostics_path),
+                    # Changes only the cost limit; the saved limits keep the rest.
                     "limits": (
                         None
                         if args.max_cost_usd is None
-                        else LoopLimits(max_estimated_cost_usd=args.max_cost_usd)
+                        else {"max_estimated_cost_usd": args.max_cost_usd}
                     ),
                 }
                 if args.model is not None:
@@ -1390,11 +1385,13 @@ async def _execute(args: argparse.Namespace) -> object:
                         args.message,
                         conversation_id=args.conversation_id,
                         files_only=True,
+                        unattended=True,
                     )
                     if args.files_only
                     else await run_agent.run(
                         args.message,
                         conversation_id=args.conversation_id,
+                        unattended=True,
                     )
                 )
             except asyncio.CancelledError:

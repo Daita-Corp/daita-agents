@@ -77,10 +77,21 @@ wall-time, token and estimated-cost limits bound every run.
 Runs come from two places:
 
 - **Foreground runs**: a person asks through the TUI, CLI or Python API.
-  Effects need interactive approval.
+  Effects need interactive approval. A run nobody watches (`daita run`,
+  `Agent.run` without an approval handler, an `unattended` host run) is
+  one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts and asks a person, through the host,
-  before every effect.
+  its `ExecutionScope` when the run starts. A job's main run asks the person
+  for approval and its clock stops while the card is open; a card nobody
+  answers within 10 minutes holds the job as Needs you. Routine
+  occurrences and sub-runs refuse effects at once, since nobody can approve
+  while they run.
+
+A run's mode (`run_modes.RunMode`) follows from its stored origin, and
+`run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
+it asks, how long a card may stay open, whether a refusal ends the run, and
+the refusal text), plus the rule for a job's sub-runs; `RunInput.approval_rule`
+picks the one that applies.
 
 ## System map
 
@@ -128,12 +139,21 @@ These protect users. Each comes with the reason it exists.
    function rules; the engine resolves names inside a read-only transaction. The
    catalog is advisory and never grants or denies access. *Why: model text cannot
    be trusted, and a cached description of a source cannot be trusted either.*
-5. **External effects are approved at the time, receipted and never replayed.**
-   Every external effect is approved by a person at the time, bound to its exact
-   arguments, receipted before dispatch, and never retried or replayed. An
-   uncertain outcome stays uncertain until a person resolves it. A run that
-   cannot ask a person cannot perform effects. *Why: duplicate or unexplained
-   writes to a user's systems are the worst failure Daita can cause.*
+5. **External effects are approved by a person, receipted and never replayed.**
+   Every external effect is approved by a person, either at the time, bound to
+   its exact arguments, or in advance through a narrow grant. A grant is shown
+   to the person when they create the routine or job, names the capability,
+   source, resource and kind of operation it allows (never "any SQL"), becomes
+   void when the routine's or job's prompt or sources change, and can be
+   revoked. Approving one refused action allows it once; widening a grant is a
+   separate choice the person sees. Every effect is receipted before dispatch
+   and never retried or replayed, and an uncertain outcome stays uncertain
+   until a person resolves it. A run that can neither ask a person nor rely on
+   a matching grant refuses the effect at once. Grants are stored from home
+   revision 5; until then only approval at the time exists. *Why: duplicate or
+   unexplained writes to a user's systems are the worst failure Daita can
+   cause, and unattended work is where nobody would notice them; but a person
+   approving the same scheduled write every day stops reading the card.*
 6. **A run's scope is fixed when the run starts.** Model text and tool results
    cannot widen it during the run. *Why: unattended work must stay within what
    the person set up, and a prompt injection must not reach new sources.*
@@ -249,8 +269,8 @@ user's side.
    than creating a new domain.
 2. Declare a `Capability` in that domain's declarations with a stable `id`,
    input and output schemas, `access_mode` and `operational_effect`. Add an
-   `EffectReceiptPolicy` for external effects; every run asks a person before
-   performing one.
+   `EffectReceiptPolicy` for external effects; a chat run or a job's main run
+   asks a person before performing one, and every other run refuses it.
 3. Implement its `Executor`, plus an optional `ToolView` for the model-facing
    shape.
 4. In the domain, project when the tool applies, bind arguments and revalidate
@@ -265,8 +285,8 @@ user's side.
 Nothing to do: every capability is usable by scheduled and job runs unless it is
 on the exclusion list in `hosting/embedded.py` (local computer files, and
 creating, changing or running routines and jobs). An effectful capability still
-needs an `EffectReceiptPolicy`; the run asks a person before performing it.
-Check the scheduled-run limits in `docs/architecture/jobs-and-routines.md`.
+needs an `EffectReceiptPolicy`, and machine runs refuse it until grants at
+creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 
 ### Add a source type
 1. Register a `SourceType`: built-in in `adapters/registry.py`, or passed at
@@ -570,8 +590,9 @@ protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run, which asks a person before
-  effects.
+  run: a routine occurrence, job run or sub-run. A job's main run asks a person
+  for approval; routine occurrences and sub-runs refuse effects because nobody
+  can approve while they run.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

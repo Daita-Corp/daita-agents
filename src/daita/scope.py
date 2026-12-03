@@ -8,6 +8,8 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
 
+from .run_modes import USER_ORIGINS
+
 if TYPE_CHECKING:
     from .loop.models import RunInput
 
@@ -257,8 +259,6 @@ async def resolve_effective_source_scope(
     user run; machine-originated runs never receive it.
     """
 
-    from .loop.models import RunOrigin
-
     empty = EffectiveSourceScope(frozenset(), frozenset())
     ceiling = run.execution_scope
     prepared = run.resolved_source_scope
@@ -270,7 +270,7 @@ async def resolve_effective_source_scope(
         requested = allowed if requested is None else requested & allowed
     elif (
         requested is not None
-        and run.origin is RunOrigin.USER
+        and run.origin in USER_ORIGINS
         and catalog.session_source_id is not None
     ):
         # The live session folder is not a catalog source; a source filter
@@ -292,7 +292,7 @@ async def resolve_effective_source_scope(
     )
     if requested is not None:
         sources &= requested
-    if ceiling is not None or run.origin is not RunOrigin.USER:
+    if ceiling is not None or run.origin not in USER_ORIGINS:
         sources -= {catalog.session_source_id}
     if not sources:
         return empty

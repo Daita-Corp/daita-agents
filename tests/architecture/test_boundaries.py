@@ -881,7 +881,7 @@ def test_graph_finalization_and_distribution_have_single_current_owners():
     tui_app = (PACKAGE / "tui" / "app.py").read_text(encoding="utf-8")
     assert "require_agent().work_board(" in tui_controller
     assert "require_agent().acknowledge_delivery(" in tui_controller
-    assert "event.run_origin" in tui_app
+    assert "event.started_by_person" in tui_app
     for presentation in (result_screen, work_board_view):
         assert "Agent.run" not in presentation
         assert "_embedded" not in presentation

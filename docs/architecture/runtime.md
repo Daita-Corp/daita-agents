@@ -28,7 +28,11 @@ were used keep its run-local handles. Code that reads call arguments uses the ex
 public `Agent.tool_evidence`), never per-reader re-resolution;
 `tests/architecture` enforces this.
 
-Outer step, wall-time, token, and estimated-cost limits bound the loop. Every
+Outer step, wall-time, token, and estimated-cost limits bound the loop. A run's
+mode (`run_modes.RunMode`, from its stored origin) sets its time:
+chat and one-shot runs use the configured wall time; job and routine runs have
+a fixed total, end as `idle_timeout` when one model call or tool batch makes no
+progress for the idle limit, and tell the model the time left at 80%. Every
 requested tool call receives exactly one result in call order, including when
 independent reads execute concurrently or another call fails.
 
@@ -273,9 +277,19 @@ domain.
 
 External native data effects and admitted external actions declare an
 `EffectReceiptPolicy`. Effect-free and local management capabilities cannot use
-it. Every effect, in a foreground or a machine run, asks a person at the time
-through the agent's `ApprovalHandler`; a run with no handler refuses the effect
-with `approval_required`. There are no standing grants: a capability declares
+it. Every effect asks a person at the time through the agent's
+`ApprovalHandler`, as the run's `ApprovalRule` in `run_modes.MODE_POLICIES`
+says (`RunInput.approval_rule`; job sub-runs have their own). Chat and job
+runs ask, and the run's clock stops while a card is open. A job's rule bounds
+an open card to 10 minutes from when it opens; unanswered by then, the run
+ends as `approval_unanswered`, holding the job as Needs you. One-shot and
+routine runs, job sub-runs, and any run with no handler refuse the effect at
+once with `approval_unavailable` and the rule's refusal text, and open no card;
+where the rule says a refusal ends the run (job main runs and routines), the
+job waits as Needs you and the occurrence fails.
+Invariant 5 allows narrow grants given when a routine or job is created; they
+are stored from home revision 5, and until then there are none: a capability
+declares
 no unattended eligibility, and scheduled and job runs may use every capability
 except the exclusion list in `hosting/embedded.py` (routine and job management;
 local computer files are outside their scope). Older run scopes and receipts may

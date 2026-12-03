@@ -36,6 +36,7 @@ from tests.support.mcp_routine_harness import (
     repeats,
     report_path,
 )
+from tests.support.run_modes import let_machine_runs_ask
 
 pytestmark = [
     pytest.mark.acceptance,
@@ -49,6 +50,12 @@ pytestmark = [
         ),
     ),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 @pytest.fixture(params=model_ids())

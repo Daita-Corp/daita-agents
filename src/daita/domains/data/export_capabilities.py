@@ -99,7 +99,7 @@ from ...llm.models import (
     ToolResultBlock,
 )
 from ...loop.analysis import AnalysisEvidence
-from ...loop.models import RunInput, RunOrigin, Transcript
+from ...loop.models import USER_ORIGINS, RunInput, Transcript
 from ...loop.session import RunSession
 from ...scope import (
     EffectiveSourceScope,
@@ -1898,12 +1898,12 @@ class ArtifactCapabilityDomain:
             capability = self._capabilities[view.capability_id]
             if capability.id in LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS and (
                 self._workspace is None
-                or run.origin is not RunOrigin.USER
+                or run.origin not in USER_ORIGINS
                 or run.execution_scope is not None
             ):
                 continue
             if capability.id in _LOCAL_DELIVERY_CAPABILITIES and (
-                run.origin is not RunOrigin.USER or run.execution_scope is not None
+                run.origin not in USER_ORIGINS or run.execution_scope is not None
             ):
                 continue
             if (
@@ -1955,7 +1955,7 @@ class ArtifactCapabilityDomain:
         if capability.id == ARTIFACT_EDIT_TEXT_CAPABILITY_ID:
             if (
                 self._workspace is None
-                or run.origin is not RunOrigin.USER
+                or run.origin not in USER_ORIGINS
                 or run.execution_scope is not None
             ):
                 raise CapabilityInputError(
@@ -2861,7 +2861,7 @@ class ArtifactCapabilityDomain:
     ) -> ArtifactDraft:
         if (
             self._workspace is None
-            or run.origin is not RunOrigin.USER
+            or run.origin not in USER_ORIGINS
             or run.execution_scope is not None
         ):
             raise ToolOutputValidationError(

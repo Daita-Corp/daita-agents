@@ -55,7 +55,14 @@ from tests.support.home_revisions import (
 from tests.support.host import StartHost, host_workspace
 from tests.support.mcp_actions import ActionFixture
 from tests.support.paths import REPO_ROOT
+from tests.support.run_modes import let_machine_runs_ask
 from tests.support.workspace import workspace_for
+
+
+@pytest.fixture(autouse=True)
+def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Machine-run effects through an approval; see let_machine_runs_ask.
+    let_machine_runs_ask(monkeypatch)
 
 
 def _sha256(path: Path) -> str:

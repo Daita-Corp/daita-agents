@@ -3,8 +3,9 @@
 A routine is a title, a prompt and a schedule. Optionally it names the sources
 to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
-conversation's Inbox. Reads just run; any write or external action asks you at
-the time. The background host must be running for routines to progress (see
+conversation's Inbox. Reads just run. A routine cannot ask for approval while it
+runs, so a write or external action is refused; do those in a chat. The
+background host must be running for routines to progress (see
 [The background host](#the-background-host)).
 
 ## What a routine holds
@@ -29,10 +30,19 @@ Everything else is a fixed default, with no option to change it:
   so it does not appear in routine inspection. The routine then waits for its
   next future slot. There is no stale-slot cutoff: a missed daily report still
   runs late.
-- **Run limits:** each run has the agent's normal step, time, token and cost
-  limits and uses the agent's current model routes.
+- **A slot that comes while the previous run is still going is skipped.** The
+  host logs a warning with the routine id and how many slots were skipped; like
+  missed slots, the count is reported, not stored.
+- **Run limits:** each run has the agent's normal step, token and cost limits
+  and uses the agent's current model routes. Its time is fixed by Daita: 15
+  minutes in total, and a run ends when one model call or tool batch makes no
+  progress for 10 minutes. At 80% of the total the model is told how much time
+  is left. Waiting for an execution slot does not count. A `data_query` call may
+  run each statement for 120 seconds and 300 seconds in all, and name at most
+  16 tables; rows and bytes returned are the same as in a chat.
 - **Failures:** a recurring routine pauses as **Needs you** after 3
-  consecutive failed runs. Resuming it clears the count.
+  consecutive failed runs, refused approvals included. Resuming it clears the
+  count.
 - **Lifetime:** a one-time routine ends (`completed`) after it runs; a
   recurring routine runs until you pause or disable it.
 
@@ -81,22 +91,22 @@ pauses, resumes, runs now, or disables one routine.
 A foreground run that stops after a routine was saved does not undo the save;
 the terminal shows the saved receipt beside the stopped-run notice.
 
-## Writes ask at the time
+## Writes are refused
 
 A scheduled run can read the routine's sources and use every capability except
 local computer files and creating, changing or running routines and jobs. Its
 scope is fixed when the run starts: a source added later is seen by the next
 run, not the current one.
 
-When a run wants to write (a PostgreSQL insert, update or delete, an admitted MCP
-action), it pauses and the host opens an approval naming the routine. A desktop
-notification appears if no window is watching; opening `daita` shows the card.
-Approve and the run continues; deny and the model gets the refusal and carries
-on. If nobody answers within 24 hours, the run is interrupted (not denied) and
-the occurrence shows as Needs you. Every write is receipted before dispatch and
-never retried or replayed. An uncertain outcome pauses the routine until you
-resolve it; see [Effect receipts and recovery](EFFECT_RECEIPTS.md). Resume and
-run-now are refused while such a receipt is unresolved.
+Nobody is there to approve while a routine runs, so a write (a PostgreSQL
+insert, update or delete, an admitted MCP action) is refused at once with
+`approval_unavailable`: no card opens and nothing is written. The run ends and
+the occurrence counts as failed, so a routine that keeps trying to write pauses
+as Needs you after 3 occurrences. Permissions granted when a routine is created
+are planned for a later home revision. Receipts from earlier routine writes
+keep their recovery rules; an uncertain outcome pauses the routine until you
+resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)), and resume
+and run-now are refused while such a receipt is unresolved.
 
 A provider quota rejection fails that occurrence without counting toward the 3
 failures, and the host leaves due slots unclaimed for a hold that starts at
@@ -268,5 +278,5 @@ title, prompt, schedule, state, counters and named sources (its former source
 ceiling; an empty one now means every current source) and keeps running. Its
 frozen access, grants, model routes, sensitivity ceiling, budgets, expiry,
 outcome contract, precheck, pinned skills and promotion evidence are dropped,
-and any write it makes now asks at the time. An occurrence that was mid-precheck
+and any write it tries is refused. An occurrence that was mid-precheck
 continues as an ordinary claim; one skipped as unchanged counts as completed.

@@ -20,7 +20,7 @@ from daita.capability_runtime import (
     _require_call_target_ceiling,
     call_target_lane,
 )
-from daita.loop.models import RunOrigin
+from daita.run_modes import RunMode
 from tests.capabilities._toolbox_support import (
     AccessMode,
     ApprovalDecision,
@@ -270,27 +270,24 @@ async def test_limits_appear_once_in_description_and_once_in_guidance():
 
 
 def test_rendered_and_enforced_target_bounds_read_one_lane_policy():
-    lanes = {origin: call_target_lane(origin) for origin in RunOrigin}
+    lanes = {mode: call_target_lane(mode) for mode in RunMode}
+    # Attended and one-shot runs share the foreground lane; machine runs,
+    # routines included, share the job lane.
     assert lanes == {
-        RunOrigin.USER: CallTargetLane.FOREGROUND,
-        RunOrigin.JOB: CallTargetLane.JOB,
-        RunOrigin.JOB_SUBRUN: CallTargetLane.JOB,
-        RunOrigin.JOB_TASK: None,
-        RunOrigin.JOB_EVENT: None,
-        RunOrigin.SCHEDULED_ROUTINE: None,
+        RunMode.CHAT: CallTargetLane.FOREGROUND,
+        RunMode.ONE_SHOT: CallTargetLane.FOREGROUND,
+        RunMode.JOB: CallTargetLane.JOB,
+        RunMode.ROUTINE: CallTargetLane.JOB,
     }
-    assert _POLICY.call_target_ceiling(lanes[RunOrigin.USER]) == 4
-    assert _POLICY.call_target_ceiling(lanes[RunOrigin.JOB]) == 16
-    for origin, lane in lanes.items():
+    for mode, lane in lanes.items():
         ceiling = _POLICY.call_target_ceiling(lane)
-        sentence = _POLICY.limits_sentence(lane)
-        if ceiling is None:
-            assert sentence is None
-            continue
-        assert sentence == f"Limits: at most {ceiling} tables per call."
+        assert ceiling is not None
+        assert _POLICY.limits_sentence(lane) == (
+            f"Limits: at most {ceiling} tables per call."
+        )
         fits = {"tables": tuple(f"t{i}" for i in range(ceiling))}
         over = {"tables": tuple(f"t{i}" for i in range(ceiling + 1))}
-        if origin is RunOrigin.USER:
+        if lane is CallTargetLane.FOREGROUND:
             # Foreground admission: the rendered bound is the inline boundary.
             assert _POLICY.admission_error(fits, ExecutionPreference.AUTO) is None
             assert _POLICY.admission_error(over, ExecutionPreference.AUTO) is not None

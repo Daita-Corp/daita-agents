@@ -28,6 +28,14 @@ from ..llm.models import (
     ToolCall,
     ToolResultBlock,
 )
+from ..run_modes import (
+    MODE_POLICIES,
+    ORIGIN_MODES,
+    USER_ORIGINS,
+    ApprovalRule,
+    RunMode,
+    RunOrigin,
+)
 from ..scope import EffectiveSourceScope
 
 _MIN_TOOL_RESULT_BYTES = 128
@@ -50,17 +58,13 @@ def _aware(value: datetime, field_name: str) -> None:
         raise ValueError(f"{field_name} must be timezone-aware")
 
 
-class RunOrigin(str, Enum):
-    USER = "user"
-    # JOB_EVENT and JOB_TASK are decoded from stored runs only; no new run uses them.
-    JOB_EVENT = "job_event"
-    JOB_TASK = "job_task"
-    SCHEDULED_ROUTINE = "scheduled_routine"
-    JOB = "job"
-    JOB_SUBRUN = "job_subrun"
-
-
 JOB_ORIGINS = frozenset({RunOrigin.JOB, RunOrigin.JOB_SUBRUN})
+_SCOPE_MODES = {
+    ExecutionScopeKind.SCHEDULED_ROUTINE: RunMode.ROUTINE,
+    ExecutionScopeKind.JOB: RunMode.JOB,
+    ExecutionScopeKind.JOB_EVENT: RunMode.JOB,
+    ExecutionScopeKind.GRAPH_TASK: RunMode.JOB,
+}
 # A machine-terminated job run whose context passed the job's threshold.
 CONTEXT_THRESHOLD_REASON = "context_threshold_reached"
 
@@ -92,7 +96,7 @@ class RunStartEnvelope:
         if len(payload_bytes) > _MAX_MACHINE_PAYLOAD_BYTES:
             raise ValueError("run start untrusted payload exceeds its byte bound")
         computed_payload_digest = "sha256:" + sha256(payload_bytes).hexdigest()
-        if self.origin is RunOrigin.USER:
+        if self.origin in USER_ORIGINS:
             _required_text(self.user_message or "", "run start user_message")
             if (
                 any(
@@ -172,11 +176,15 @@ class RunStartEnvelope:
         object.__setattr__(self, "untrusted_payload", payload)
 
     @classmethod
-    def user(cls, message: str) -> "RunStartEnvelope":
-        return cls(origin=RunOrigin.USER, user_message=message)
+    def user(
+        cls, message: str, origin: RunOrigin = RunOrigin.USER
+    ) -> "RunStartEnvelope":
+        if origin not in USER_ORIGINS:
+            raise ValueError("a user run start needs a user origin")
+        return cls(origin=origin, user_message=message)
 
     def canonical_message(self) -> CanonicalMessage:
-        if self.origin is RunOrigin.USER:
+        if self.origin in USER_ORIGINS:
             assert self.user_message is not None
             return CanonicalMessage(
                 role=MessageRole.USER,
@@ -278,10 +286,10 @@ class RunInput:
         start = self.start or RunStartEnvelope.user(self.message)
         if not isinstance(start, RunStartEnvelope):
             raise TypeError("run start must be RunStartEnvelope or None")
-        if start.origin is RunOrigin.USER and start.user_message != self.message:
+        if start.origin in USER_ORIGINS and start.user_message != self.message:
             raise ValueError("run message must match its normalized user start")
         if (
-            start.origin is not RunOrigin.USER
+            start.origin not in USER_ORIGINS
             and start.trusted_instruction != self.message
         ):
             raise ValueError("run message must match its trusted machine instruction")
@@ -305,6 +313,23 @@ class RunInput:
     def execution_scope(self) -> ExecutionScope | None:
         assert self.start is not None
         return self.start.execution_scope
+
+    @property
+    def mode(self) -> RunMode:
+        """Worked out from the stored origin and scope; never chosen by the model."""
+        mode = ORIGIN_MODES[self.origin]
+        scope = self.execution_scope
+        if scope is not None and _SCOPE_MODES[scope.scope_kind] is not mode:
+            raise ValueError("run origin and execution scope name different modes")
+        return mode
+
+    @property
+    def approval_rule(self) -> ApprovalRule:
+        """The run-mode table's approval rule for this run."""
+        policy = MODE_POLICIES[self.mode]
+        if self.origin is RunOrigin.JOB_SUBRUN and policy.subrun_approval:
+            return policy.subrun_approval
+        return policy.approval
 
     def start_message(self) -> CanonicalMessage:
         assert self.start is not None

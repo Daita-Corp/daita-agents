@@ -68,8 +68,9 @@ is in `hosting/embedded.py`.
 
 A main run (`RunOrigin.JOB`) is a machine run: its scope is fixed at start from
 the job's sources (or every current source) and every capability except the
-exclusions, its limits are the agent's normal run limits, and writes ask a
-person at the time. Its start is a code-owned instruction plus an untrusted
+exclusions, it has the agent's step, token and cost limits and the `JOB` time
+limits in `run_modes.MODE_POLICIES`, and it asks a person for approval (see
+*Limits, writes and cancellation*). Its start is a code-owned instruction plus an untrusted
 payload: the objective, checklist, delegation summaries, answers, the writes
 already committed (from receipts) and the previous run's last assistant
 message, shrunk oldest-first to fit its bound. Main runs live in a conversation
@@ -79,8 +80,8 @@ history.
 A job continues in a new run when the host restarts while it is running, when a
 main run's last request passed 60% of the model's input window (the run ends
 after that step as `context_threshold_reached`), when the person answers its
-question, after a run stopped at one of its own step, time, token or
-tool-call limits, after a provider stall (`timeout`), and after a reply the
+question, after a run stopped at one of its own step, time (total or
+`idle_timeout`), token or tool-call limits, after a provider stall (`timeout`), and after a reply the
 output cap cut off (`output_limit`, including a cut-off tool call). Sub-runs that were
 running at a restart are marked failed with "Interrupted by restart."; the
 model sees that and can delegate again. A run that ends with final text while
@@ -93,9 +94,9 @@ saved, so a run can load a table instead of rebuilding it. A provider rate limit
 holds the job for five minutes without using one of its runs, charging only
 measured tokens; twelve holds in a row (an hour) fail the job as
 `job_run_rate_limit_error`. Exhausted credits or spending limits report
-`billing_error` and fail the job at once, since waiting cannot restore them. An
-unanswered approval interrupts the run and holds the job as **Needs you**; any
-other run failure fails the job.
+`billing_error` and fail the job at once, since waiting cannot restore them. A
+refused or unanswered approval holds the job as **Needs you** with a
+code-written question; any other run failure fails the job.
 
 ### Limits, writes and cancellation
 
@@ -108,11 +109,14 @@ wait that times out leaves the job running to try again. Sub-runs run
 inside their main run's lease and deadline, at most `HostCapacityLimits.
 job_parallelism` (default 2) per agent at once.
 
+A job's main run asks a person for each effect, with its clock stopped while
+the card is open; a card unanswered for the rule's card time (10 minutes,
+counted from when it opens) ends the run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
+refuse effects at once, since a card would hold their main run's delegate call.
 A receipt is reserved only after approval, and a job receipt requires its job
-to be running. A write waiting for approval at a restart was never dispatched:
-the resumed run sees it is not committed and asks again. An uncertain receipt
-holds the job as **Needs you** until a person resolves it, and resolving the
-job's last uncertain write lets it continue.
+to be running. An uncertain receipt holds the job as **Needs you** until a
+person resolves it, and resolving the job's last uncertain write lets it
+continue.
 
 `job_cancel` stops the main run and its sub-runs at once; a cancelled job never
 restarts. Agent identity is the job authorization boundary; the originating
@@ -158,19 +162,25 @@ time slot is due. Fixed code defaults, with no options:
   conversation gets a new one of its own);
 - after downtime the latest missed slot runs once and older ones are skipped,
   logged with their count (not stored); there is no backlog;
-- each run has the agent's current model and normal run limits, and a routine
-  has no sensitivity ceiling of its own; its prompt counts as internal;
+- a slot that falls due while the previous run is still going is skipped and
+  logged the same way;
+- each run has the agent's current model, its step, token and cost limits and
+  the `ROUTINE` time limits in `run_modes.MODE_POLICIES`; the execution lease
+  wait does not count against its time. A routine has no sensitivity ceiling of
+  its own; its prompt counts as internal;
 - a recurring routine runs until paused or disabled, and pauses as Needs you
-  after 3 consecutive failures; resuming clears the count;
+  after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, refused approvals
+  included; resuming clears the count;
 - a one-time routine ends after it runs.
 
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
 computer files, and creating, changing or running routines and jobs). Reads
-just run; every write or external action asks a person at the time through the
-host's interactions, is receipted before dispatch and is never replayed. An
-uncertain receipt pauses the routine until a person resolves it.
+just run; a write or external action is refused at once (`approval_unavailable`)
+and the occurrence fails, because nobody can answer while it runs and grants
+at creation (invariant 5) are stored only from home revision 5. An uncertain receipt from an earlier
+version pauses the routine until a person resolves it.
 
 Routine occurrences validate committed artifacts against one fixed code
 outcome (any artifacts within the shared delivery bounds). `DistributionPlan` freezes ordered target bindings. `Delivery` is the sole

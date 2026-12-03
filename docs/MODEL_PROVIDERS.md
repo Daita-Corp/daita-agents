@@ -181,7 +181,10 @@ Pooling is disabled by default. Pool size is clamped to the source permit and to
 connection ceilings. Reserved slots, including idle pools and pools being retired,
 never exceed `max_connections`; idle pools are retired when a new source needs
 capacity. Integer ceilings are eight; timeout bounds are finite and positive
-(acquire/statement at most 60 seconds, idle 3600, cleanup 10). These settings are
+(acquire/statement at most 60 seconds, idle 3600, cleanup 10).
+`statement_timeout_seconds` is the default for reads that set no time of their
+own; `data_query` sets its run mode's statement time (5 seconds in a chat, 120
+in a job or routine, from `run_modes.MODE_POLICIES`). These settings are
 runtime-only and apply through create, open and from-storage. Drain and reopen to
 change them. They grant no source, resource, effect or scheduled authority.
 

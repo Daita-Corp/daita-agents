@@ -1624,7 +1624,7 @@ class DaitaApp(App[int]):
         if self._shutting_down:
             return
         event = message.event
-        if event.run_origin != "user":
+        if not event.started_by_person:
             if event.kind is AgentEventKind.RUN_STARTED:
                 self._autonomous_run_ids.add(event.run_id)
                 await self._refresh_status()

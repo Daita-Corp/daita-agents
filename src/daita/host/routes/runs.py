@@ -14,6 +14,7 @@ _SUBMIT = {
     "conversation_id": str | None,
     "source_scope_ids": tuple[str, ...],
     "files_only": bool,
+    "unattended": bool,
     "mode": str,
     "cwd": str | None,
 }
@@ -21,6 +22,7 @@ _DEFAULTS: dict[str, object] = {
     "conversation_id": None,
     "source_scope_ids": (),
     "files_only": False,
+    "unattended": False,
     "mode": "run",
     "cwd": None,
 }

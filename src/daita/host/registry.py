@@ -264,7 +264,7 @@ class AgentRegistry:
     def _observe(self, name: str, event: AgentEvent) -> None:
         self._runs.observe(event)
         self._bus.publish(name, EventType.AGENT_EVENT, event)
-        if event.kind is AgentEventKind.RUN_COMPLETED and event.run_origin != "user":
+        if event.kind is AgentEventKind.RUN_COMPLETED and not event.started_by_person:
             self._bus.publish(name, EventType.WORK_CHANGED, {"run_id": event.run_id})
 
     def _for(self, cwd: Path | None) -> LocalWorkspace:

@@ -861,7 +861,7 @@ async def test_reopen_starts_no_learning_work_and_persists_no_skill_approval(tmp
         assert reopened_provider.requests == ()
         assert await reopened.read_skill("persisted") is not None
         result = (await _step_results(reopened, "Replace the skill."))[unapproved.id]
-        assert _error_code(result) == "approval_required"
+        assert _error_code(result) == "approval_unavailable"
         current = await reopened.read_skill("persisted")
         assert current is not None
         assert current.instructions != "Not approved."

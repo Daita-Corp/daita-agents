@@ -28,9 +28,8 @@ MAX_SCHEDULED_ROUTINES_PER_AGENT = 128
 MAX_ACTIVE_ROUTINES_PER_AGENT = 32
 MAX_ROUTINE_OCCURRENCES = 10_000
 MAX_ROUTINE_ATTEMPTS = 3
-# Code defaults: a recurring routine pauses as Needs you after this many
-# consecutive failures; the counter's stored bound admits older records.
-ROUTINE_FAILURE_LIMIT = 3
+# The counter's stored bound admits older records; ROUTINE_FAILURE_LIMIT, in
+# the run-mode table, is when a routine goes to Needs you.
 MAX_ROUTINE_CONSECUTIVE_FAILURES = 10
 MAX_ROUTINE_LIST_PAGE_SIZE = 50
 MAX_ROUTINE_HISTORY_PAGE_SIZE = 100

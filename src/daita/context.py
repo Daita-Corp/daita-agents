@@ -97,6 +97,7 @@ from .llm.models import (
 from .loop.models import (
     JOB_ORIGINS,
     LAST_REQUEST_NOTE,
+    USER_ORIGINS,
     ConversationRun,
     LoopExitKind,
     RunInput,
@@ -471,7 +472,7 @@ class AgentContextBuilder:
             )
         tools = tool_context.initial_provider_definitions
         effect_context = ""
-        if self._effect_receipts is not None and run.origin is RunOrigin.USER:
+        if self._effect_receipts is not None and run.origin in USER_ORIGINS:
             from .storage.sqlite_records import EffectUnresolvedError
 
             try:
@@ -502,7 +503,7 @@ class AgentContextBuilder:
         )
         local_file_context = (
             self._local_file_context
-            if run.origin is RunOrigin.USER
+            if run.origin in USER_ORIGINS
             and bool(tool_context.capability_ids & SOURCE_FILE_CAPABILITY_IDS)
             else None
         )
@@ -533,7 +534,7 @@ class AgentContextBuilder:
         files_only = session_options.files_only
         sensitivity = (
             self._workspace_sensitivity
-            if run.origin is RunOrigin.USER and self._workspace_sensitivity is not None
+            if run.origin in USER_ORIGINS and self._workspace_sensitivity is not None
             else ModelSensitivity.PUBLIC
         )
         sensitivity = max(
@@ -553,7 +554,7 @@ class AgentContextBuilder:
                 ModelSensitivity.INTERNAL,
                 key=lambda item: item.routing_rank,
             )
-        if run.origin is RunOrigin.USER:
+        if run.origin in USER_ORIGINS:
             now = run.created_at.astimezone(UTC)
             zone_name = self._user_timezone()
             if zone_name is not None:
@@ -616,7 +617,7 @@ class AgentContextBuilder:
 
         memory_text = ""
         user_profile = ""
-        if self._memory is not None and run.origin is RunOrigin.USER:
+        if self._memory is not None and run.origin in USER_ORIGINS:
             memory_text, user_profile, memory_floor = await self._memory.read_context()
             if not isinstance(memory_floor, ModelSensitivity):
                 raise RequestSensitivityUnavailable()
@@ -626,7 +627,7 @@ class AgentContextBuilder:
         skill_index: str | None = None
         skill_summaries: tuple[SkillSummary, ...] = ()
         if self._skills is not None:
-            if run.origin in (RunOrigin.USER, RunOrigin.SCHEDULED_ROUTINE):
+            if run.origin in {*USER_ORIGINS, RunOrigin.SCHEDULED_ROUTINE}:
                 skill_summaries = await self._skills.list_skills()
             skill_index = render_skill_index(skill_summaries)
             sensitivity = max(
@@ -763,11 +764,11 @@ class AgentContextBuilder:
                 "source_ids": tuple(sorted(source_scope.source_ids)),
                 "resource_ids": tuple(sorted(source_scope.resource_ids)),
                 "workspace_id": (
-                    self._workspace_id if run.origin is RunOrigin.USER else None
+                    self._workspace_id if run.origin in USER_ORIGINS else None
                 ),
                 "workspace_sensitivity": (
                     self._workspace_sensitivity.value
-                    if run.origin is RunOrigin.USER
+                    if run.origin in USER_ORIGINS
                     and self._workspace_sensitivity is not None
                     else None
                 ),
@@ -1492,7 +1493,7 @@ def _history_utf8_bytes(messages: tuple[CanonicalMessage, ...]) -> int:
 def _eligible_completed_run(item: ConversationRun) -> bool:
     if item.result is None or item.result.kind is not LoopExitKind.COMPLETED:
         return False
-    if item.transcript.run.origin is not RunOrigin.USER:
+    if item.transcript.run.origin not in USER_ORIGINS:
         return False
     messages = item.transcript.messages
     if not messages or messages[0].role is not MessageRole.USER:
@@ -2802,7 +2803,10 @@ def _tool_guidance(
             )
         )
     if capability_ids & {"routines.create", "routines.update"}:
-        instructions.append("Scheduled runs ask a person before any write.")
+        instructions.append(
+            "Routines cannot ask for approval while they run, so a write in "
+            "one is refused; writes need a chat or a job."
+        )
     if job_tools_available:
         instructions.append(
             "Jobs belong to this agent; job_inspect shows a job's checklist, "

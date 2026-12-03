@@ -24,8 +24,14 @@ async def test_cli_run_json_contains_refs_and_receipts_but_no_payload_or_grant_m
         async def analysis_usage(self, run_id: str):
             return None
 
-        async def run(self, message: str, *, conversation_id: str | None = None):
-            del message, conversation_id
+        async def run(
+            self,
+            message: str,
+            *,
+            conversation_id: str | None = None,
+            unattended: bool = False,
+        ):
+            del message, conversation_id, unattended
             return result
 
         async def transcript(self, run_id: str):

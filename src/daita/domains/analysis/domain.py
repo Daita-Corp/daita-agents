@@ -57,7 +57,7 @@ from ...loop.analysis import (
     ProgrammaticReadBroker,
     ProgrammaticReadResult,
 )
-from ...loop.models import RunInput, RunOrigin, Transcript
+from ...loop.models import USER_ORIGINS, RunInput, RunOrigin, Transcript
 from ...loop.session import RunSession
 from ...observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 from ...scope import EffectiveSourceScope
@@ -372,7 +372,7 @@ class AnalysisCapabilityDomain:
             task.add_done_callback(state.child_tasks.discard)
 
     def _admits_run(self, run: RunInput) -> bool:
-        if run.origin is RunOrigin.USER:
+        if run.origin in USER_ORIGINS:
             return run.execution_scope is None
         scope = run.execution_scope
         return (
@@ -442,7 +442,7 @@ class AnalysisCapabilityDomain:
                 "Analysis requires an admitted local run session.",
             )
         inputs: object = arguments.get("inputs", {})
-        if run.origin is not RunOrigin.USER and isinstance(inputs, Mapping):
+        if run.origin not in USER_ORIGINS and isinstance(inputs, Mapping):
             for value in inputs.values():
                 if (
                     isinstance(value, Mapping)

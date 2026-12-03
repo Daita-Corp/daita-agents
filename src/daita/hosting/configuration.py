@@ -249,7 +249,7 @@ def _resolve_configuration(
     *,
     model: ModelProvider | None,
     model_profile: ModelProfile | None,
-    limits: LoopLimits | None,
+    limits: LoopLimits | Mapping[str, object] | None,
     secret_provider: SecretProvider | None,
 ) -> tuple[
     ModelProvider | None,
@@ -268,7 +268,12 @@ def _resolve_configuration(
             )
         model = create_model_route_provider(route, secret_provider=secret_provider)
         model_profile = route.model_profile
-    resolved_limits = limits or (LoopLimits() if config is None else config.limits)
+    saved = LoopLimits() if config is None else config.limits
+    if isinstance(limits, Mapping):
+        # An override names the fields it changes; the rest stay as saved.
+        resolved_limits = replace(saved, **limits)  # type: ignore[arg-type]
+    else:
+        resolved_limits = limits or saved
     if model is not None and model_profile is None:
         raise AgentNotConfiguredError("a configured model requires its ModelProfile")
     if model is not None:

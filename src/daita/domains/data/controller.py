@@ -37,7 +37,7 @@ from ...catalog.capabilities import (
 )
 from ...catalog.protocols import CatalogStoreError
 from ...llm.models import ModelSensitivity, ToolCall
-from ...loop.models import RunInput, RunOrigin
+from ...loop.models import USER_ORIGINS, RunInput
 from ...loop.session import RunSession
 from ...scope import (
     EffectiveSourceScope,
@@ -416,8 +416,7 @@ class DataCapabilityDomain:
                 active_adapter_ids.add(adapter_id)
         # A keyless fetch needs a person to allow its host.
         url_fetch = (
-            FETCH_URL_CAPABILITY_ID in self._capabilities
-            and run.origin is RunOrigin.USER
+            FETCH_URL_CAPABILITY_ID in self._capabilities and run.origin in USER_ORIGINS
         )
         names: list[str] = []
         for name in sorted(views):
@@ -508,10 +507,7 @@ class DataCapabilityDomain:
             arguments = await self._prepare_source_file_call(run, capability, arguments)
         if capability.id == FETCH_CAPABILITY_ID:
             arguments = await self._prepare_fetch(run, arguments, request_sensitivity)
-        if (
-            capability.id == FETCH_URL_CAPABILITY_ID
-            and run.origin is not RunOrigin.USER
-        ):
+        if capability.id == FETCH_URL_CAPABILITY_ID and run.origin not in USER_ORIGINS:
             raise CapabilityInputError(
                 "fetch_url_unavailable",
                 "Fetching a URL without a source needs a person to allow it.",
@@ -780,9 +776,7 @@ class DataCapabilityDomain:
                 "The selected source does not support this file operation.",
                 {"source_id": source_id},
             )
-        if live and (
-            run.origin is not RunOrigin.USER or run.execution_scope is not None
-        ):
+        if live and (run.origin not in USER_ORIGINS or run.execution_scope is not None):
             raise CapabilityInputError(
                 "workspace_unavailable",
                 "Local file access is unavailable for this run.",

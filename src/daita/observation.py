@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from ._json import FrozenJsonObject, FrozenJsonValue, canonical_json
+from .run_modes import USER_ORIGINS
 
 _MAX_IDENTIFIER_CHARACTERS = 256
 _MAX_DATA_KEY_CHARACTERS = 128
@@ -69,6 +70,11 @@ class AgentEvent:
         data = FrozenJsonObject.from_mapping(self.data)
         _validate_data(data)
         object.__setattr__(self, "data", data)
+
+    @property
+    def started_by_person(self) -> bool:
+        """True for a chat or one-shot run; False for a job or routine run."""
+        return self.run_origin in USER_ORIGINS
 
 
 class AgentObserver(Protocol):
