@@ -189,6 +189,12 @@ CASES: tuple[SmokeCase, ...] = (
         resource="postgres-large",
     ),
     SmokeCase(
+        "data/scratchpad",
+        "tests/live/data/test_model_scratchpad.py::"
+        "test_live_model_exports_the_set_it_kept[0]",
+        {"DAITA_RUN_LIVE_SCRATCHPAD": "1"},
+    ),
+    SmokeCase(
         "data/api_fetch",
         "tests/live/data/test_api_fetch.py::"
         "test_live_model_fetches_pages_and_totals_them",
@@ -245,6 +251,7 @@ _SUITE_KEY_ENV = (
     "DAITA_LOCAL_TEXT_EDIT_LIVE_LLM_API_KEY",
     "DAITA_PHASE_F_LIVE_LLM_API_KEY",
     "DAITA_POSTGRES_LIVE_LLM_API_KEY",
+    "DAITA_SCRATCHPAD_LIVE_LLM_API_KEY",
     "DAITA_SOURCE_CONNECT_LIVE_LLM_API_KEY",
     "DAITA_STAGE_B_BENCHMARK_LLM_API_KEY",
     "DAITA_EVAL_LLM_API_KEY",
