@@ -785,7 +785,9 @@ async def test_parser_exhaustion_denies_user_code_dispatch(tmp_path):
         tmp_path,
         cell(
             "seed",
-            "open('input.csv','w').write('n,v\\n'+'1,2\\n'*750000)\noutputs.add('input','input.csv')",
+            # Near the row and file bounds: parsing costs about 0.2 CPU seconds.
+            "open('input.csv','w').write('a,b,c,d,e,f,g,h\\n'"
+            "+'1,2,3,4,5,6,7,8\\n'*990000)\noutputs.add('input','input.csv')",
             save_output="input",
         ),
     )
@@ -812,7 +814,9 @@ async def test_parser_exhaustion_denies_user_code_dispatch(tmp_path):
         workspace=workspace_for(tmp_path),
         model=model,
         model_profile=_profile(model),
-        config=AgentConfig(analysis_limits=AnalysisLimits(cpu_seconds=0.07)),
+        # Worker start uses about 0.02 CPU seconds (0.05 under heavy load) and
+        # parsing about 0.2, so the parser is admitted and then exhausts this.
+        config=AgentConfig(analysis_limits=AnalysisLimits(cpu_seconds=0.1)),
     )
     try:
         result = await agent.run("Parsing consumes the finite cumulative allowance.")
@@ -824,7 +828,7 @@ async def test_parser_exhaustion_denies_user_code_dispatch(tmp_path):
         assert evidence_facts(execution)["status"] == "interrupted"
         assert result.kind is LoopExitKind.FAILED
         measured = await usage(agent, result.run_id)
-        assert measured["user_cpu_seconds"] + measured["system_cpu_seconds"] >= 0.07
+        assert measured["user_cpu_seconds"] + measured["system_cpu_seconds"] >= 0.1
         assert all(
             evidence_facts(r)["cleanup"]["process_reaped"] is True
             and evidence_facts(r)["cleanup"]["scratch_deleted"] is True
