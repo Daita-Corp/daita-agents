@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from ._json import FrozenJsonObject, FrozenJsonValue, canonical_json
+from .run_modes import USER_ORIGINS
 
 _MAX_IDENTIFIER_CHARACTERS = 256
 _MAX_DATA_KEY_CHARACTERS = 128
@@ -73,9 +74,6 @@ class AgentEvent:
     @property
     def started_by_person(self) -> bool:
         """True for a chat or one-shot run; False for a job or routine run."""
-
-        from .loop.models import USER_ORIGINS  # loop imports this module
-
         return self.run_origin in USER_ORIGINS
 
 

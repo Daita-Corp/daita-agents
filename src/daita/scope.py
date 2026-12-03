@@ -8,6 +8,8 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol
 
+from .run_modes import USER_ORIGINS
+
 if TYPE_CHECKING:
     from .loop.models import RunInput
 
@@ -256,8 +258,6 @@ async def resolve_effective_source_scope(
     resolving authority. The live session source belongs only to a foreground
     user run; machine-originated runs never receive it.
     """
-
-    from .loop.models import USER_ORIGINS
 
     empty = EffectiveSourceScope(frozenset(), frozenset())
     ceiling = run.execution_scope

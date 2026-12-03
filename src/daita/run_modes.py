@@ -23,6 +23,35 @@ class RunMode(str, Enum):
     ROUTINE = "routine"
 
 
+class RunOrigin(str, Enum):
+    """How a run started, as stored with it; its mode follows from this."""
+
+    USER = "user"
+    # JOB_EVENT and JOB_TASK are decoded from stored runs only; no new run uses them.
+    JOB_EVENT = "job_event"
+    JOB_TASK = "job_task"
+    SCHEDULED_ROUTINE = "scheduled_routine"
+    JOB = "job"
+    JOB_SUBRUN = "job_subrun"
+    # A person's own message with nobody to answer approvals: the entry point
+    # declares it (daita run, an unattended host run, no approval handler).
+    ONE_SHOT = "one_shot"
+
+
+# Runs that start from a person's own message.
+USER_ORIGINS = frozenset({RunOrigin.USER, RunOrigin.ONE_SHOT})
+ORIGIN_MODES = {
+    RunOrigin.USER: RunMode.CHAT,
+    RunOrigin.ONE_SHOT: RunMode.ONE_SHOT,
+    RunOrigin.SCHEDULED_ROUTINE: RunMode.ROUTINE,
+    # A sub-run inherits its main run's mode; legacy job origins are unattended.
+    RunOrigin.JOB: RunMode.JOB,
+    RunOrigin.JOB_SUBRUN: RunMode.JOB,
+    RunOrigin.JOB_EVENT: RunMode.JOB,
+    RunOrigin.JOB_TASK: RunMode.JOB,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalRule:
     """What a run does when an action needs a person's approval."""
@@ -213,9 +242,12 @@ __all__ = [
     "JOB_TOKEN_LIMIT_RUNS",
     "MAX_QUERY_STATEMENT_SECONDS",
     "MODE_POLICIES",
+    "ORIGIN_MODES",
     "ModePolicy",
     "ROUTINE_FAILURE_LIMIT",
     "RunMode",
+    "RunOrigin",
+    "USER_ORIGINS",
     "query_times",
     "time_warning",
 ]

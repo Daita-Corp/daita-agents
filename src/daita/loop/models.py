@@ -28,7 +28,14 @@ from ..llm.models import (
     ToolCall,
     ToolResultBlock,
 )
-from ..run_modes import MODE_POLICIES, ApprovalRule, RunMode
+from ..run_modes import (
+    MODE_POLICIES,
+    ORIGIN_MODES,
+    USER_ORIGINS,
+    ApprovalRule,
+    RunMode,
+    RunOrigin,
+)
 from ..scope import EffectiveSourceScope
 
 _MIN_TOOL_RESULT_BYTES = 128
@@ -51,32 +58,7 @@ def _aware(value: datetime, field_name: str) -> None:
         raise ValueError(f"{field_name} must be timezone-aware")
 
 
-class RunOrigin(str, Enum):
-    USER = "user"
-    # JOB_EVENT and JOB_TASK are decoded from stored runs only; no new run uses them.
-    JOB_EVENT = "job_event"
-    JOB_TASK = "job_task"
-    SCHEDULED_ROUTINE = "scheduled_routine"
-    JOB = "job"
-    JOB_SUBRUN = "job_subrun"
-    # A person's own message with nobody to answer approvals: the entry point
-    # declares it (daita run, an unattended host run, no approval handler).
-    ONE_SHOT = "one_shot"
-
-
 JOB_ORIGINS = frozenset({RunOrigin.JOB, RunOrigin.JOB_SUBRUN})
-# Runs that start from a person's own message.
-USER_ORIGINS = frozenset({RunOrigin.USER, RunOrigin.ONE_SHOT})
-_ORIGIN_MODES = {
-    RunOrigin.USER: RunMode.CHAT,
-    RunOrigin.ONE_SHOT: RunMode.ONE_SHOT,
-    RunOrigin.SCHEDULED_ROUTINE: RunMode.ROUTINE,
-    # A sub-run inherits its main run's mode; legacy job origins are unattended.
-    RunOrigin.JOB: RunMode.JOB,
-    RunOrigin.JOB_SUBRUN: RunMode.JOB,
-    RunOrigin.JOB_EVENT: RunMode.JOB,
-    RunOrigin.JOB_TASK: RunMode.JOB,
-}
 _SCOPE_MODES = {
     ExecutionScopeKind.SCHEDULED_ROUTINE: RunMode.ROUTINE,
     ExecutionScopeKind.JOB: RunMode.JOB,
@@ -335,7 +317,7 @@ class RunInput:
     @property
     def mode(self) -> RunMode:
         """Worked out from the stored origin and scope; never chosen by the model."""
-        mode = _ORIGIN_MODES[self.origin]
+        mode = ORIGIN_MODES[self.origin]
         scope = self.execution_scope
         if scope is not None and _SCOPE_MODES[scope.scope_kind] is not mode:
             raise ValueError("run origin and execution scope name different modes")
