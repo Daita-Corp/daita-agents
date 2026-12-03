@@ -1,0 +1,422 @@
+"""The scratchpad: saved working tables, their provenance, scope and retention."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import sqlite3
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import cast
+
+import pytest
+
+from daita import Agent, SQLiteSource
+from daita.adapters.local_file_query import LocalFileQueryLimits
+from daita.capability_runtime import CapabilityRuntime
+from daita.domains.data.scratchpad import (
+    AREA_DATABASE,
+    Scratchpad,
+    conversation_area,
+    job_area,
+    table_record,
+)
+from daita.domains.data.sql import validate_duckdb_read
+from daita.jobs import JobState
+from daita.llm.models import (
+    ModelProfile,
+    ModelRequest,
+    ModelResponse,
+    ModelSensitivity,
+    ToolCall,
+    ToolResultBlock,
+)
+from daita.llm.providers.mock import MockModelProvider
+from daita.loop.models import RunInput
+from tests.support.capability_runtime import execute_projected
+from tests.support.jobs import (
+    JobModel,
+    in_state,
+    open_job_agent,
+    reply,
+    tool_result,
+    wait_for_job,
+)
+from tests.support.workspace import workspace_for
+
+pytestmark = pytest.mark.integration
+
+_START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+_DAY = 86_400.0
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = _START
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+def _databases(root: Path) -> tuple[Path, Path]:
+    orders, customers = root / "orders.sqlite", root / "customers.sqlite"
+    with sqlite3.connect(orders) as connection:
+        connection.execute(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
+            "total REAL)"
+        )
+        connection.executemany(
+            "INSERT INTO orders VALUES (?, ?, ?)",
+            ((1, 1, 10.5), (2, 2, 4.0), (3, 3, 2.25), (4, 1, 1.25)),
+        )
+    with sqlite3.connect(customers) as connection:
+        connection.execute(
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, region TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO customers VALUES (?, ?)",
+            ((1, "north"), (2, "south"), (3, "north")),
+        )
+    return orders, customers
+
+
+async def _agent(root: Path) -> tuple[Agent, str, str]:
+    provider = MockModelProvider(())
+    agent = await Agent.create(
+        "scratch",
+        root=root,
+        clock=_Clock(),
+        model=provider,
+        model_profile=ModelProfile(
+            id=provider.provider_id,
+            context_window_tokens=80_000,
+            max_output_tokens=2_000,
+            supports_tools=True,
+        ),
+        workspace=workspace_for(root),
+    )
+    orders, customers = _databases(root)
+    first = await agent.attach(SQLiteSource(orders, name="Orders"))
+    second = await agent.attach(SQLiteSource(customers, name="Customers"))
+    return agent, first.id, second.id
+
+
+async def _call(
+    agent: Agent, arguments: Mapping[str, object], scope: tuple[str, ...]
+) -> Mapping[str, object]:
+    loop = agent._embedded._loop
+    assert loop is not None
+    (result,) = await execute_projected(
+        cast(CapabilityRuntime, loop._tools),
+        RunInput(
+            id="run-" + "0" * 32,
+            agent_id=agent.id,
+            message="work in the scratchpad",
+            created_at=_START,
+            conversation_id="scratch-conversation",
+            source_scope_ids=scope,
+        ),
+        (ToolCall(id="call", name="data_query", arguments=arguments),),
+    )
+    return cast(ToolResultBlock, result).output
+
+
+def _data(output: Mapping[str, object]) -> Mapping[str, object]:
+    assert "error" not in output, output
+    return cast(Mapping[str, object], output["data"])
+
+
+def _rows(output: Mapping[str, object]) -> list[dict[str, object]]:
+    rows = cast(tuple[Mapping[str, object], ...], _data(output)["rows"])
+    return [dict(row) for row in rows]
+
+
+async def test_saved_tables_keep_provenance_join_and_export(tmp_path: Path) -> None:
+    agent, orders, customers = await _agent(tmp_path.resolve())
+    both = (orders, customers)
+    try:
+        saved = _data(
+            await _call(
+                agent,
+                {
+                    "source": "Orders",
+                    "sql": "SELECT customer_id, SUM(total) AS revenue FROM orders "
+                    "GROUP BY customer_id",
+                    "save_as": "revenue",
+                },
+                both,
+            )
+        )
+        assert saved["saved"]["table"] == "revenue"  # type: ignore[index]
+        assert saved["saved"]["rows"] == 3  # type: ignore[index]
+        assert saved["saved"]["read_at"] == saved["read_at"]  # type: ignore[index]
+
+        read = await _call(
+            agent,
+            {"source": "scratchpad", "sql": "SELECT * FROM revenue ORDER BY 1"},
+            both,
+        )
+        assert _rows(read)[0] == {"customer_id": 1, "revenue": 11.75}
+        (table,) = cast(tuple[Mapping[str, object], ...], _data(read)["scratch"])
+        assert table["sources"] == "Orders"
+        assert table["read_at"] == saved["read_at"]
+
+        listing = await _call(
+            agent,
+            {
+                "source": "scratchpad",
+                "sql": "SELECT name, row_count, sources FROM scratch_tables",
+            },
+            both,
+        )
+        assert _rows(listing) == [
+            {"name": "revenue", "row_count": 3, "sources": "Orders"}
+        ]
+
+        joined = _data(
+            await _call(
+                agent,
+                {
+                    "inputs": [
+                        {
+                            "alias": "c",
+                            "source": "Customers",
+                            "sql": "SELECT id, region FROM customers",
+                        }
+                    ],
+                    "sql": "SELECT c.region, SUM(r.revenue) AS revenue FROM revenue r "
+                    "JOIN c ON c.id = r.customer_id GROUP BY c.region",
+                    "save_as": "by_region",
+                },
+                both,
+            )
+        )
+        assert joined["saved"]["rows"] == 2  # type: ignore[index]
+
+        exported = await _call(
+            agent,
+            {
+                "source": "scratchpad",
+                "sql": "SELECT * FROM by_region ORDER BY region",
+                "output": "csv",
+            },
+            both,
+        )
+        assert exported["kind"] == "artifact.tabular_export", exported
+        (artifact,) = await agent.list_artifacts()
+        content = (await agent.read_artifact(artifact.artifact_id)).content
+        assert list(csv.reader(io.StringIO(content.decode()))) == [
+            ["region", "revenue"],
+            ["north", "14.0"],
+            ["south", "4.0"],
+        ]
+
+        # An artifact comes back in as an input.
+        again = await _call(
+            agent,
+            {
+                "inputs": [{"alias": "a", "artifact_id": artifact.artifact_id}],
+                "sql": "SELECT region FROM a WHERE revenue > 10",
+                "save_as": "big_regions",
+            },
+            both,
+        )
+        assert _data(again)["saved"]["rows"] == 1  # type: ignore[index]
+    finally:
+        await agent.close()
+
+
+async def test_tables_from_sources_outside_the_run_scope_are_not_readable(
+    tmp_path: Path,
+) -> None:
+    agent, orders, customers = await _agent(tmp_path.resolve())
+    try:
+        _data(
+            await _call(
+                agent,
+                {"source": "Orders", "sql": "SELECT id FROM orders", "save_as": "ids"},
+                (orders, customers),
+            )
+        )
+        refused = await _call(
+            agent, {"source": "scratchpad", "sql": "SELECT * FROM ids"}, (customers,)
+        )
+        assert refused["error"]["code"] == "scratchpad_query_invalid"  # type: ignore[index]
+        listing = await _call(
+            agent,
+            {"source": "scratchpad", "sql": "SELECT name FROM scratch_tables"},
+            (customers,),
+        )
+        assert _rows(listing) == []
+        taken = await _call(
+            agent,
+            {
+                "source": "Customers",
+                "sql": "SELECT id FROM customers",
+                "save_as": "ids",
+            },
+            (customers,),
+        )
+        assert taken["error"]["code"] == "scratchpad_name_taken"  # type: ignore[index]
+        with pytest.raises(ValueError, match="choose another source name"):
+            await agent.attach(
+                SQLiteSource(tmp_path.resolve() / "orders.sqlite", name="Scratchpad")
+            )
+    finally:
+        await agent.close()
+
+
+async def test_a_job_shares_one_area_and_it_goes_when_the_job_ends(
+    tmp_path: Path,
+) -> None:
+    orders, _ = _databases(tmp_path)
+    model = JobModel()
+    counted: dict[str, object] = {}
+
+    def count(request: ModelRequest) -> ModelResponse:
+        return reply(
+            ToolCall(
+                "count",
+                "data_query",
+                {"source": "scratchpad", "sql": "SELECT COUNT(*) AS n FROM ids"},
+            )
+        )
+
+    def answer(request: ModelRequest) -> ModelResponse:
+        counted.update(tool_result(request, "count").output)
+        return reply(text="Counted.")
+
+    steps = iter((count, answer))
+    model.script(
+        main=[
+            reply(
+                ToolCall(
+                    "save",
+                    "data_query",
+                    {
+                        "source": "Orders",
+                        "sql": "SELECT id FROM orders",
+                        "save_as": "ids",
+                    },
+                )
+            ),
+            reply(ToolCall("sub", "delegate", {"goal": "Count", "context": ""})),
+            reply(text="Done."),
+        ],
+        subruns={"Count": lambda request: next(steps)(request)},
+    )
+    agent = await open_job_agent(tmp_path, model)
+    try:
+        await agent.attach(SQLiteSource(orders, name="Orders"))
+        job = await agent.start_job("Count the orders.", sources=("Orders",))
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        scratchpad = agent._embedded._scratchpad
+        assert scratchpad is not None
+    finally:
+        await agent.close()
+
+    rows = counted["data"]["rows"]  # type: ignore[index]
+    assert [dict(row) for row in rows] == [{"n": 4}]
+    assert not scratchpad.directory(job_area(job.job_id)).exists()
+
+
+async def _area(scratchpad: Scratchpad, key: str, size: int = 0) -> None:
+    async with scratchpad.using(key) as directory:
+        if size:
+            (directory / "padding").write_bytes(b"x" * size)
+
+
+async def test_retention_follows_the_agent_clock(tmp_path: Path) -> None:
+    clock = _Clock()
+    live: set[str] = set()
+
+    async def in_use() -> frozenset[str]:
+        return frozenset(live)
+
+    scratchpad = Scratchpad(tmp_path.resolve() / "scratchpad", clock=clock, live=in_use)
+    old, recent, running = (conversation_area(name) for name in ("a", "b", "c"))
+    job = job_area("job-1")
+    try:
+        for key in (old, running, job):
+            await _area(scratchpad, key)
+        clock.advance(6 * _DAY)
+        await _area(scratchpad, recent)
+        live.add(running)
+        clock.advance(2 * _DAY)
+        await scratchpad.sweep()
+        # Idle past seven days goes, unless a run is in it; a job's area waits
+        # for its job.
+        assert not scratchpad.directory(old).exists()
+        assert scratchpad.directory(recent).exists()
+        assert scratchpad.directory(running).exists()
+        assert scratchpad.directory(job).exists()
+
+        small = Scratchpad(
+            tmp_path.resolve() / "capped", clock=clock, live=in_use, total_bytes=2_500
+        )
+        first, second, third = (conversation_area(name) for name in ("x", "y", "z"))
+        live.add(first)
+        for key in (first, second, third):
+            await _area(small, key, 1_000)
+            clock.advance(60)
+        await small.sweep()
+        # Past the cap the least recently used area not in use goes first.
+        assert small.directory(first).exists()
+        assert not small.directory(second).exists()
+        assert small.directory(third).exists()
+        await small.close()
+    finally:
+        await scratchpad.close()
+
+
+async def test_an_unreadable_area_is_replaced_and_saves_take_turns(
+    tmp_path: Path,
+) -> None:
+    clock = _Clock()
+    scratchpad = Scratchpad(tmp_path.resolve() / "scratchpad", clock=clock)
+    key = job_area("job-2")
+    try:
+        await _area(scratchpad, key)
+        (scratchpad.directory(key) / AREA_DATABASE).write_bytes(b"not duckdb")
+        assert await scratchpad.tables(key) == {}
+
+        async def save(name: str) -> None:
+            query = validate_duckdb_read(
+                f"SELECT count(*) AS {name} FROM scratch_tables",
+                (),
+                ("scratch_tables",),
+            )
+            await scratchpad.run(
+                key,
+                relations=(),
+                canonical_sql=query.canonical_sql,
+                sql_fingerprint=query.sql_fingerprint,
+                readable=(),
+                limits=LocalFileQueryLimits(),
+                max_bytes=64 * 1_048_576,
+                save=name,
+                record=table_record(
+                    created_at=clock(),
+                    lineage=(),
+                    sensitivity=ModelSensitivity.PUBLIC,
+                    sources=(),
+                    run_id="run-1",
+                    call_id=name,
+                    sql=query.canonical_sql,
+                ),
+            )
+
+        # Runs of one job write their shared area one at a time.
+        await asyncio.gather(save("first"), save("second"))
+        fresh = Scratchpad(tmp_path.resolve() / "scratchpad", clock=clock)
+        try:
+            assert set(await fresh.tables(key)) == {"first", "second"}
+        finally:
+            await fresh.close()
+    finally:
+        await scratchpad.close()

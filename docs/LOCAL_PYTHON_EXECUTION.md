@@ -331,6 +331,12 @@ with ipc.open_file(inputs.path("orders")) as reader:
     orders = reader.read_all()
 ```
 
+Scratchpad tables work the same way: capture `data_query` with
+`source="scratchpad"` and `output="arrow"`, or call it with `tools.call` for a
+bounded preview. There is no DuckDB file in the sandbox; to keep a
+Python-computed table, write it as a CSV or Parquet output and join it back as
+an artifact input.
+
 Capture accepts only the authenticated, loaded relational Arrow export. It uses
 one ordinary child call, suspends the interpreter, releases computation capacity,
 publishes through the artifact store, and validates the input through the reserved

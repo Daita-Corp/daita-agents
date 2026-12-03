@@ -109,6 +109,8 @@ from ...scope import (
     run_read_narrowings,
 )
 from .controller import DATA_EXPORT_TABULAR_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID
+from .scratch_query import SCRATCH_RESULT_KEYS, ScratchQueries
+from .scratchpad import SCRATCH_ADAPTER_ID
 from .sql import (
     MAX_SQL_CHARACTERS,
     MAX_SQL_PARAMETERS,
@@ -474,8 +476,10 @@ class DataExportTabularExecutor:
         clock: Callable[[], datetime],
         max_seconds: float = MAX_CSV_SECONDS,
         arrow_bounds: tuple[int, int, int] | None = None,
+        scratch: ScratchQueries | None = None,
     ) -> None:
         self._agent_id = agent_id
+        self._scratch = scratch
         self._backends = dict(backends)
         self._clock = clock
         self._max_seconds = max_seconds
@@ -495,6 +499,25 @@ class DataExportTabularExecutor:
         if format_name == "arrow" and self._arrow_bounds is None:
             raise ValueError("Arrow is not admitted by this runtime")
         bounds = self._arrow_bounds if format_name == "arrow" else None
+        if adapter_id == SCRATCH_ADAPTER_ID:
+            if self._scratch is None:
+                raise ValueError("scratchpad exports need the scratchpad")
+            return await self._scratch.export(
+                request,
+                kind=TABULAR_EXPORT_OUTPUT_KIND,
+                max_rows=(
+                    MAX_CSV_ROWS if bounds is None else min(MAX_CSV_ROWS, bounds[0])
+                ),
+                max_columns=(
+                    MAX_CSV_COLUMNS
+                    if bounds is None
+                    else min(MAX_CSV_COLUMNS, bounds[1])
+                ),
+                max_bytes=(
+                    MAX_CSV_BYTES if bounds is None else min(MAX_CSV_BYTES, bounds[2])
+                ),
+                max_seconds=self._max_seconds,
+            )
         (read,) = checked_reads(request.arguments)
         completed = {"rows": 0, "columns": 0, "bytes": 0}
         backend = self._backends.get(adapter_id)
@@ -987,9 +1010,13 @@ def exact_export_declarations(
     clock: Callable[[], datetime],
     *,
     arrow_bounds: tuple[int, int, int] | None = None,
+    scratch: ScratchQueries | None = None,
 ) -> DataExportTabularDeclarations:
     declarations = exact_export_capability_declarations(
-        adapter_ids=tuple(backends),
+        adapter_ids=(
+            *backends,
+            *((SCRATCH_ADAPTER_ID,) if scratch is not None else ()),
+        ),
         allow_arrow=arrow_bounds is not None,
     )
     return DataExportTabularDeclarations(
@@ -1000,6 +1027,7 @@ def exact_export_declarations(
                 backends,
                 clock=clock,
                 arrow_bounds=arrow_bounds,
+                scratch=scratch,
             ),
         ),
         tool_views=declarations.tool_views,
@@ -3051,6 +3079,11 @@ def _tabular_export_capability(
                     "minimum": 1,
                     "maximum": MAX_CSV_COLUMNS,
                 },
+                **(
+                    {"scratch": SCRATCH_RESULT_KEYS["scratch"]}
+                    if SCRATCH_ADAPTER_ID in adapter_ids
+                    else {}
+                ),
             },
             "required": [
                 "adapter_id",

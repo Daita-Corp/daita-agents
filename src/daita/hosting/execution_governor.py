@@ -429,6 +429,12 @@ class RunAdmissionCoordinator:
     def state(self) -> CoordinatorState:
         return self._state
 
+    @property
+    def active_conversations(self) -> frozenset[str]:
+        """Conversations (and jobs) with an admitted run right now."""
+
+        return frozenset(self._active_conversations)
+
     def current_deadline(self) -> float | None:
         """Read a live inherited scheduling deadline; it grants no authority."""
         lease = self._admitted_context.get()

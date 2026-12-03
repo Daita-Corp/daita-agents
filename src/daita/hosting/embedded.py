@@ -88,6 +88,7 @@ from ..artifacts.models import (
 )
 from ..artifacts.store import AgentHomeArtifactStore
 from ..capabilities import (
+    SCRATCHPAD_NAME,
     ApprovalDecision,
     ApprovalHandler,
     ApprovalRequest,
@@ -179,6 +180,13 @@ from ..domains.data.key_read import (
     checked_key_read,
     compare_keys,
     read_keys,
+)
+from ..domains.data.scratch_query import ScratchQueries
+from ..domains.data.scratchpad import (
+    Scratchpad,
+    conversation_area,
+    job_area,
+    routine_area,
 )
 from ..domains.mcp import (
     MCP_DOMAIN_OWNER_ID,
@@ -402,6 +410,27 @@ from .sources import (
 SourceBackends = Mapping[SourceOperation, Mapping[str, Any]]
 
 
+async def _live_scratch_areas(
+    admission: RunAdmissionCoordinator,
+    jobs: JobOwner,
+    routines: RoutineOwner,
+) -> frozenset[str]:
+    """Areas retention must keep: running conversations, live jobs, open occurrences."""
+
+    running = admission.active_conversations
+    return frozenset(
+        {
+            *(conversation_area(item) for item in running),
+            *(job_area(item) for item in running),
+            *(job_area(job.job_id) for job in await jobs.list(states=LIVE_JOB_STATES)),
+            *(
+                routine_area(item.occurrence_id)
+                for item in await routines.list_active_occurrences()
+            ),
+        }
+    )
+
+
 def _backends_with(backends: SourceBackends, method: str) -> tuple[Any, ...]:
     """Each distinct source backend that implements one lifecycle method."""
 
@@ -606,6 +635,7 @@ class EmbeddedAgent:
         source_types: SourceTypeRegistry,
         source_backends: SourceBackends,
         combined_query_engine: LocalFileQueryBackend | None,
+        scratchpad: Scratchpad | None = None,
         model_profile: ModelProfile | None,
         model_route: ModelRoute | None,
         owned_model_provider: ManagedModelProvider | None,
@@ -679,6 +709,7 @@ class EmbeddedAgent:
         self._source_types = source_types
         self._source_backends = source_backends
         self._combined_query_engine = combined_query_engine
+        self._scratchpad = scratchpad
         self._model_management_lock = asyncio.Lock()
         # (read at, wanted table -> (30-day, 7-day) reads); one scan an hour.
         self._review_reads: (
@@ -1494,12 +1525,35 @@ class EmbeddedAgent:
             if scientific_admitted
             else None
         )
+        # The scratchpad keeps working DuckDB tables under the agent home; a
+        # homeless or hosted agent has none.
+        scratchpad = (
+            None
+            if home is None or hosted
+            else Scratchpad(
+                home / "scratchpad",
+                clock=clock,
+                live=lambda: _live_scratch_areas(
+                    admission_coordinator, job_owner, routine_owner
+                ),
+            )
+        )
+        scratch_queries = (
+            None
+            if scratchpad is None
+            else ScratchQueries(
+                scratchpad, artifact_store if artifact_store.available else None
+            )
+        )
+        if scratchpad is not None and admission_cleanup is not None:
+            admission_cleanup.push_async_callback(scratchpad.close)
         relational_export = (
             exact_export_declarations(
                 identity.id,
                 source_backends[SourceOperation.TABULAR_EXPORT],
                 clock,
                 arrow_bounds=export_arrow_bounds,
+                scratch=scratch_queries,
             )
             if artifact_store.available
             else None
@@ -1526,6 +1580,7 @@ class EmbeddedAgent:
             tabular_backends=source_backends[SourceOperation.TABULAR_READ],
             path_backends=source_backends[SourceOperation.PATH_QUERY],
             request_refresh=request_refresh,
+            scratch=scratch_queries,
             file_outputs=(
                 exact_export_outputs(allow_arrow=export_arrow_bounds is not None)
                 if relational_export is not None
@@ -1677,7 +1732,12 @@ class EmbeddedAgent:
             fetch_available=api_fetch is not None,
             approved_hosts=None if api_fetch is None else api_fetch.approved_hosts,
             write_backends=source_backends[SourceOperation.RELATIONAL_WRITE],
+            scratchpad=scratchpad,
+            artifacts=artifact_store if artifact_store.available else None,
         )
+        if scratchpad is not None:
+            # A job's area goes when the job ends; an occurrence's when it is final.
+            job_owner.bind_ended(lambda job_id: scratchpad.delete(job_area(job_id)))
         skill_domain = SkillCapabilityDomain(
             skill_declaration_bundle, transcript_loader=store.load
         )
@@ -2282,6 +2342,10 @@ class EmbeddedAgent:
             id_factory=id_factory,
         )
         routine_owner.bind_wake(routine_supervisor.wake)
+        if scratchpad is not None:
+            routine_supervisor.bind_ended(
+                lambda occurrence_id: scratchpad.delete(routine_area(occurrence_id))
+            )
         embedded = cls(
             identity=identity,
             home=home,
@@ -2317,6 +2381,7 @@ class EmbeddedAgent:
             source_types=registry,
             source_backends=source_backends,
             combined_query_engine=combined_engine,
+            scratchpad=scratchpad,
             model_profile=model_profile,
             model_route=model_route,
             owned_model_provider=owned_model_provider,
@@ -2338,6 +2403,8 @@ class EmbeddedAgent:
         if admission_cleanup is not None:
             admission_cleanup.pop_all()  # The completed runtime now owns cleanup.
         try:
+            if scratchpad is not None:
+                await scratchpad.sweep()
             await job_supervisor.start()
             await routine_supervisor.start()
             embedded.keeper.start()
@@ -2698,6 +2765,10 @@ class EmbeddedAgent:
         except AdmissionClosedError as error:
             raise AgentHomeError("embedded agent is closed") from error
         async with lease:
+            if self._scratchpad is not None:
+                # A conversation's area stays while it is used; idle ones go.
+                self._scratchpad.touch(conversation_area(resolved_conversation))
+                await self._scratchpad.sweep()
             (
                 conversation_exists,
                 conversation,
@@ -4252,6 +4323,14 @@ class EmbeddedAgent:
         sync: CatalogSync | None = None
         try:
             self._source_types.require(registration.adapter_id)
+            if (
+                persisted_registration is None
+                and registration.display_name.strip().casefold() == SCRATCHPAD_NAME
+            ):
+                raise ValueError(
+                    f"{SCRATCHPAD_NAME} is the name of the agent's working tables; "
+                    "choose another source name."
+                )
             if persisted_registration is not None:
                 current_identity = replace(
                     opened_registration,
@@ -5519,6 +5598,7 @@ class EmbeddedAgent:
                 if self._combined_query_engine is None
                 else (self._combined_query_engine,)
             ),
+            *(() if self._scratchpad is None else (self._scratchpad,)),
         ):
             try:
                 await backend.close()

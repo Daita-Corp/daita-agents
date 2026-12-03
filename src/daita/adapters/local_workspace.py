@@ -34,6 +34,7 @@ from .local_file_query import (
     LocalFileQueryBackend,
     LocalFileQueryLimits,
     LocalFileQueryResult,
+    ScratchArea,
 )
 
 # Each source that owns its data keeps it in <agent home>/source-data/<source id>.
@@ -1071,6 +1072,7 @@ class LocalWorkspaceBackend:
         path_pattern: str,
         canonical_sql: str,
         sql_fingerprint: str,
+        area: ScratchArea | None = None,
     ) -> LocalFileQueryResult:
         """Bind one exact manifest and execute it through the private backend."""
 
@@ -1083,6 +1085,7 @@ class LocalWorkspaceBackend:
                 manifest=manifest,
                 canonical_sql=canonical_sql,
                 sql_fingerprint=sql_fingerprint,
+                area=area,
             )
         finally:
             manifest.close()
@@ -1094,6 +1097,7 @@ class LocalWorkspaceBackend:
         canonical_sql: str,
         sql_fingerprint: str,
         limits: LocalFileQueryLimits | None = None,
+        area: ScratchArea | None = None,
     ) -> LocalFileQueryResult:
         """Execute one validated query over a manifest this backend bound."""
 
@@ -1106,6 +1110,7 @@ class LocalWorkspaceBackend:
             canonical_sql=canonical_sql,
             sql_fingerprint=sql_fingerprint,
             limits=limits,
+            area=area,
         )
 
     async def describe(

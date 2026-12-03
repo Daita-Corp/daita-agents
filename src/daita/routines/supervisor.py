@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from typing import Any
 
 from .._json import canonical_json
 from ..artifacts.models import ArtifactError
@@ -104,6 +105,7 @@ class RoutineSupervisor:
         if not isinstance(poll_seconds, (int, float)) or not 0 < poll_seconds <= 30:
             raise ValueError("routine supervisor poll interval is outside its bound")
         self._agent_id = agent_id
+        self._ended: Callable[[str], Awaitable[None]] | None = None
         self._store = store
         self._owner = owner
         self._runtime = runtime
@@ -130,6 +132,18 @@ class RoutineSupervisor:
         self._quota_holds: dict[str, tuple[datetime, timedelta]] = {}
         self._claim_refused = False
         self._lease_ends_at: datetime | None = None
+
+    def bind_ended(self, ended: Callable[[str], Awaitable[None]]) -> None:
+        """Call ``ended`` with an occurrence's id once it is finalized."""
+
+        self._ended = ended
+
+    async def _finalize(self, occurrence_id: str, **facts: Any) -> None:
+        finalized = await self._store.finalize_routine_occurrence(
+            self._agent_id, occurrence_id, **facts
+        )
+        if finalized is not None and self._ended is not None:
+            await self._ended(occurrence_id)
 
     @property
     def status(self) -> SupervisorStatus:
@@ -448,8 +462,7 @@ class RoutineSupervisor:
                 )
             except (ArtifactError, TypeError, ValueError):
                 outcome_contract_failure_code = "outcome_artifact_contract_failed"
-            await self._store.finalize_routine_occurrence(
-                self._agent_id,
+            await self._finalize(
                 occurrence.occurrence_id,
                 delivery_id=self._id_factory("delivery"),
                 finalized_at=self._clock(),
@@ -510,8 +523,7 @@ class RoutineSupervisor:
         )
         if current is None or current.reserved_run_id is not None:
             return
-        await self._store.finalize_routine_occurrence(
-            self._agent_id,
+        await self._finalize(
             occurrence.occurrence_id,
             delivery_id=self._id_factory("delivery"),
             finalized_at=self._clock(),
@@ -535,8 +547,7 @@ class RoutineSupervisor:
                         artifact_references,
                         outcome_contract_failure_code,
                     ) = await self._recovered_artifact_references(occurrence)
-                    await self._store.finalize_routine_occurrence(
-                        self._agent_id,
+                    await self._finalize(
                         occurrence.occurrence_id,
                         delivery_id=self._id_factory("delivery"),
                         finalized_at=self._clock(),
@@ -544,8 +555,7 @@ class RoutineSupervisor:
                         outcome_contract_failure_code=(outcome_contract_failure_code),
                     )
                 elif occurrence.reserved_run_id is not None:
-                    await self._store.finalize_routine_occurrence(
-                        self._agent_id,
+                    await self._finalize(
                         occurrence.occurrence_id,
                         delivery_id=self._id_factory("delivery"),
                         finalized_at=self._clock(),
@@ -555,8 +565,7 @@ class RoutineSupervisor:
                     occurrence.lease_expires_at is None
                     or occurrence.lease_expires_at <= recovered_at
                 ):
-                    await self._store.finalize_routine_occurrence(
-                        self._agent_id,
+                    await self._finalize(
                         occurrence.occurrence_id,
                         delivery_id=self._id_factory("delivery"),
                         finalized_at=self._clock(),

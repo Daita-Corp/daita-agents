@@ -26,7 +26,7 @@ from .llm.models import (
     ToolResultRefs,
     tool_result_refs,
 )
-from .run_modes import RunMode, query_times
+from .run_modes import RunMode, query_times, scratch_sizes
 from .scope import (
     RESOURCE_REF_PREFIX,
     SOURCE_REF_PREFIX,
@@ -1257,6 +1257,10 @@ _RESULT_REF_PATH = re.compile(
 # before validation. Stored sources are source:sha256:...; the live session
 # folder is source:workspace:sha256:..., which sorts after every stored source.
 SOURCE_ID_PATTERN = r"^source:(?:workspace:)?sha256:[0-9a-f]{64}$"
+# The agent's scratchpad is addressed like a source; a real source of the same
+# name keeps it, so new sources cannot take this name.
+SCRATCHPAD_NAME = "scratchpad"
+SCRATCHPAD_SOURCE_ID = "source:sha256:" + sha256(b"daita.scratchpad").hexdigest()
 RESOURCE_ID_PATTERN = r"^catalog-resource:sha256:[0-9a-f]{64}$"
 # Canonical pattern -> (family, handle prefix, model-facing description).
 _IDENTITY_REFS: Mapping[str, tuple[str, str, str]] = MappingProxyType(
@@ -1547,6 +1551,8 @@ def _resolve_source_name(
     matches = () if scope is None else scope.sources_named(value)
     if len(matches) == 1:
         return matches[0]
+    if not matches and value.strip().casefold() == SCRATCHPAD_NAME:
+        return SCRATCHPAD_SOURCE_ID
     if not matches:
         raise _ref_invalid(
             "source_unknown",
@@ -2910,6 +2916,9 @@ class CapabilityRegistry:
                 description = description.replace(
                     query_times(RunMode.CHAT, unit), query_times(RunMode.JOB, unit)
                 )
+            description = description.replace(
+                scratch_sizes(RunMode.CHAT), scratch_sizes(RunMode.JOB)
+            )
         policy = capability.execution_admission_policy
         sentence = None if policy is None else policy.limits_sentence(lane)
         if sentence is not None:

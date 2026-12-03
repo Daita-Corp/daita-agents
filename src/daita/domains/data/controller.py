@@ -16,9 +16,11 @@ from ...artifacts.models import (
     ArtifactAuthorship,
     ArtifactDraft,
     ArtifactError,
+    ArtifactRef,
 )
 from ...artifacts.renderers import ARROW_MEDIA_TYPE, arrow_schema
 from ...capabilities import (
+    SCRATCHPAD_SOURCE_ID,
     AccessMode,
     Capability,
     CapabilityDeclarations,
@@ -46,6 +48,13 @@ from ...scope import (
     run_read_narrowings,
 )
 from ...storage.sqlite_records import RelationalWriteScope, SourcePermissionStateError
+from .scratchpad import (
+    MAX_LINEAGE,
+    SCRATCH_ADAPTER_ID,
+    Scratchpad,
+    ScratchTable,
+    area_key,
+)
 from .sql import (
     CheckedRead,
     DuckDBReadValidationError,
@@ -273,6 +282,10 @@ class DataDomainCatalog(ReadScopedCatalogReader, RelationalWriteScopeReader, Pro
     def session_source_id(self) -> str | None: ...
 
 
+class ArtifactReader(Protocol):
+    async def find_ref(self, artifact_id: str) -> ArtifactRef: ...
+
+
 class WriteDescriber(Protocol):
     """A source's parse of one write, before any source I/O."""
 
@@ -305,6 +318,8 @@ class DataCapabilityDomain:
         fetch_available: bool = False,
         approved_hosts: ApprovedHosts | None = None,
         write_backends: Mapping[str, WriteDescriber] | None = None,
+        scratchpad: Scratchpad | None = None,
+        artifacts: ArtifactReader | None = None,
     ) -> None:
         if declarations.domain_owner_id != self.domain_owner_id:
             raise ValueError("data declarations have the wrong domain owner")
@@ -342,6 +357,8 @@ class DataCapabilityDomain:
         self._source_types = source_types
         self._write_backends = dict(write_backends or {})
         self._approved_hosts = approved_hosts or ApprovedHosts()
+        self._scratchpad = scratchpad
+        self._artifacts = artifacts
         self._views = {item.name: item for item in declarations.tool_views}
         self._capabilities = {item.id: item for item in declarations.capabilities}
 
@@ -482,6 +499,11 @@ class DataCapabilityDomain:
     ) -> FrozenJsonObject:
         scope = await resolve_effective_source_scope(run, self._catalog)
         run = replace(run, resolved_source_scope=scope)
+        if arguments.get("source_id") == SCRATCHPAD_SOURCE_ID and capability.id in (
+            DATA_QUERY_CAPABILITY_ID,
+            DATA_EXPORT_TABULAR_CAPABILITY_ID,
+        ):
+            return await self._prepare_scratch_read(run, capability, arguments)
         await self._validate_source_scope(run, capability, arguments)
         self._validate_execution_resource_scope(run, capability, arguments)
         await self._validate_resource_read_scope(run, capability, arguments)
@@ -520,9 +542,201 @@ class DataCapabilityDomain:
             )
         if capability.id in _WRITE_CAPABILITIES:
             arguments = await self._prepare_write(run, arguments, request_sensitivity)
+        if "save_as" in arguments:
+            arguments = await self._prepare_save(run, capability, arguments)
         return arguments
 
     prepare_session_call = prepare_call
+
+    async def _scratch_tables(
+        self, run: RunInput
+    ) -> tuple[str, dict[str, ScratchTable], tuple[str, ...]]:
+        """This run's area, its tables, and the names this run may read.
+
+        A table is readable when every source it came from is in the run's
+        scope (invariant 6); the others stay out of its SQL entirely.
+        """
+
+        if self._scratchpad is None:
+            raise CapabilityInputError(
+                "scratchpad_unavailable",
+                "This agent has no scratchpad; it needs a local agent home.",
+            )
+        key = area_key(run.conversation_id or run.id, run.execution_scope)
+        tables = await self._scratchpad.tables(key)
+        readable = tuple(
+            sorted(
+                name
+                for name, table in tables.items()
+                if table.readable_in(run.resolved_source_scope)
+            )
+        )
+        return key, tables, readable
+
+    async def _scratch_sensitivity(
+        self,
+        run: RunInput,
+        tables: Sequence[ScratchTable],
+        extra: Sequence[ModelSensitivity] = (),
+        source_ids: Sequence[str] = (),
+    ) -> ModelSensitivity:
+        """The higher of the tables' stored labels and their sources' current ones."""
+
+        sources = tuple(
+            sorted({*source_ids, *(item for t in tables for item in t.source_ids())})
+        )
+        current = (
+            await self._catalog.admitted_model_sensitivity(run.agent_id, sources)
+            if sources
+            else ModelSensitivity.PUBLIC
+        )
+        if current is None:
+            raise CapabilityInputError(
+                "result_classification_unavailable",
+                "The scratchpad result cannot be classified safely.",
+            )
+        return max(
+            (current, *extra, *(t.sensitivity for t in tables)),
+            key=lambda value: value.routing_rank,
+        )
+
+    async def _prepare_scratch_read(
+        self,
+        run: RunInput,
+        capability: Capability,
+        arguments: Mapping[str, object],
+    ) -> FrozenJsonObject:
+        """Validate one DuckDB SELECT over this run's readable scratch tables."""
+
+        key, tables, readable = await self._scratch_tables(run)
+        sql = arguments.get("sql")
+        if (
+            not isinstance(sql, str)
+            or "statements" in arguments
+            or arguments.get("parameters")
+        ):
+            raise CapabilityInputError(
+                "scratchpad_invalid_input",
+                "The scratchpad takes one sql (DuckDB) and no parameters.",
+                recovery=_CORRECT_SQL,
+            )
+        try:
+            validated = validate_duckdb_read(sql, (), (*readable, "scratch_tables"))
+        except DuckDBReadValidationError as error:
+            raise CapabilityInputError(
+                "scratchpad_query_invalid",
+                error.message,
+                {"reason": error.reason, "tables": readable},
+                recovery=_CORRECT_SQL,
+            ) from error
+        read = tuple(tables[name] for name in validated.references if name in tables)
+        prepared = dict(arguments)
+        prepared.update(
+            {
+                "sql": validated.canonical_sql,
+                "_adapter_id": SCRATCH_ADAPTER_ID,
+                "_sql_fingerprint": validated.sql_fingerprint,
+                "_scratch_area": key,
+                "_scratch_tables": readable,
+                "_scratch_read": tuple(item.name for item in read),
+                "_scratch_sensitivity": (
+                    await self._scratch_sensitivity(run, read)
+                ).value,
+                "resource_ids": (),
+            }
+        )
+        if "save_as" in arguments:
+            return await self._prepare_save(run, capability, prepared)
+        return FrozenJsonObject.from_mapping(prepared)
+
+    async def _prepare_save(
+        self,
+        run: RunInput,
+        capability: Capability,
+        arguments: Mapping[str, object],
+    ) -> FrozenJsonObject:
+        """Check one save_as target in this run's area; stored when the read runs."""
+
+        key, tables, readable = await self._scratch_tables(run)
+        name = cast(str, arguments["save_as"])
+        if "statements" in arguments:
+            raise CapabilityInputError(
+                "scratchpad_invalid_input",
+                "save_as saves one sql result; it cannot take statements.",
+                recovery=_CORRECT_SQL,
+            )
+        if name == "scratch_tables":
+            raise CapabilityInputError(
+                "scratchpad_name_reserved",
+                f"{name} is reserved; choose another table name.",
+            )
+        if name in tables and name not in readable:
+            raise CapabilityInputError(
+                "scratchpad_name_taken",
+                f"A table named {name} exists that this run cannot read; "
+                "choose another table name.",
+            )
+        aliases = {
+            str(item.get("alias"))
+            for item in cast(
+                tuple[Mapping[str, object], ...], arguments.get("inputs", ())
+            )
+        }
+        if name in aliases:
+            raise CapabilityInputError(
+                "scratchpad_name_taken",
+                f"{name} is also an input alias; choose another table name.",
+            )
+        scope = run.resolved_source_scope
+        source_ids: set[str] = set()
+        source_id = arguments.get("source_id")
+        if isinstance(source_id, str) and source_id != SCRATCHPAD_SOURCE_ID:
+            source_ids.add(source_id)
+        for item in cast(tuple[Mapping[str, object], ...], arguments.get("inputs", ())):
+            if isinstance(item.get("source_id"), str):
+                source_ids.add(cast(str, item["source_id"]))
+        read = tuple(
+            tables[item]
+            for item in cast(tuple[str, ...], arguments.get("_scratch_read", ()))
+        )
+        artifacts = tuple(
+            ModelSensitivity(cast(str, item["_sensitivity"]))
+            for item in cast(
+                tuple[Mapping[str, object], ...], arguments.get("inputs", ())
+            )
+            if "artifact_id" in item
+        )
+        labels = scope.source_labels if scope is not None else {}
+        prepared = dict(arguments)
+        prepared.update(
+            {
+                "_scratch_area": key,
+                "_scratch_tables": readable,
+                "_scratch_read": tuple(item.name for item in read),
+                "_scratch_sensitivity": (
+                    await self._scratch_sensitivity(
+                        run, read, artifacts, tuple(sorted(source_ids))
+                    )
+                ).value,
+                "_scratch_sources": tuple(
+                    sorted(
+                        {
+                            *(labels[item][0] for item in source_ids if item in labels),
+                            *(
+                                part.strip()
+                                for table in read
+                                for part in str(table.record["sources"]).split(",")
+                                if part.strip()
+                            ),
+                        }
+                    )
+                ),
+                "_scratch_lineage": tuple(
+                    dict(item) for table in read for item in table.lineage
+                )[:MAX_LINEAGE],
+            }
+        )
+        return FrozenJsonObject.from_mapping(prepared)
 
     async def side_effect_plan(
         self,
@@ -619,6 +833,16 @@ class DataCapabilityDomain:
                     {"authority": "data_domain", "capability_id": capability.id}
                 ),
             )
+        if (
+            capability.id == DATA_EXPORT_TABULAR_CAPABILITY_ID
+            and arguments.get("_adapter_id") == SCRATCH_ADAPTER_ID
+        ):
+            # Classified by the tables it read, as the export executor reports.
+            if output.sensitivity is None or output.artifact is None:
+                raise ToolOutputValidationError(
+                    "scratchpad export did not return one classified artifact"
+                )
+            return output
         if capability.id == DATA_EXPORT_TABULAR_CAPABILITY_ID:
             self._validate_export_summary(output)
             assert output.artifact is not None
@@ -1207,6 +1431,18 @@ class DataCapabilityDomain:
         single = self._capabilities[DATA_QUERY_CAPABILITY_ID]
         inputs = cast(tuple[Mapping[str, object], ...], arguments["inputs"])
         aliases = tuple(cast(str, item["alias"]) for item in inputs)
+        _, tables, readable = (
+            await self._scratch_tables(run)
+            if self._scratchpad is not None
+            else ("", {}, ())
+        )
+        if set(aliases) & {*readable, "scratch_tables"}:
+            raise CapabilityInputError(
+                "combined_query_invalid",
+                "An input alias names a scratchpad table; choose another alias.",
+                {"aliases": aliases, "tables": readable},
+                recovery=_CORRECT_SQL,
+            )
         if len(set(aliases)) != len(aliases):
             raise CapabilityInputError(
                 "combined_query_invalid",
@@ -1222,7 +1458,14 @@ class DataCapabilityDomain:
             if isinstance(raw, Mapping)
         }
         prepared: list[dict[str, object]] = []
+        artifacts: list[ModelSensitivity] = []
         for alias, item in zip(aliases, inputs, strict=True):
+            if "artifact_id" in item:
+                prepared.append(await self._prepare_artifact_input(run, alias, item))
+                artifacts.append(
+                    ModelSensitivity(cast(str, prepared[-1]["_sensitivity"]))
+                )
+                continue
             tabular = "sql" not in item
             # Both forms take the same scope checks; a tabular input names
             # its one resource as resource_id.
@@ -1276,7 +1519,9 @@ class DataCapabilityDomain:
                 ) from error
             prepared.append({**validated.to_dict(), "alias": alias})
         try:
-            combining = validate_duckdb_read(cast(str, arguments["sql"]), aliases)
+            combining = validate_duckdb_read(
+                cast(str, arguments["sql"]), aliases, (*readable, "scratch_tables")
+            )
         except DuckDBReadValidationError as error:
             raise CapabilityInputError(
                 "combined_query_invalid",
@@ -1284,13 +1529,100 @@ class DataCapabilityDomain:
                 {"reason": error.reason, "aliases": aliases},
                 recovery=_CORRECT_SQL,
             ) from error
-        return FrozenJsonObject.from_mapping(
-            {
-                "inputs": tuple(prepared),
-                "sql": combining.canonical_sql,
-                "_sql_fingerprint": combining.sql_fingerprint,
-            }
+        result: dict[str, object] = {
+            "inputs": tuple(prepared),
+            "sql": combining.canonical_sql,
+            "_sql_fingerprint": combining.sql_fingerprint,
+        }
+        scratch_read = tuple(
+            tables[name] for name in combining.references if name in tables
         )
+        if "save_as" in arguments:
+            result["save_as"] = arguments["save_as"]
+        if (
+            scratch_read
+            or "save_as" in arguments
+            or "scratch_tables" in combining.references
+        ):
+            # Runs in this run's area, reading the scratch tables it names.
+            key, _, _ = await self._scratch_tables(run)
+            result.update(
+                {
+                    "_scratch_area": key,
+                    "_scratch_tables": readable,
+                    "_scratch_read": tuple(item.name for item in scratch_read),
+                }
+            )
+        if scratch_read or artifacts:
+            result["_scratch_sensitivity"] = (
+                await self._scratch_sensitivity(run, scratch_read, artifacts)
+            ).value
+        return FrozenJsonObject.from_mapping(result)
+
+    async def _prepare_artifact_input(
+        self, run: RunInput, alias: str, item: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Check one CSV or Parquet artifact input; DuckDB reads it when the query runs.
+
+        An artifact made from sources outside this run's scope is refused
+        (invariant 6); one made from none is read like any file.
+        """
+
+        from .scratch_query import artifact_lineage
+
+        artifact_id = cast(str, item["artifact_id"])
+        if self._artifacts is None:
+            raise CapabilityInputError(
+                "artifact_missing",
+                "Artifacts are unavailable to this agent.",
+                {"input_alias": alias},
+            )
+        try:
+            ref = await self._artifacts.find_ref(artifact_id)
+        except ArtifactError as error:
+            raise CapabilityInputError(
+                error.code, error.message, {"input_alias": alias}
+            ) from error
+        suffix = ref.filename.rsplit(".", 1)[-1].casefold()
+        if suffix not in {"csv", "parquet"}:
+            raise CapabilityInputError(
+                "combined_query_invalid",
+                f"Input {alias} is a .{suffix} artifact; inputs read CSV or "
+                "Parquet artifacts.",
+                {"input_alias": alias},
+                recovery=_CORRECT_SQL,
+            )
+        lineage = artifact_lineage(ref.provenance.resource_bindings, ref.created_at)
+        scope = run.resolved_source_scope
+        if lineage and (
+            scope is None
+            or not scope.covers(
+                (str(entry["source_id"]) for entry in lineage),
+                (
+                    str(resource)
+                    for entry in lineage
+                    for resource in cast(tuple[object, ...], entry["resource_ids"])
+                ),
+            )
+        ):
+            raise CapabilityInputError(
+                "resource_read_not_allowed",
+                f"Input {alias} was made from sources this run cannot read.",
+                {"input_alias": alias},
+            )
+        sensitivity = (
+            ModelSensitivity.RESTRICTED
+            if ref.sensitivity.value == "unknown"
+            else ModelSensitivity(ref.sensitivity.value)
+        )
+        return {
+            "alias": alias,
+            "artifact_id": artifact_id,
+            "_format": suffix,
+            "_sensitivity": sensitivity.value,
+            "_created_at": ref.created_at.isoformat(),
+            "_lineage": lineage,
+        }
 
     async def _validate_folder_input(
         self, run: RunInput, item: Mapping[str, object]
@@ -1460,6 +1792,39 @@ class DataCapabilityDomain:
             return output
         if output.sensitivity is not None:
             return output
+        source_id = arguments.get("source_id")
+        scratch = arguments.get("_scratch_sensitivity")
+        if source_id == SCRATCHPAD_SOURCE_ID and isinstance(scratch, str):
+            return replace(
+                output,
+                sensitivity=ModelSensitivity(scratch),
+                sensitivity_provenance={
+                    "authority": "scratchpad_tables",
+                    "capability_id": capability.id,
+                    "tables": arguments.get("_scratch_read", ()),
+                },
+            )
+        output = await self._classify_sources(run, capability, arguments, output)
+        if isinstance(scratch, str):
+            # Scratch tables and artifacts the call also read carry their labels.
+            assert output.sensitivity is not None
+            output = replace(
+                output,
+                sensitivity=max(
+                    output.sensitivity,
+                    ModelSensitivity(scratch),
+                    key=lambda value: value.routing_rank,
+                ),
+            )
+        return output
+
+    async def _classify_sources(
+        self,
+        run: RunInput,
+        capability: Capability,
+        arguments: FrozenJsonObject,
+        output: ToolOutput,
+    ) -> ToolOutput:
         scope = await resolve_effective_source_scope(run, self._catalog)
         run = replace(run, resolved_source_scope=scope)
         # Resolved arguments carry full IDs; the call keeps what the model sent.
@@ -1474,6 +1839,7 @@ class DataCapabilityDomain:
                         {
                             cast(str, cast(Mapping[str, object], item)["source_id"])
                             for item in inputs
+                            if "source_id" in cast(Mapping[str, object], item)
                         }
                     )
                 )
@@ -1481,9 +1847,11 @@ class DataCapabilityDomain:
                 else tuple(sorted(scope.source_ids))
             )
         )
-        sensitivity = await self._catalog.admitted_model_sensitivity(
-            run.agent_id,
-            source_ids,
+        sensitivity = (
+            await self._catalog.admitted_model_sensitivity(run.agent_id, source_ids)
+            if source_ids or not isinstance(inputs, tuple)
+            # Only artifact inputs: their own labels classify the result.
+            else ModelSensitivity.PUBLIC
         )
         if sensitivity is None:
             raise CapabilityInputError(

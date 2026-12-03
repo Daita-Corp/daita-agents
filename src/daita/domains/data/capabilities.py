@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, TypeVar, cast
 
 from ..._json import FrozenJsonObject, canonical_json
-from ...adapters.local_file_query import LocalFileQueryError, QueryRelation
+from ...adapters.local_file_query import LocalFileQueryError, QueryFile, QueryRelation
 from ...artifacts.renderers import MAX_CSV_ROWS, MAX_CSV_SECONDS
 from ...capabilities import (
     SOURCE_ID_PATTERN,
@@ -41,7 +41,7 @@ from ...capabilities import (
     source_id_schema,
 )
 from ...errors import DaitaError
-from ...run_modes import MODE_POLICIES, RunMode, query_times
+from ...run_modes import MODE_POLICIES, RunMode, query_times, scratch_sizes
 from .controller import (
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
     DATA_QUERY_CAPABILITY_ID,
@@ -55,6 +55,14 @@ from .controller import (
     WriteDescriber,
 )
 from .results import BoundedResultProjection
+from .scratch_query import (
+    SAVE_AS_RULE,
+    SCRATCH_RESULT_KEYS,
+    SOURCE_ROWS,
+    ScratchQueries,
+    save_budget,
+)
+from .scratchpad import SCRATCH_ADAPTER_ID
 from .source_files import (
     PATH_QUERY_EXECUTOR_ID,
     PathPatternReadBackend,
@@ -66,9 +74,11 @@ from .sql import (
     MAX_SQL_PARAMETERS,
     SQL_READ_DIALECTS,
     CheckedRead,
+    DuckDBReadValidationError,
     WriteFacts,
     WritePreview,
     checked_reads,
+    validate_duckdb_read,
     validate_read,
     write_facts,
 )
@@ -138,6 +148,17 @@ _DATA_QUERY_COMBINED_USAGE = (
 _DATA_QUERY_PATH_USAGE = (
     " Folder files: query relation data by path_pattern, matched against the "
     "folder's current files."
+)
+
+
+_DATA_QUERY_SCRATCHPAD = (
+    " Scratchpad: save_as=<name> keeps a complete result (of sql, path_pattern "
+    "or inputs) as a table for this conversation; a job's runs share one. "
+    "source=scratchpad runs DuckDB SQL over saved tables and scratch_tables "
+    "(name, row_count, columns, read_at, sources); output exports them. inputs "
+    "also take {alias, artifact_id} for a CSV or Parquet artifact. Results show "
+    "when each table's data was read. "
+    f"Limits: {scratch_sizes(RunMode.CHAT)}. Keep what matters as an artifact."
 )
 
 
@@ -526,10 +547,12 @@ class DataQueryExecutor:
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         request_refresh: RefreshRequest = lambda source_id, names: None,
+        scratch: ScratchQueries | None = None,
     ) -> None:
         self._agent_id = agent_id
         self._request_refresh = request_refresh
         self._backends = dict(backends)
+        self._scratch = scratch
         self._max_rows = max_rows
         self._max_bytes = max_bytes
         self._clock = clock
@@ -546,6 +569,8 @@ class DataQueryExecutor:
         adapter_id = request.arguments["_adapter_id"]
         assert isinstance(source_id, str)
         assert isinstance(adapter_id, str)
+        if adapter_id == SCRATCH_ADAPTER_ID:
+            return await _scratch(self._scratch).read(request)
         reads = checked_reads(request.arguments)
         backend = self._backends.get(adapter_id)
         if backend is None:
@@ -553,8 +578,11 @@ class DataQueryExecutor:
         policy = MODE_POLICIES[request.run_mode]
         started = self._clock()
         deadline = started + policy.query_call_seconds
-        remaining_rows = self._max_rows
-        remaining_bytes = self._max_bytes
+        saving = "save_as" in request.arguments
+        # A save reads the complete result within the mode's save budget.
+        remaining_rows, remaining_bytes = (
+            save_budget(request) if saving else (self._max_rows, self._max_bytes)
+        )
         results: list[tuple[SqlReadResult | None, int, str]] = []
         for read in reads:
             if remaining_rows < 1 or remaining_bytes < 2:
@@ -593,6 +621,10 @@ class DataQueryExecutor:
             "statement_timeout_ms": int(policy.query_statement_seconds * 1_000),
             "total_timeout_ms": int(policy.query_call_seconds * 1_000),
         }
+        if saving:
+            return await self._save(
+                request, adapter_id, executed[0], results[0][2], timing
+            )
         if len(reads) == 1:
             data = executed[0].tool_data().to_dict()
             data["adapter_id"] = adapter_id
@@ -615,6 +647,48 @@ class DataQueryExecutor:
                 byte_limit=self._max_bytes,
             ),
         )
+
+    async def _save(
+        self,
+        request: ToolExecution,
+        adapter_id: str,
+        result: SqlReadResult,
+        read_at: str,
+        timing: Mapping[str, int],
+    ) -> ToolOutput:
+        """Keep one complete source result as a scratch table; show a preview."""
+
+        if result.projection.truncated:
+            rows, size = save_budget(request)
+            raise DataQueryError(
+                "scratch_save_too_large",
+                f"The result passed the save limit of {rows:,} rows or "
+                f"{size // 1_048_576} MiB in this mode; nothing was saved.",
+            )
+        relation = validate_duckdb_read(f"SELECT * FROM {SOURCE_ROWS}", (SOURCE_ROWS,))
+        payload = await _scratch(self._scratch).save(
+            request,
+            relations=(
+                QueryRelation(SOURCE_ROWS, result.columns, result.projection.rows),
+            ),
+            canonical_sql=relation.canonical_sql,
+            sql_fingerprint=relation.sql_fingerprint,
+            lineage=(
+                {
+                    "source_id": result.source_id,
+                    "read_at": read_at,
+                    "canonical_sql": result.canonical_sql,
+                    "resource_ids": result.resource_ids,
+                },
+            ),
+        )
+        data = result.tool_data().to_dict()
+        data.update(_preview(payload))
+        data["adapter_id"] = adapter_id
+        data["read_at"] = read_at
+        data["timing"] = dict(timing)
+        data.update(_scratch(self._scratch).result_facts(request, payload))
+        return ToolOutput(kind=DATA_QUERY_EVIDENCE_KIND, data=data)
 
     async def _advise(
         self,
@@ -754,16 +828,46 @@ class DataQueryExecutor:
         return () if warning is None else (warning,)
 
 
+def _scratch(scratch: ScratchQueries | None) -> ScratchQueries:
+    if scratch is None:
+        raise CapabilityInputError(
+            "scratchpad_unavailable",
+            "This agent has no scratchpad; it needs a local agent home.",
+        )
+    return scratch
+
+
+def _preview(payload: Mapping[str, object]) -> dict[str, object]:
+    """The rows a save shows: a preview of the table it kept."""
+
+    return {
+        name: payload[name]
+        for name in (
+            "rows",
+            "returned_rows",
+            "utf8_bytes",
+            "row_limit",
+            "byte_limit",
+            "truncated",
+            "truncation_reasons",
+        )
+    }
+
+
 class CombinedQueryEngine(Protocol):
     async def query_relations(
         self,
         *,
-        relations: tuple[QueryRelation, ...],
+        relations: tuple[QueryRelation | QueryFile, ...],
         canonical_sql: str,
         sql_fingerprint: str,
     ) -> FrozenJsonObject: ...
 
 
+# Scratchpad failures reach the model as the worker states them.
+_SCRATCH_ERRORS = frozenset(
+    {"scratchpad_full", "scratch_area_unreadable", "scratchpad_unavailable"}
+)
 _ENGINE_ERRORS = {
     "folder_query_timeout": (
         "combined_query_timeout",
@@ -935,10 +1039,12 @@ class DataQueryCombinedExecutor:
         tabular_backends: Mapping[str, TabularReadBackend] | None = None,
         clock: Callable[[], float] = time.monotonic,
         request_refresh: RefreshRequest = lambda source_id, names: None,
+        scratch: ScratchQueries | None = None,
     ) -> None:
         self._agent_id = agent_id
         self._request_refresh = request_refresh
         self._backends = dict(backends)
+        self._scratch = scratch
         self._tabular_backends = dict(tabular_backends or {})
         self._engine = engine
         self._clock = clock
@@ -950,12 +1056,20 @@ class DataQueryCombinedExecutor:
             raise _with_job_offer(error, request.run_mode)
 
     async def _execute(self, request: ToolExecution) -> ToolOutput:
-        inputs = cast(tuple[Mapping[str, object], ...], request.arguments["inputs"])
+        given = cast(tuple[Mapping[str, object], ...], request.arguments["inputs"])
+        # Artifact inputs are files DuckDB reads itself; the rest are source reads.
+        inputs = tuple(item for item in given if "artifact_id" not in item)
+        files = tuple(item for item in given if "artifact_id" in item)
         policy = MODE_POLICIES[request.run_mode]
         started = self._clock()
         deadline = started + policy.query_call_seconds
+        saving = "save_as" in request.arguments
         budget = _ReadBudget(
-            COMBINED_QUERY_TOTAL_MAX_ROWS, COMBINED_QUERY_TOTAL_MAX_BYTES
+            *(
+                save_budget(request)
+                if saving
+                else (COMBINED_QUERY_TOTAL_MAX_ROWS, COMBINED_QUERY_TOTAL_MAX_BYTES)
+            )
         )
         attempts: _Attempts = {}
         # A child task keeps the TaskGroup's own cancel of its parent (which
@@ -986,16 +1100,52 @@ class DataQueryCombinedExecutor:
             (cast(str, item["alias"]), cast(_InputRead, attempts[index][0]))
             for index, item in enumerate(inputs)
         ]
-        try:
-            payload = await self._engine.query_relations(
-                relations=tuple(
-                    QueryRelation(alias, read.columns, read.projection.rows)
-                    for alias, read in reads
-                ),
-                canonical_sql=cast(str, request.arguments["sql"]),
-                sql_fingerprint=cast(str, request.arguments["_sql_fingerprint"]),
+        relations: tuple[QueryRelation | QueryFile, ...] = tuple(
+            QueryRelation(alias, read.columns, read.projection.rows)
+            for alias, read in reads
+        )
+        if files:
+            relations += tuple(
+                [
+                    await _scratch(self._scratch).artifact_file(
+                        cast(str, item["alias"]), item
+                    )
+                    for item in files
+                ]
             )
+        canonical_sql = cast(str, request.arguments["sql"])
+        sql_fingerprint = cast(str, request.arguments["_sql_fingerprint"])
+        try:
+            if saving:
+                payload = await _scratch(self._scratch).save(
+                    request,
+                    relations=relations,
+                    canonical_sql=canonical_sql,
+                    sql_fingerprint=sql_fingerprint,
+                    lineage=(
+                        *(read.lineage for _, read in reads),
+                        *(
+                            item
+                            for file in files
+                            for item in cast(
+                                tuple[Mapping[str, object], ...], file["_lineage"]
+                            )
+                        ),
+                    ),
+                )
+            elif "_scratch_area" in request.arguments:
+                payload = await _scratch(self._scratch).query(
+                    request, relations, canonical_sql, sql_fingerprint
+                )
+            else:
+                payload = await self._engine.query_relations(
+                    relations=relations,
+                    canonical_sql=canonical_sql,
+                    sql_fingerprint=sql_fingerprint,
+                )
         except LocalFileQueryError as error:
+            if error.code in _SCRATCH_ERRORS:
+                raise
             code, message = _ENGINE_ERRORS.get(
                 error.code,
                 (
@@ -1025,8 +1175,16 @@ class DataQueryCombinedExecutor:
             {
                 "canonical_sql": payload["canonical_sql"],
                 "columns": payload["columns"],
-                "inputs": tuple(
-                    {"alias": alias, **read.lineage} for alias, read in reads
+                "inputs": (
+                    *({"alias": alias, **read.lineage} for alias, read in reads),
+                    *(
+                        {
+                            "alias": item["alias"],
+                            "artifact_id": item["artifact_id"],
+                            "read_at": item["_created_at"],
+                        }
+                        for item in files
+                    ),
                 ),
                 "read_consistency": _READ_CONSISTENCY,
                 "resource_ids": tuple(sorted(touched)),
@@ -1041,6 +1199,8 @@ class DataQueryCombinedExecutor:
         )
         if "join_checks" in payload:
             data["join_checks"] = payload["join_checks"]
+        if self._scratch is not None and "_scratch_area" in request.arguments:
+            data.update(self._scratch.result_facts(request, payload))
         warnings = _join_warnings(
             payload.get("join_checks"), payload.get("join_checks_status")
         )
@@ -1450,6 +1610,7 @@ def data_query_declarations(
     tabular_backends: Mapping[str, TabularReadBackend] | None = None,
     path_backends: Mapping[str, PathPatternReadBackend] | None = None,
     request_refresh: RefreshRequest = lambda source_id, names: None,
+    scratch: ScratchQueries | None = None,
 ) -> DataQueryDeclarations:
     """Declare data_query over SQL backends.
 
@@ -1458,10 +1619,12 @@ def data_query_declarations(
     """
 
     executors: tuple[Executor, ...] = (
-        DataQueryExecutor(agent_id, backends, request_refresh=request_refresh),
+        DataQueryExecutor(
+            agent_id, backends, request_refresh=request_refresh, scratch=scratch
+        ),
     )
     if path_backends:
-        executors += (PathQueryExecutor(agent_id, path_backends),)
+        executors += (PathQueryExecutor(agent_id, path_backends, scratch=scratch),)
     if combined_engine is not None:
         executors += (
             DataQueryCombinedExecutor(
@@ -1470,6 +1633,7 @@ def data_query_declarations(
                 combined_engine,
                 tabular_backends=tabular_backends,
                 request_refresh=request_refresh,
+                scratch=scratch,
             ),
         )
     declarations = data_query_capability_declarations(
@@ -1477,6 +1641,7 @@ def data_query_declarations(
         file_capability_id=DATA_EXPORT_TABULAR_CAPABILITY_ID if file_outputs else None,
         combined=combined_engine is not None,
         path_query=bool(path_backends),
+        scratchpad=scratch is not None,
     )
     return DataQueryDeclarations(
         declarations.capabilities, executors, declarations.tool_views
@@ -1489,6 +1654,7 @@ def data_query_capability_declarations(
     file_capability_id: str | None = None,
     combined: bool = False,
     path_query: bool = False,
+    scratchpad: bool = False,
 ) -> CapabilityDeclarations:
     """Declare data_query; file outputs route to the exact export capability.
 
@@ -1541,6 +1707,7 @@ def data_query_capability_declarations(
         file_capability_id=file_capability_id,
         combined=combined,
         path_query=path_query,
+        scratchpad=scratchpad,
     )
 
 
@@ -1551,9 +1718,12 @@ def _query_declarations(
     file_capability_id: str | None = None,
     combined: bool = False,
     path_query: bool = False,
+    scratchpad: bool = False,
 ) -> CapabilityDeclarations:
     if bool(file_outputs) != (file_capability_id is not None):
         raise ValueError("data_query file outputs require their export capability")
+    # A save keeps a result in this run's scratchpad, which needs a local home.
+    save_as: dict[str, object] = {"save_as": SAVE_AS_RULE} if scratchpad else {}
     sql_rule = {"type": "string", "minLength": 1, "maxLength": MAX_SQL_CHARACTERS}
     parameters_rule = {
         "type": "array",
@@ -1594,6 +1764,7 @@ def _query_declarations(
                     },
                     "description": "Use instead of sql to run several reads in one call.",
                 },
+                **save_as,
             },
             "required": ["source_id"],
             "additionalProperties": False,
@@ -1628,7 +1799,8 @@ def _query_declarations(
             "properties": {
                 "inputs": {
                     "type": "array",
-                    "minItems": 2,
+                    # With a scratchpad one input can join saved tables.
+                    "minItems": 1 if scratchpad else 2,
                     "maxItems": COMBINED_QUERY_MAX_INPUTS,
                     "items": {
                         "oneOf": [
@@ -1693,6 +1865,24 @@ def _query_declarations(
                                 ],
                                 "additionalProperties": False,
                             },
+                            *(
+                                (
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "alias": alias_rule,
+                                            "artifact_id": {
+                                                "type": "string",
+                                                "pattern": r"^artifact-[0-9a-f]{32}$",
+                                            },
+                                        },
+                                        "required": ["alias", "artifact_id"],
+                                        "additionalProperties": False,
+                                    },
+                                )
+                                if scratchpad
+                                else ()
+                            ),
                         ]
                     },
                     "description": (
@@ -1700,10 +1890,16 @@ def _query_declarations(
                         "to join sources. Each input is either sql in its own "
                         "source's dialect, or exact columns of one "
                         "table with optional AND-combined filters "
-                        "(eq, in, lt, lte, gt, gte)."
+                        "(eq, in, lt, lte, gt, gte)"
+                        + (
+                            ", or one CSV or Parquet artifact by artifact_id."
+                            if scratchpad
+                            else "."
+                        )
                     ),
                 },
                 "sql": sql_rule,
+                **save_as,
             },
             "required": ["inputs", "sql"],
             "additionalProperties": False,
@@ -1713,7 +1909,7 @@ def _query_declarations(
         executor_id=DATA_QUERY_COMBINED_EXECUTOR_ID,
         access_mode=AccessMode.READ,
     )
-    path_capability = path_query_capability()
+    path_capability = path_query_capability(scratchpad=scratchpad)
     presence_modes = (
         *(("inputs",) if combined else ()),
         *(("path_pattern",) if path_query else ()),
@@ -1728,15 +1924,34 @@ def _query_declarations(
     view = ToolView(
         name=DATA_QUERY_TOOL_NAME,
         capability_id=capability.id,
-        description=_data_query_description(file_outputs),
+        description=_data_query_description(file_outputs)
+        + (_DATA_QUERY_SCRATCHPAD if scratchpad and not routed else ""),
         presentation=presentation,
         mode_capability_ids=routes if routed else (),
         mode_argument="output" if routed else "mode",
         default_mode="rows" if routed else None,
         presence_modes=presence_modes,
         route_notes=(
+            # The scratchpad belongs to every route; its note rides the rows one.
             *(
-                ((combined_capability.id, _DATA_QUERY_COMBINED_USAGE),)
+                ((capability.id, _DATA_QUERY_SCRATCHPAD),)
+                if scratchpad and routed
+                else ()
+            ),
+            *(
+                (
+                    (
+                        combined_capability.id,
+                        # With a scratchpad one input can join saved tables.
+                        (
+                            _DATA_QUERY_COMBINED_USAGE.replace(
+                                "inputs is 2-", "inputs is 1-", 1
+                            )
+                            if scratchpad
+                            else _DATA_QUERY_COMBINED_USAGE
+                        ),
+                    ),
+                )
                 if combined
                 else ()
             ),
@@ -1795,6 +2010,7 @@ def _combined_query_output_schema() -> dict[str, object]:
         "properties": {
             **{name: {"type": kind} for name, kind in sorted((types | later).items())},
             **_STORED_READ_RESULT_KEYS,
+            **SCRATCH_RESULT_KEYS,
         },
         "required": sorted(types),
         "additionalProperties": False,
@@ -1833,6 +2049,7 @@ def _query_output_schema() -> dict[str, object]:
             # Advisory, and present only when a check had something to say.
             "warnings": {"type": "array", "items": {"type": "string"}},
             **_STORED_READ_RESULT_KEYS,
+            **SCRATCH_RESULT_KEYS,
         },
         "required": sorted(set(types) - per_statement),
         "additionalProperties": False,

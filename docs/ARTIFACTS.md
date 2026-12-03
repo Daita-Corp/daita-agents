@@ -16,7 +16,11 @@ Choose a tabular tool by the kind of evidence you need:
   and creates a complete CSV or XLSX artifact within fixed source-export bounds
   (100,000 rows, 60 seconds). It returns the artifact reference, never rows,
   and does not accept `statements`. Its provenance is exact source data. The
-  default `output="rows"` keeps the bounded preview behavior.
+  default `output="rows"` keeps the bounded preview behavior. With
+  `source="scratchpad"` the same outputs export working tables the run saved
+  with `save_as`; the artifact names the scratch tables and the source tables
+  they came from. A CSV or Parquet artifact can come back into a join as an
+  input `{alias, artifact_id}`.
 - `artifact_create` with `from="table"` packages bounded model-authored findings as CSV,
   XLSX, or HTML. It requires one or more `evidence_refs`: the visible
   `result_ref` values (`r1`, `r2`, ...) of earlier successful results in the

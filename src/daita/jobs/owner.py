@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
@@ -108,6 +108,7 @@ class JobOwner:
         self._lock = asyncio.Lock()
         self._wake: Callable[[], None] | None = None
         self._cancel: Callable[[str], None] | None = None
+        self._ended: Callable[[str], Awaitable[None]] | None = None
 
     def bind_supervisor(
         self, *, wake: Callable[[], None], cancel: Callable[[str], None]
@@ -116,6 +117,15 @@ class JobOwner:
             raise RuntimeError("job owner is already bound to a supervisor")
         self._wake = wake
         self._cancel = cancel
+
+    def bind_ended(self, ended: Callable[[str], Awaitable[None]]) -> None:
+        """Call ``ended`` with a job's id once it finishes for good.
+
+        A job stopped by its run or token limit is not ended: an answer can
+        resume it.
+        """
+
+        self._ended = ended
 
     # People and foreground runs.
 
@@ -552,15 +562,31 @@ class JobOwner:
                 written = replace(changed, revision=current.revision + 1)
                 try:
                     if delivery is None:
-                        return await self._store.replace_job(written)
-                    return await self._store.finish_job(written, delivery(written))
+                        result = await self._store.replace_job(written)
+                    else:
+                        result = await self._store.finish_job(
+                            written, delivery(written)
+                        )
                 except JobStoreConflictError:
                     continue
-            raise JobError("job_busy", "The job kept changing; try again.")
+                break
+            else:
+                raise JobError("job_busy", "The job kept changing; try again.")
+        if self._ended is not None and _ended(result) and not _ended(current):
+            await self._ended(result.job_id)
+        return result
 
     def _notify(self) -> None:
         if self._wake is not None:
             self._wake()
+
+
+def _ended(job: Job) -> bool:
+    """Finished for good: no answer can resume it."""
+
+    return job.state not in LIVE_JOB_STATES and not (
+        job.state is JobState.FAILED and job.failure_code in JOB_LIMIT_FAILURES
+    )
 
 
 def _higher(left: ModelSensitivity, right: ModelSensitivity) -> ModelSensitivity:

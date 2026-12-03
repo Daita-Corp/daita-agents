@@ -92,6 +92,12 @@ class ModePolicy:
     query_statement_seconds: float
     query_call_seconds: float
     query_tables_per_call: int
+    # Scratchpad: rows and bytes one save may read through Daita (folder files
+    # load straight into DuckDB instead), and the size of one area. Scratch
+    # queries take query_statement_seconds.
+    scratch_save_rows: int
+    scratch_save_bytes: int
+    scratch_area_bytes: int
 
     def wall_seconds(self, configured: float) -> float:
         """This mode's total run time, given the agent's configured run limit."""
@@ -107,6 +113,7 @@ def _policy(
     statement_seconds: float,
     call_seconds: float,
     tables_per_call: int,
+    scratch: tuple[int, int, int],
 ) -> ModePolicy:
     return ModePolicy(
         approval=approval,
@@ -117,7 +124,17 @@ def _policy(
         query_statement_seconds=statement_seconds,
         query_call_seconds=call_seconds,
         query_tables_per_call=tables_per_call,
+        scratch_save_rows=scratch[0],
+        scratch_save_bytes=scratch[1],
+        scratch_area_bytes=scratch[2],
     )
+
+
+_MIB = 1_024 * 1_024
+# Scratchpad (save rows, save bytes, area bytes): small where a person waits,
+# larger for background work.
+_SCRATCH_FOREGROUND = (50_000, 32 * _MIB, 256 * _MIB)
+_SCRATCH_BACKGROUND = (100_000, 64 * _MIB, 1_024 * _MIB)
 
 
 # Jobs and routines share one call lane, so their query limits must be equal.
@@ -134,6 +151,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         tables_per_call=64,
         statement_seconds=5.0,
         call_seconds=15.0,
+        scratch=_SCRATCH_FOREGROUND,
     ),
     RunMode.ONE_SHOT: _policy(
         ApprovalRule(
@@ -150,6 +168,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         tables_per_call=64,
         statement_seconds=5.0,
         call_seconds=15.0,
+        scratch=_SCRATCH_FOREGROUND,
     ),
     RunMode.JOB: _policy(
         ApprovalRule(
@@ -177,6 +196,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         tables_per_call=16,
         statement_seconds=120.0,
         call_seconds=300.0,
+        scratch=_SCRATCH_BACKGROUND,
     ),
     RunMode.ROUTINE: _policy(
         # Until grants at creation are stored (home revision 5).
@@ -194,6 +214,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         tables_per_call=16,
         statement_seconds=120.0,
         call_seconds=300.0,
+        scratch=_SCRATCH_BACKGROUND,
     ),
 }
 
@@ -204,6 +225,12 @@ JOB_TOKEN_LIMIT_RUNS = 10
 # A routine goes to Needs you after this many consecutive failed occurrences,
 # refused approvals included.
 ROUTINE_FAILURE_LIMIT = 3
+
+# Scratchpad areas of all work units together, per agent home; past it the
+# least recently used areas not in use are removed.
+SCRATCH_TOTAL_BYTES = 2 * 1_024 * _MIB
+# A conversation's area is removed after this long without a run in it.
+SCRATCH_IDLE_SECONDS = 7 * 24 * 3_600.0
 
 # The longest any read backend is asked to run one statement.
 MAX_QUERY_STATEMENT_SECONDS = max(
@@ -218,6 +245,17 @@ def query_times(mode: RunMode, unit: str = "statement") -> str:
     return (
         f"{policy.query_statement_seconds:g}s per {unit}, "
         f"{policy.query_call_seconds:g}s total"
+    )
+
+
+def scratch_sizes(mode: RunMode) -> str:
+    """The scratchpad size limits of ``mode`` as tool descriptions state them."""
+
+    policy = MODE_POLICIES[mode]
+    return (
+        f"saves {policy.scratch_save_rows:,} rows or "
+        f"{policy.scratch_save_bytes // _MIB} MiB from a source, "
+        f"{policy.scratch_area_bytes // _MIB} MiB per scratchpad"
     )
 
 
@@ -245,9 +283,12 @@ __all__ = [
     "ORIGIN_MODES",
     "ModePolicy",
     "ROUTINE_FAILURE_LIMIT",
+    "SCRATCH_IDLE_SECONDS",
+    "SCRATCH_TOTAL_BYTES",
     "RunMode",
     "RunOrigin",
     "USER_ORIGINS",
     "query_times",
+    "scratch_sizes",
     "time_warning",
 ]
