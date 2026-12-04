@@ -74,9 +74,11 @@ class _EditWorkflowProvider:
         self.reference = (
             reference
             if reference is not None
-            else {"result_ref": result_ref("read")}
-            if read_first
-            else {"path": target_path}
+            else (
+                {"result_ref": result_ref("read")}
+                if read_first
+                else {"path": target_path}
+            )
         )
         self.after_read = after_read
         self.target_path = target_path

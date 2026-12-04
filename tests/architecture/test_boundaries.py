@@ -409,9 +409,7 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     delivery = (PACKAGE / "artifacts" / "delivery.py").read_text(encoding="utf-8")
     embedded = (PACKAGE / "hosting" / "embedded.py").read_text(encoding="utf-8")
     production = _python_text(PACKAGE)
-    assert _class_owners("FileEditExecutor") == {
-        "domains/data/export_capabilities.py"
-    }
+    assert _class_owners("FileEditExecutor") == {"domains/data/export_capabilities.py"}
     assert _class_owners("LocalArtifactDelivery") == {"artifacts/delivery.py"}
     assert "os.replace(" not in workspace
     assert "os.replace(" not in artifact_domain
