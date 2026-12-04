@@ -30,6 +30,7 @@ from uuid import UUID
 from .._installation import repair_guidance
 from .._json import FrozenJsonObject, canonical_json
 from ..run_modes import MAX_QUERY_STATEMENT_SECONDS
+from .local_documents import DocumentReadError
 
 if TYPE_CHECKING:
     from multiprocessing.connection import _ConnectionBase
@@ -226,6 +227,12 @@ class LocalFileQueryBackend:
         limits: LocalFileQueryLimits | None = None,
         area: ScratchArea | None = None,
     ) -> LocalFileQueryResult:
+        if manifest.format == "pdf":
+            raise LocalFileQueryError(
+                "format_unsupported",
+                "PDF files are page text, not tables; they cannot be queried.",
+                {"next": "Read a PDF's page text with file_read."},
+            )
         payload = await self._run(
             manifest, None, canonical_sql, sql_fingerprint, limits=limits, area=area
         )
@@ -314,6 +321,56 @@ class LocalFileQueryBackend:
             for item in schemas
         )
 
+    async def describe_sheets(
+        self, *, manifest: LocalFileQueryManifest
+    ) -> tuple[Mapping[str, object], ...]:
+        """Each sheet of one workbook: its name, data rows and typed columns."""
+
+        payload = await self._placeholder_run(manifest, describe=True)
+        (sheets,) = cast(list[list[Mapping[str, object]]], payload["schemas"])
+        return tuple(sheets)
+
+    async def read_pdf(
+        self,
+        *,
+        manifest: LocalFileQueryManifest,
+        first_page: int | None,
+        from_end: bool,
+    ) -> Mapping[str, object]:
+        """Text of consecutive pages of one PDF, with their page numbers."""
+
+        return await self._placeholder_run(
+            manifest, pages={"first": first_page, "from_end": from_end}
+        )
+
+    async def _placeholder_run(
+        self,
+        manifest: LocalFileQueryManifest,
+        *,
+        describe: bool = False,
+        pages: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Run the worker for what is not a query: it reads files, not SQL."""
+
+        from ..domains.data.sql.duckdb_read import validate_duckdb_read
+        from .local_documents import PARSE_SECONDS
+
+        placeholder = validate_duckdb_read("SELECT * FROM data")
+        return await self._run(
+            manifest,
+            None,
+            placeholder.canonical_sql,
+            placeholder.sql_fingerprint,
+            limits=replace(
+                self._limits,
+                max_result_bytes=_MAX_DESCRIBE_BYTES,
+                # The readers stop themselves at PARSE_SECONDS.
+                max_query_seconds=PARSE_SECONDS + 5.0,
+            ),
+            describe=describe,
+            pages=pages,
+        )
+
     async def _run(
         self,
         manifest: LocalFileQueryManifest | None,
@@ -324,6 +381,7 @@ class LocalFileQueryBackend:
         limits: LocalFileQueryLimits | None = None,
         describe: bool = False,
         area: ScratchArea | None = None,
+        pages: Mapping[str, object] | None = None,
     ) -> dict[str, object]:
         if self._closed:
             raise LocalFileQueryError(
@@ -354,6 +412,7 @@ class LocalFileQueryBackend:
                     cancellation,
                     describe,
                     area,
+                    pages,
                 )
             )
             self._active[worker] = cancellation
@@ -409,6 +468,7 @@ def _run_private_worker(
     cancellation: threading.Event,
     describe: bool = False,
     area: ScratchArea | None = None,
+    pages: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     scratch = _create_private_scratch(scratch_parent)
     context = multiprocessing.get_context("spawn")
@@ -444,6 +504,8 @@ def _run_private_worker(
         )
         if area is not None:
             request["area"] = area.request_mapping()
+        if pages is not None:
+            request["pages"] = dict(pages)
         request_bytes = canonical_json(request).encode("utf-8")
         if len(request_bytes) > _MAX_REQUEST_BYTES:
             raise LocalFileQueryError(
@@ -635,7 +697,11 @@ def _private_worker_entry(
     response_bound = _response_bound(LocalFileQueryLimits().max_result_bytes)
     try:
         request = _validate_request(connection.recv_bytes(maxlength=_MAX_REQUEST_BYTES))
-        _set_worker_limits(float(request["query_seconds"]))
+        documents = request.get("format") in _DOCUMENT_FORMATS
+        # Workbooks and PDFs are parsed in Python before the query's own time.
+        _set_worker_limits(
+            float(request["query_seconds"]) + (_PARSE_CPU_SECONDS if documents else 0)
+        )
         _revalidate_canonical_sql(request)
         from multiprocessing.reduction import recv_handle
 
@@ -645,6 +711,20 @@ def _private_worker_entry(
             descriptors.append(int(recv_handle(cast(Any, connection))))
         descriptor_paths = tuple(_descriptor_path(item) for item in descriptors)
         _revalidate_descriptors(descriptors, bindings)
+        if "pages" in request:
+            from .local_documents import read_pdf_pages
+
+            response_bound = _response_bound(int(request["max_result_bytes"]))
+            _send_message(connection, {"kind": "ready"}, response_bound)
+            pages = read_pdf_pages(
+                descriptor_paths[0],
+                str(bindings[0]["path"]),
+                request["pages"]["first"],
+                request["pages"]["from_end"],
+            )
+            _revalidate_descriptors(descriptors, bindings)
+            final = {"kind": "final", "status": "success", "data": pages}
+            return
         duckdb = _load_duckdb()
         area = request.get("area")
         if area is None:
@@ -672,6 +752,8 @@ def _private_worker_entry(
                 format_name=str(request["format"]),
                 descriptor_paths=descriptor_paths,
                 describe=request.get("describe") is True,
+                request=request,
+                scratch=Path(scratch_text),
             )
             if relations is None
             else _bind_relations(duckdb_connection, relations, Path(scratch_text))
@@ -734,7 +816,7 @@ def _private_worker_entry(
             "message": str(error),
             "details": {},
         }
-    except _WorkerFailure as error:
+    except (_WorkerFailure, DocumentReadError) as error:
         final = {
             "kind": "final",
             "status": "error",
@@ -869,6 +951,10 @@ _DECIMAL_TYPE = re.compile(r"DECIMAL\(38,([0-9]|[12][0-9]|3[0-7])\)")
 _MAX_RELATIONS = 16
 _MAX_RELATION_COLUMNS = 512
 _FILE_RELATION_FORMATS = frozenset({"csv", "parquet"})
+# Files the worker parses itself, in Python, rather than through DuckDB.
+_DOCUMENT_FORMATS = frozenset({"xlsx", "pdf"})
+# CPU the worker may spend parsing them, on top of the query's own.
+_PARSE_CPU_SECONDS = 30.0
 _TABLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
@@ -1335,7 +1421,7 @@ def _validate_request(raw: bytes) -> dict[str, Any]:
         "manifest_bytes",
         "bindings",
     }
-    if not isinstance(value, dict) or set(value) - {"area"} not in (
+    if not isinstance(value, dict) or set(value) - {"area", "pages"} not in (
         common | file_fields,
         common | {"relations"},
     ):
@@ -1362,9 +1448,34 @@ def _validate_request(raw: bytes) -> dict[str, Any]:
             "json_records",
             "ndjson",
             "parquet",
+            *_DOCUMENT_FORMATS,
         }:
             raise _WorkerFailure(
                 "format_unsupported", "The structured-file format is unsupported."
+            )
+        # A PDF is only ever read as pages, and pages come only from one PDF.
+        pages = value.get("pages")
+        if (value["format"] == "pdf") != (pages is not None) or (
+            pages is not None
+            and (
+                "area" in value
+                or value["describe"] is not False
+                or len(value["bindings"]) != 1
+                or not isinstance(pages, dict)
+                or set(pages) != {"first", "from_end"}
+                or not isinstance(pages["from_end"], bool)
+                or not (
+                    pages["first"] is None
+                    or (
+                        isinstance(pages["first"], int)
+                        and not isinstance(pages["first"], bool)
+                        and pages["first"] >= 1
+                    )
+                )
+            )
+        ):
+            raise _WorkerFailure(
+                "format_unsupported", "PDF files are read as page text only."
             )
         if (
             not isinstance(value["workspace_id"], str)
@@ -1791,9 +1902,20 @@ def _bind_data(
     format_name: str,
     descriptor_paths: tuple[str, ...],
     describe: bool = False,
+    request: dict[str, Any],
+    scratch: Path,
 ) -> Any:
     """Bind one homogeneous relation ``data``, or only describe each file."""
 
+    if format_name == "xlsx":
+        return _bind_workbooks(
+            connection,
+            descriptor_paths,
+            tuple(str(item["path"]) for item in request["bindings"]),
+            str(request["path_pattern"]),
+            scratch,
+            describe=describe,
+        )
     schemas: list[tuple[tuple[object, ...], ...]] = []
     described: list[list[dict[str, str]] | None] = []
     for path in descriptor_paths:
@@ -1838,6 +1960,52 @@ def _bind_data(
             {"stage": "binding"},
         ) from error
     return tuple({"name": str(item[0]), "type": str(item[1])} for item in schemas[0])
+
+
+def _bind_workbooks(
+    connection: Any,
+    descriptor_paths: tuple[str, ...],
+    displays: tuple[str, ...],
+    path_pattern: str,
+    scratch: Path,
+    *,
+    describe: bool,
+) -> Any:
+    """Bind one sheet of every workbook as ``data``, or describe each workbook.
+
+    The rows are written as typed NDJSON in private scratch for DuckDB to read.
+    """
+
+    from .local_documents import describe_workbook, load_sheets, split_sheet
+
+    if describe:
+        return [
+            describe_workbook(path, display)
+            for path, display in zip(descriptor_paths, displays, strict=True)
+        ]
+    rows = scratch / "sheet.ndjson"
+    columns = load_sheets(
+        descriptor_paths, displays, split_sheet(path_pattern)[1], rows
+    )
+    types = ",".join(
+        f"{_sql_string(key)}:{_sql_string(kind)}" for key, _, kind in columns
+    )
+    names = ", ".join(
+        '"{}" AS "{}"'.format(key, name.replace('"', '""')) for key, name, _ in columns
+    )
+    try:
+        connection.execute(
+            f"CREATE TEMP VIEW data AS SELECT {names} FROM read_json("
+            f"{_sql_string(os.fspath(rows))}, format='newline_delimited', "
+            f"columns={{{types}}})"
+        )
+    except BaseException as error:
+        raise _WorkerFailure(
+            "folder_query_invalid",
+            "The workbook rows could not be bound safely.",
+            {"stage": "binding"},
+        ) from error
+    return tuple({"name": name, "type": kind} for _, name, kind in columns)
 
 
 def _reader_sql(format_name: str, paths: tuple[str, ...]) -> str:

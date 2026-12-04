@@ -817,6 +817,7 @@ def _describe_output_schema() -> dict[str, object]:
         "relationships": "array",
         "revision": "string",
         "row_estimate": "integer",
+        "sheets": "array",
         "source_id": "string",
         "status": "string",
         "tables": "array",

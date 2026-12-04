@@ -558,10 +558,12 @@ kinds of folder source:
 
 - An **attached folder** (`Agent.attach(FolderSource(root, subpaths=...))`) is a
   durable, cataloged source like any other. `reconcile` catalogs only its data
-  files (csv, tsv, json-records, ndjson and parquet) as FILE resources, the
-  FOLDER resources that hold them with `CONTAINS` edges, a `FileFacet` (format,
-  media type, size, stat-based physical revision) and a `TabularFacet` read
-  through the worker. Other files stay reachable only live, through the session
+  files (csv, tsv, json-records, ndjson, parquet, xlsx and pdf) as FILE
+  resources, the FOLDER resources that hold them with `CONTAINS` edges, a
+  `FileFacet` (format, media type, size, stat-based physical revision) and,
+  for the tabular formats but xlsx, a `TabularFacet` read through the worker.
+  A workbook's sheets are described live by `catalog_describe`; a PDF has no
+  columns. Other files stay reachable only live, through the session
   folder. It lists every data file up to the inventory limit and describes up to
   1,000 within a fixed walk and schema budget; a pass that reaches either commits
   with `CatalogSync.truncated`. Attached folders are always contained to their root;
@@ -596,6 +598,42 @@ source's sensitivity and its binding provenance. A combined `data_query` uses
 the same worker and validator, binding typed copies of its complete inputs in
 private scratch and exposing only their aliases; homes without local scratch
 (`Agent.from_storage`) do not offer it.
+
+**Workbooks and PDFs** (`adapters/local_documents.py`) are untrusted input,
+parsed only inside the private file-query worker, so its wall-time, CPU, RSS
+and spill bounds hold for them too; the readers bound their own work again.
+DuckDB's Excel extension is not used: it is not in the `duckdb` wheel, would
+be fetched outside PyPI, and the worker loads no extensions.
+
+- An `.xlsx` sheet is a table. `path_pattern` addresses it as
+  `book.xlsx#Sheet`, and `*.xlsx#Sheet` reads that sheet of every matched
+  workbook as one `data`; a workbook with one sheet needs no `#Sheet`, and one
+  with several refuses with `sheet_required`, listing them. The suffix is part
+  of the manifest's pattern, so the worker reads the sheet named in the bound
+  request. `catalog_describe` on a workbook lists its sheets, each with its
+  `path_pattern`, data row count and typed columns. openpyxl reads in
+  read-only mode with `data_only`, so a formula gives the result stored in the
+  file and is never evaluated, and every XML part goes through defusedxml
+  (`workbook_unsafe` when it declares entities). A sheet's first non-blank row
+  is its header; a header cell inside a merged range takes the range's label
+  (`amount`, `amount_2`); a blank header is `column_<letter>`; blank rows are
+  skipped. A column of one kind gets its type (BIGINT, DOUBLE, BOOLEAN, DATE,
+  TIMESTAMP, TIME); a mixed column is text. Rows go into DuckDB as typed NDJSON
+  in private scratch, like in-memory relations. Matched workbooks must give
+  their sheets the same columns (`sheet_columns_differ`); an empty sheet adds
+  no rows, and a read where every sheet is empty is `sheet_empty`. `.xls` is
+  refused (`format_unsupported`). Limits: 64 MiB a workbook, 512 MiB unpacked
+  and 10,000 parts, 256 sheets, 1,048,576 rows and 512 columns a sheet,
+  2,000,000 cells a call, 20 s of parsing. Folder saves load straight into the
+  scratchpad, so the mode's area size applies rather than its save rows.
+- A PDF is read with `file_read`, never queried (`format_unsupported` with a
+  `next` naming `file_read`). pypdf extracts the text of whole pages; the
+  content marks each page with its number, a page without a text layer says so
+  (no OCR), and `pages` gives each page's number, characters, text layer and
+  whether it was cut. `page=N` starts at a page, `position=end` reads the last
+  pages, a cursor continues; `start_offset`/`end_offset` then count pages.
+  Limits: 64 MiB a file, 20 pages, 40,000 characters a call and 10,000 a page,
+  20 s of parsing. An encrypted PDF opens only without a password.
 
 `artifact_edit_text` names an earlier session-folder `file_read` of this run by
 its `result_ref` or path; the artifact domain takes that read's authenticated

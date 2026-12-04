@@ -195,6 +195,12 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_SCRATCHPAD": "1"},
     ),
     SmokeCase(
+        "data/workbook",
+        "tests/live/data/test_model_documents.py::"
+        "test_live_model_joins_two_sheets_of_a_workbook",
+        {"DAITA_RUN_LIVE_DOCUMENTS": "1"},
+    ),
+    SmokeCase(
         "data/api_fetch",
         "tests/live/data/test_api_fetch.py::"
         "test_live_model_fetches_pages_and_totals_them",
@@ -246,6 +252,7 @@ _SUITE_KEY_ENV = (
     "DAITA_API_FETCH_LIVE_LLM_API_KEY",
     "DAITA_ARTIFACT_LIVE_LLM_API_KEY",
     "DAITA_CONTRACT_LLM_API_KEY",
+    "DAITA_DOCUMENTS_LIVE_LLM_API_KEY",
     "DAITA_LIVE_JOBS_LLM_API_KEY",
     "DAITA_LIVE_SCHEDULED_WRITE_LLM_API_KEY",
     "DAITA_LOCAL_TEXT_EDIT_LIVE_LLM_API_KEY",

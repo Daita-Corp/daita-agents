@@ -762,12 +762,13 @@ def test_duckdb_is_lazy_and_missing_dependency_has_repair_guidance(
 import asyncio, sys
 from pathlib import Path
 from daita.hosting.embedded import EmbeddedAgent
-assert 'duckdb' not in sys.modules
+readers = ('duckdb', 'openpyxl', 'pypdf', 'defusedxml')
+assert not set(readers) & set(sys.modules)
 async def check():
     root = Path(sys.argv[1])
     agent = await EmbeddedAgent.create('hosted-lazy', hosted=True, root=root)
     try:
-        assert 'duckdb' not in sys.modules
+        assert not set(readers) & set(sys.modules)
         assert 'data.query_files' not in agent._capabilities._capabilities
     finally:
         await agent.close()

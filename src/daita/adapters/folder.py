@@ -371,7 +371,12 @@ _DATA_MEDIA_TYPES = {
     "json_records": "application/json",
     "ndjson": "application/x-ndjson",
     "parquet": "application/vnd.apache.parquet",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pdf": "application/pdf",
 }
+_BINARY_FORMATS = frozenset({"parquet", "xlsx", "pdf"})
+# Workbooks are described live, sheet by sheet; PDFs have no columns.
+_UNDESCRIBED_FORMATS = frozenset({"xlsx", "pdf"})
 
 
 async def _discover(
@@ -430,7 +435,7 @@ async def _discover(
         truncated=inventory_truncated,
     )
     # A file whose revision the scanner proves unchanged keeps its previous schema.
-    kept: dict[str, tuple[object, TabularFacet]] = {}
+    kept: dict[str, tuple[object, TabularFacet | None]] = {}
     for entry in request.previous or ():
         if entry.detailed and entry.resource.kind is ResourceKind.FILE:
             file_facet = next(
@@ -440,10 +445,18 @@ async def _discover(
                 (item for item in entry.facets if item.kind is FacetKind.TABULAR),
                 None,
             )
-            if file_facet is not None and tabular is not None:
-                kept[entry.resource.native_identity] = (
+            path = entry.resource.native_identity
+            if file_facet is not None and (
+                tabular is not None
+                or structured_file_format(path) in _UNDESCRIBED_FORMATS
+            ):
+                kept[path] = (
                     file_facet.payload.get("physical_revision"),
-                    TabularFacet.from_payload(tabular.payload),
+                    (
+                        None
+                        if tabular is None
+                        else TabularFacet.from_payload(tabular.payload)
+                    ),
                 )
     # Detail covers a prefix of the walk, or with fill every kept file plus up to
     # max_resources that lack detail; the inventory continues past it.
@@ -482,6 +495,7 @@ async def _discover(
             path
             for path, revision, *_ in files
             if kept.get(path, (None,))[0] != revision
+            and structured_file_format(path) not in _UNDESCRIBED_FORMATS
         ),
     )
     # A data file left without its schema is an incomplete catalog.
@@ -528,7 +542,7 @@ async def _discover(
             facet=FileFacet(
                 format=format_name,
                 media_type=_DATA_MEDIA_TYPES[format_name],
-                encoding=None if format_name == "parquet" else "utf-8",
+                encoding=None if format_name in _BINARY_FORMATS else "utf-8",
                 size_bytes=size_bytes,
                 physical_revision=physical_revision,
                 modified_at=modified_at,
@@ -536,7 +550,9 @@ async def _discover(
         )
         own = [file_facet]
         previous_tabular = (
-            kept[path][1] if kept.get(path, (None,))[0] == physical_revision else None
+            kept[path][1]
+            if kept.get(path, (None, None))[0] == physical_revision
+            else None
         )
         columns = schemas.get(path)
         if previous_tabular is not None:
@@ -852,10 +868,17 @@ class FolderBackend:
 
         backend, admitted, _paths = await self._lookup_backend(agent_id, source_id)
         try:
-            if structured_file_format(name) is not None:
+            file_format = structured_file_format(name)
+            if file_format is not None:
                 if admitted is not None and not admitted(name):
                     return None
-                schema = (await backend.describe(run_id=_RUN_ID, paths=(name,)))[0]
+                if file_format == "xlsx":
+                    return await self._describe_workbook(backend, name)
+                schema = (
+                    ()
+                    if file_format == "pdf"
+                    else (await backend.describe(run_id=_RUN_ID, paths=(name,)))[0]
+                )
                 return {
                     "name": name,
                     "kind": "file",
@@ -892,6 +915,38 @@ class FolderBackend:
                 for match in result.matches[:DESCRIBE_MAX_LISTED_TABLES]
             ],
             "total_tables": len(result.matches),
+        }
+
+    async def _describe_workbook(
+        self, backend: LocalWorkspaceBackend, name: str
+    ) -> Mapping[str, object]:
+        """A workbook lists its sheets, each queried as path_pattern name#sheet."""
+
+        sheets = await backend.describe_sheets(run_id=_RUN_ID, path=name)
+        return {
+            "name": name,
+            "kind": "file",
+            "comment": None,
+            "row_estimate": None,
+            "partitions": 0,
+            "columns": [],
+            "primary_key": [],
+            "unique_keys": [],
+            "relationships": [],
+            "sheets": [
+                {
+                    "sheet": sheet["sheet"],
+                    "path_pattern": f"{name}#{sheet['sheet']}",
+                    "rows": sheet["rows"],
+                    "columns": [
+                        {"name": column["name"], "type": column["type"]}
+                        for column in cast(list[Mapping[str, str]], sheet["columns"])[
+                            :DESCRIBE_MAX_COLUMNS
+                        ]
+                    ],
+                }
+                for sheet in sheets[:DESCRIBE_MAX_LISTED_TABLES]
+            ],
         }
 
     async def search_files(self, request: FileSearchRequest) -> SourceFileResult:
@@ -946,6 +1001,7 @@ class FolderBackend:
                 path=request.path,
                 cursor=request.cursor,
                 position=request.position,
+                page=request.page,
             )
             return self._result(
                 request.source_id,
@@ -966,6 +1022,7 @@ class FolderBackend:
                 cursor=request.cursor,
                 position=request.position,
                 admit_path=admitted,
+                page=request.page,
             )
         except LocalWorkspaceError as error:
             if error.code in _UNREADABLE_PATH_CODES:

@@ -613,9 +613,9 @@ class TabularFacet:
         }
 
 
-# The workspace query formats, plus plain text and binary files.
+# The folder data formats, plus plain text and binary files.
 _FILE_FACET_FORMATS = frozenset(
-    {"csv", "tsv", "json_records", "ndjson", "parquet", "text", "binary"}
+    {"csv", "tsv", "json_records", "ndjson", "parquet", "xlsx", "pdf", "text", "binary"}
 )
 
 

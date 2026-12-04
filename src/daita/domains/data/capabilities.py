@@ -13,6 +13,11 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, TypeVar, cast
 
 from ..._json import FrozenJsonObject, canonical_json
+from ...adapters.local_documents import (
+    XLSX_MAX_CELLS,
+    XLSX_MAX_COLUMNS,
+    XLSX_MAX_FILE_BYTES,
+)
 from ...adapters.local_file_query import LocalFileQueryError, QueryFile, QueryRelation
 from ...artifacts.renderers import MAX_CSV_ROWS, MAX_CSV_SECONDS
 from ...capabilities import (
@@ -148,7 +153,13 @@ _DATA_QUERY_COMBINED_USAGE = (
 )
 _DATA_QUERY_PATH_USAGE = (
     " Folder files: query relation data by path_pattern, matched against the "
-    "folder's current files."
+    "folder's current files. An .xlsx workbook is queried one sheet at a time, "
+    "path_pattern book.xlsx#Sheet (or *.xlsx#Sheet across workbooks); "
+    "catalog_describe on the workbook lists its sheets. A sheet's first non-blank "
+    "row is its header, and formulas give their stored results. Limits: "
+    f"{XLSX_MAX_FILE_BYTES // 1_048_576} MiB a workbook, {XLSX_MAX_COLUMNS} "
+    f"columns a sheet, {XLSX_MAX_CELLS:,} cells a call; no .xls. Read a PDF with "
+    "file_read."
 )
 
 

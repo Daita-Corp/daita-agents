@@ -2568,10 +2568,22 @@ def test_xlsx_dependencies_are_scoped_and_integrations_remain_lazy():
     with (ROOT / "pyproject.toml").open("rb") as source:
         project = tomllib.load(source)["project"]
     assert "XlsxWriter>=3.2.5,<4.0.0" in project["dependencies"]
-    assert "openpyxl>=3.1.0,<4.0.0" in project["optional-dependencies"]["dev"]
+    # Workbooks are read with openpyxl, only by the file-query worker's reader.
+    assert any(item.startswith("openpyxl") for item in project["dependencies"])
     assert "types-openpyxl>=3.1.0,<4.0.0" in project["optional-dependencies"]["dev"]
-    assert all("openpyxl" not in item.casefold() for item in project["dependencies"])
     assert all("pandas" not in item.casefold() for item in project["dependencies"])
+    reader = _tree(PACKAGE / "adapters" / "local_documents.py")
+    top_level = {
+        name.split(".")[0]
+        for node in reader.body
+        for name in (
+            [alias.name for alias in node.names]
+            if isinstance(node, ast.Import)
+            else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+        )
+    }
+    assert not {"openpyxl", "pypdf", "defusedxml"} & top_level
+    assert "openpyxl" in _imports(PACKAGE / "adapters" / "local_documents.py")
     artifact_text = _python_text(PACKAGE / "artifacts")
     assert "openpyxl" not in artifact_text
     assert "xlsxwriter" in artifact_text

@@ -7,6 +7,7 @@ import base64
 import codecs
 import errno
 import fnmatch
+import glob
 import hmac
 import json
 import mimetypes
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, cast
 
 from .._json import FrozenJsonObject, canonical_json
 from ..workspace import (
@@ -30,6 +31,7 @@ from ..workspace import (
     paths_overlap,
     resolve_os_known_directory,
 )
+from .local_documents import split_sheet
 from .local_file_query import (
     LocalFileQueryBackend,
     LocalFileQueryLimits,
@@ -65,6 +67,9 @@ _LOCAL_QUERY_FORMATS = {
     ".jsonl": "ndjson",
     ".ndjson": "ndjson",
     ".parquet": "parquet",
+    # A workbook's sheets are queried as tables; a PDF is read as page text.
+    ".xlsx": "xlsx",
+    ".pdf": "pdf",
 }
 _SEARCH_NOISE_DIRECTORIES = frozenset(
     {
@@ -491,10 +496,19 @@ class LocalFileReadResult:
     physical_revision: str
     content_sha256: str | None
     limitations: tuple[str, ...]
+    # A PDF's pages in this chunk, and how many it has; offsets then count pages.
+    pages: tuple[Mapping[str, object], ...] | None = None
+    page_count: int | None = None
 
     def to_mapping(self) -> FrozenJsonObject:
+        pdf = (
+            {}
+            if self.pages is None
+            else {"pages": self.pages, "page_count": self.page_count}
+        )
         return FrozenJsonObject.from_mapping(
             {
+                **pdf,
                 "path": self.path,
                 "qualified_path": self.qualified_path,
                 "binding": self.binding,
@@ -853,9 +867,10 @@ class LocalWorkspaceBackend:
         cursor: str | None = None,
         position: str | None = None,
         admit_path: Callable[[str], bool] | None = None,
+        page: int | None = None,
     ) -> LocalFileReadResult:
         """Read one bounded chunk; ``admit_path`` admits root-relative files, before
-        any I/O."""
+        any I/O. A PDF is read as the text of whole pages, from ``page``."""
 
         _required_run_id(run_id)
         if (path is None) == (cursor is None):
@@ -906,6 +921,30 @@ class LocalWorkspaceBackend:
                 root=root,
                 relative_path=relative_path,
                 qualified_path=self._display_path(root, relative_path),
+            )
+        file_format = structured_file_format(relative_path)
+        if file_format == "pdf":
+            if page is not None and position == "end":
+                raise LocalWorkspaceError(
+                    "path_invalid", "A PDF read takes page or position=end, not both."
+                )
+            return await self._read_pdf(
+                run_id,
+                location,
+                next_offset + 1 if next_offset is not None else page,
+                direction == "backward" and next_offset is None,
+                expected_revision,
+            )
+        if page is not None:
+            raise LocalWorkspaceError("path_invalid", "page applies only to PDF files.")
+        if file_format == "xlsx":
+            raise LocalWorkspaceError(
+                "format_unsupported",
+                "An .xlsx workbook is not text.",
+                {
+                    "next": f"Query a sheet with data_query path_pattern "
+                    f"{relative_path}#<sheet>; catalog_describe lists the sheets."
+                },
             )
         descriptor = self._duplicate_anchor(location.root)
         cancellation = threading.Event()
@@ -975,22 +1014,148 @@ class LocalWorkspaceBackend:
             limitations=(() if complete else ("model_visible_byte_limit",)),
         )
 
+    async def _read_pdf(
+        self,
+        run_id: str,
+        location: _ResolvedLocation,
+        first_page: int | None,
+        from_end: bool,
+        expected_revision: str | None,
+    ) -> LocalFileReadResult:
+        """Read whole pages of one PDF in the private worker; offsets count pages."""
+
+        manifest = await self._bind_exact_file(location)
+        try:
+            (bound,) = manifest.bindings
+            if expected_revision is not None and (
+                bound.physical_revision != expected_revision
+            ):
+                raise LocalWorkspaceError(
+                    "file_changed", "The file changed after the previous read chunk."
+                )
+            data = await self._query_backend.read_pdf(
+                manifest=manifest, first_page=first_page, from_end=from_end
+            )
+        finally:
+            manifest.close()
+        count = cast(int, data["page_count"])
+        pages = cast(list[dict[str, object]], data["pages"])
+        first = cast(int, pages[0]["page"]) if pages else 1
+        last = cast(int, pages[-1]["page"]) if pages else 0
+        binding = LocalFileBinding(
+            workspace_id=bound.workspace_id,
+            relative_path=bound.relative_path,
+            physical_revision=bound.physical_revision,
+            device=bound.device,
+            inode=bound.inode,
+            mode=bound.mode,
+            uid=bound.uid,
+            gid=bound.gid,
+            link_count=bound.link_count,
+            size_bytes=bound.size_bytes,
+            modified_ns=bound.modified_ns,
+            changed_ns=bound.changed_ns,
+            observed_at=bound.observed_at,
+        )
+        complete = last >= count
+        next_cursor = (
+            None
+            if complete
+            else self._encode_token(
+                "cursor",
+                run_id,
+                {
+                    "path": bound.relative_path,
+                    "workspace_id": bound.workspace_id,
+                    "physical_revision": bound.physical_revision,
+                    "next_offset": last,
+                    "direction": "forward",
+                },
+            )
+        )
+        truncated = any(item["truncated"] for item in pages)
+        return LocalFileReadResult(
+            path=bound.relative_path,
+            qualified_path=location.qualified_path,
+            workspace_id=bound.workspace_id,
+            binding=self._encode_token("binding", run_id, _binding_payload(binding)),
+            media_type="application/pdf",
+            encoding="utf-8",
+            content="\n\n".join(_page_text(item) for item in pages),
+            start_offset=first - 1,
+            end_offset=last,
+            cursor=next_cursor,
+            complete=complete,
+            physical_revision=bound.physical_revision,
+            content_sha256=None,
+            limitations=(
+                *(() if complete else ("pdf_page_limit",)),
+                *(("pdf_character_limit",) if truncated else ()),
+                "no_ocr",
+            ),
+            pages=tuple(
+                {key: value for key, value in item.items() if key != "text"}
+                for item in pages
+            ),
+            page_count=count,
+        )
+
+    async def describe_sheets(
+        self, *, run_id: str, path: str
+    ) -> tuple[Mapping[str, object], ...]:
+        """Each sheet of one workbook: its name, data rows and typed columns."""
+
+        _required_run_id(run_id)
+        manifest = await self._bind_exact_file(
+            self._resolve_location(path, allow_root=False)
+        )
+        try:
+            return await self._query_backend.describe_sheets(manifest=manifest)
+        finally:
+            manifest.close()
+
+    async def _bind_exact_file(
+        self, location: _ResolvedLocation
+    ) -> LocalFileQueryManifest:
+        """Retain one exact file, its name escaped so no character is a pattern."""
+
+        parts = tuple(
+            glob.escape(part) for part in PurePosixPath(location.relative_path).parts
+        )
+        return await self._bind_manifest(
+            location.root,
+            location.relative_path,
+            location.qualified_path,
+            (parts,),
+        )
+
     async def bind_query_manifest(
         self,
         *,
         run_id: str,
         path_pattern: str,
     ) -> LocalFileQueryManifest:
-        """Expand and retain one exact structured local dataset."""
+        """Expand and retain one exact structured local dataset.
+
+        ``book.xlsx#Sheet`` names one sheet of each matched workbook.
+        """
 
         _required_run_id(run_id)
-        location, pattern_parts = self._resolve_query_pattern(path_pattern)
-        return await self._bind_manifest(
+        file_pattern, sheet = split_sheet(path_pattern)
+        location, pattern_parts = self._resolve_query_pattern(file_pattern)
+        suffix = "" if sheet is None else "#" + sheet
+        manifest = await self._bind_manifest(
             location.root,
-            location.relative_path,
-            location.qualified_path,
+            location.relative_path + suffix,
+            location.qualified_path + suffix,
             (pattern_parts,),
         )
+        if sheet is not None and manifest.format != "xlsx":
+            manifest.close()
+            raise LocalWorkspaceError(
+                "path_invalid", "A #sheet suffix applies only to .xlsx workbooks."
+            )
+        return manifest
 
     async def _bind_manifest(
         self,
@@ -1863,7 +2028,10 @@ def _physical_revision(value: os.stat_result) -> str:
 
 
 def structured_file_format(relative_path: str) -> str | None:
-    """Return the query format a file suffix names, or None if unstructured."""
+    """Return the format of a data file a folder serves, or None.
+
+    Every format but ``pdf`` is queried as a table; a PDF is read as page text.
+    """
 
     return _LOCAL_QUERY_FORMATS.get(PurePosixPath(relative_path).suffix.casefold())
 
@@ -2174,6 +2342,12 @@ def _bind_query_file(
     if relative_path in state.bindings:
         return
     format_name = structured_file_format(name)
+    if PurePosixPath(name).suffix.casefold() == ".xls":
+        raise LocalWorkspaceError(
+            "format_unsupported",
+            "Legacy .xls workbooks cannot be read; only .xlsx workbooks can.",
+            {"path": relative_path},
+        )
     if format_name is None:
         raise LocalWorkspaceError(
             "format_unsupported",
@@ -3654,6 +3828,21 @@ def _utc_iso(value: datetime) -> str:
 
 def _modified_sort_value(value: str) -> float:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def _page_text(page: Mapping[str, object]) -> str:
+    if not page["text_layer"]:
+        return (
+            f"[page {page['page']}: no text layer; it may be a scanned image, "
+            "and Daita does not read text from images]"
+        )
+    cut = (
+        f"\n[page {page['page']} continues: {page['characters']:,} characters, "
+        "cut at the page limit]"
+        if page["truncated"]
+        else ""
+    )
+    return f"[page {page['page']}]\n{page['text']}{cut}"
 
 
 def _media_type(relative_path: str) -> str:
