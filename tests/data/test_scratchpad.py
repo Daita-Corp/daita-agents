@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import platform
 import sqlite3
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -305,6 +307,10 @@ async def test_folder_files_save_straight_into_the_scratchpad(
         await agent.close()
 
 
+@pytest.mark.skipif(
+    sys.platform != "darwin" or platform.machine() != "arm64",
+    reason="Native analysis first delivery supports macOS ARM64 only",
+)
 async def test_python_artifacts_name_the_sources_behind_what_they_read(
     tmp_path: Path,
 ) -> None:
