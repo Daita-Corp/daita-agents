@@ -1692,10 +1692,10 @@ def _apply_security_profile(
         "SELECT current_setting('allowed_directories')"
     ).fetchone()
     observed_path_values = observed_paths[0] if observed_paths is not None else None
-    paths_match = isinstance(observed_path_values, list) and (
-        tuple(item for item in observed_path_values if item not in own_paths)
-        == expected_paths
-    )
+    # DuckDB may reorder the list once it admits the open database's own files.
+    paths_match = isinstance(observed_path_values, list) and sorted(
+        item for item in observed_path_values if item not in own_paths
+    ) == sorted(expected_paths)
     observed_directory_values = (
         observed_directories[0] if observed_directories is not None else None
     )

@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from daita import Agent, LoopLimits, SQLiteSource
+from daita import Agent, FolderSource, LoopLimits, SQLiteSource
 from daita.capabilities import SCRATCHPAD_SOURCE_ID
 from daita.loop.models import LoopExitKind, ToolCall, ToolResultBlock
 from tests.support.live_billing import cost_cap, live_provider
@@ -62,6 +62,35 @@ _ORDERS = tuple(
 # Lands after turn 1: same month and region, so only the kept set excludes it.
 _LATE_ORDER = (301, "north", 5_000, "2026-11-30")
 
+# Many sources: Shop holds 40,000 November orders, CRM 5,000 customers in four
+# regions, and the Returns folder ~13,000 refunds keyed by order id. Netting
+# refunds by region joins refunds to orders to customers; those raw rows pass
+# the 50,000 that one join call shares across its inputs, and no input can be
+# pre-aggregated to a region on its own. Kept tables (or another correct
+# route) are needed; the test checks the numbers and records the route.
+_CUSTOMERS = tuple(
+    (number, f"Customer {number}", _REGIONS[number % 4]) for number in range(1, 5_001)
+)
+_MANY_ORDERS = tuple(
+    (
+        number,
+        1 + (number * 7) % 5_000,
+        10 + (number * 37) % 190,
+        f"2026-11-{1 + number % 30:02d}",
+    )
+    for number in range(1, 40_001)
+)
+_REFUNDS = tuple(
+    (number, amount // 2) for number, _, amount, _ in _MANY_ORDERS if number % 3 == 0
+)
+_NET_QUESTIONS = (
+    "What was November's net revenue for each region? Net is order amounts minus "
+    "refunds. Orders are in the Shop database, each customer's region is in the "
+    "CRM database, and refunds are in the Returns files, keyed by order id.",
+    "Compare our regions on net revenue: sales from Shop minus the refunds in the "
+    "Returns files. Customer regions are in CRM. Give me each region's number.",
+)
+
 _KEEP = (
     "Pull the November 2026 orders from the Shop database and keep that exact "
     "set aside for this conversation; my next questions should use it even if "
@@ -91,7 +120,7 @@ pytestmark = [
     pytest.mark.skipif(
         os.environ.get(_AUTHORIZATION) != "1",
         reason=(
-            f"set {_AUTHORIZATION}=1 only after explicitly authorizing up to 13 "
+            f"set {_AUTHORIZATION}=1 only after explicitly authorizing up to 15 "
             f"live Agent.run interactions, each capped by {_MAX_COST}"
         ),
     ),
@@ -155,6 +184,19 @@ def _saved_rows(turn: _Turn) -> set[int]:
     }
 
 
+def _errors(turn: _Turn) -> list[str]:
+    """The error code of each refused data_query call, in order."""
+
+    codes = []
+    for call, block in turn.evidence:
+        if call.name == "data_query" and block is not None and block.is_error:
+            error = block.output.get("error")
+            codes.append(
+                str(error.get("code")) if isinstance(error, Mapping) else "error"
+            )
+    return codes
+
+
 def _routes(turn: _Turn) -> list[str]:
     """Each successful data_query call as route/output, with +save when it kept."""
 
@@ -181,20 +223,11 @@ def _assert_kept(turn: _Turn, orders: int) -> None:
 
 
 @asynccontextmanager
-async def _shop(tmp_path: Path) -> AsyncIterator[tuple[Agent, Path]]:
-    """An agent with the Shop database of 300 November orders attached."""
-
+async def _agent(tmp_path: Path) -> AsyncIterator[Agent]:
     model_id = os.environ.get(_MODEL_ID, _DEFAULT_MODEL_ID)
     profile, provider = live_provider(
         model_id, api_key=lambda: _api_key(model_id), max_output_tokens=2_048
     )
-    database = tmp_path / "shop.sqlite"
-    with sqlite3.connect(database) as connection:
-        connection.execute(
-            "CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, "
-            "amount INTEGER, ordered_on TEXT)"
-        )
-        connection.executemany("INSERT INTO orders VALUES (?, ?, ?, ?)", _ORDERS)
     try:
         agent = await Agent.create(
             "live-scratchpad",
@@ -205,12 +238,35 @@ async def _shop(tmp_path: Path) -> AsyncIterator[tuple[Agent, Path]]:
             workspace=workspace_for(tmp_path / "home"),
         )
         try:
-            await agent.attach(SQLiteSource(database, name="Shop"))
-            yield agent, database
+            yield agent
         finally:
             await agent.close()
     finally:
         await provider.close()
+
+
+def _sqlite(path: Path, create: str, rows: Sequence[tuple[object, ...]]) -> Path:
+    with sqlite3.connect(path) as connection:
+        connection.execute(create)
+        marks = ", ".join("?" * len(rows[0]))
+        table = create.split()[2]
+        connection.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
+    return path
+
+
+@asynccontextmanager
+async def _shop(tmp_path: Path) -> AsyncIterator[tuple[Agent, Path]]:
+    """An agent with the Shop database of 300 November orders attached."""
+
+    database = _sqlite(
+        tmp_path / "shop.sqlite",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, "
+        "amount INTEGER, ordered_on TEXT)",
+        _ORDERS,
+    )
+    async with _agent(tmp_path) as agent:
+        await agent.attach(SQLiteSource(database, name="Shop"))
+        yield agent, database
 
 
 async def _turn(
@@ -221,7 +277,14 @@ async def _turn(
     conversation_id: str | None = None,
 ) -> _Turn:
     result = await agent.run(message, conversation_id=conversation_id)
-    assert result.kind is LoopExitKind.COMPLETED, result
+    record_property(f"{stage}_exit", f"{result.kind.value}:{result.reason}")
+    # A long LoopExit repr is cut short in reports; lead with what ended it.
+    assert result.kind is LoopExitKind.COMPLETED, (
+        result.kind.value,
+        result.reason,
+        result.usage.input_tokens,
+        result.final_text,
+    )
     turn = _Turn(
         result.conversation_id,
         result.final_text or "",
@@ -230,6 +293,7 @@ async def _turn(
     record_property(f"{stage}_tools", [call.name for call, _ in turn.evidence])
     record_property(f"{stage}_saved_rows", sorted(_saved_rows(turn)))
     record_property(f"{stage}_routes", _routes(turn))
+    record_property(f"{stage}_errors", _errors(turn))
     record_property(f"{stage}_input_tokens", result.usage.input_tokens)
     return turn
 
@@ -334,3 +398,47 @@ async def test_live_model_answers_a_one_off_question(
             record_property,
         )
     assert _mentions(plain.answer, _totals(_ORDERS)["west"]), plain.answer
+
+
+def _net_by_region() -> dict[str, int]:
+    region = {number: name for number, _, name in _CUSTOMERS}
+    customer = {number: owner for number, owner, *_ in _MANY_ORDERS}
+    net = dict.fromkeys(_REGIONS, 0)
+    for _, owner, amount, _ in _MANY_ORDERS:
+        net[region[owner]] += amount
+    for order, refund in _REFUNDS:
+        net[region[customer[order]]] -= refund
+    return net
+
+
+@pytest.mark.parametrize("phrasing", range(len(_NET_QUESTIONS)))
+async def test_live_model_compares_many_sources(
+    tmp_path: Path, phrasing: int, record_property: Callable[[str, object], None]
+) -> None:
+    shop = _sqlite(
+        tmp_path / "shop.sqlite",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, "
+        "amount INTEGER, ordered_on TEXT)",
+        _MANY_ORDERS,
+    )
+    crm = _sqlite(
+        tmp_path / "crm.sqlite",
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, region TEXT)",
+        _CUSTOMERS,
+    )
+    returns = tmp_path / "returns"
+    returns.mkdir()
+    for week in range(3):
+        rows = _REFUNDS[week::3]
+        (returns / f"refunds_week_{week + 1}.csv").write_text(
+            "order_id,refund\n" + "".join(f"{o},{r}\n" for o, r in rows),
+            encoding="utf-8",
+        )
+    async with _agent(tmp_path) as agent:
+        await agent.attach(SQLiteSource(shop, name="Shop"))
+        await agent.attach(SQLiteSource(crm, name="CRM"))
+        await agent.attach(FolderSource(returns, name="Returns"))
+        answer = await _turn(agent, _NET_QUESTIONS[phrasing], "net", record_property)
+
+    for region, total in _net_by_region().items():
+        assert _mentions(answer.answer, total), (region, total, answer.answer)

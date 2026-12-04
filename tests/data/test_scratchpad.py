@@ -13,7 +13,7 @@ from typing import cast
 
 import pytest
 
-from daita import Agent, SQLiteSource
+from daita import Agent, FolderSource, SQLiteSource
 from daita.adapters.local_file_query import LocalFileQueryLimits
 from daita.capability_runtime import CapabilityRuntime
 from daita.domains.data.scratchpad import (
@@ -227,6 +227,53 @@ async def test_saved_tables_keep_provenance_join_and_export(tmp_path: Path) -> N
             both,
         )
         assert _data(again)["saved"]["rows"] == 1  # type: ignore[index]
+    finally:
+        await agent.close()
+
+
+async def test_folder_files_save_straight_into_the_scratchpad(
+    tmp_path: Path,
+) -> None:
+    """Several files at once; four folders, as DuckDB's path order varies by path."""
+
+    folder = tmp_path / "refunds"
+    for part in "abcd":
+        (folder / part).mkdir(parents=True)
+        for week in range(3):
+            (folder / part / f"week_{week}.csv").write_text(
+                "order_id,refund\n"
+                + "".join(f"{week * 10 + n},{n}\n" for n in range(4)),
+                encoding="utf-8",
+            )
+    agent, orders, _ = await _agent(tmp_path / "home")
+    try:
+        files = await agent.attach(FolderSource(folder, name="Refunds"))
+        for part in "abcd":
+            saved = _data(
+                await _call(
+                    agent,
+                    {
+                        "source": "Refunds",
+                        "path_pattern": f"{part}/*.csv",
+                        "sql": "SELECT order_id, refund FROM data",
+                        "save_as": f"refunds_{part}",
+                    },
+                    (files.id, orders),
+                )
+            )
+            assert saved["saved"]["rows"] == 12  # type: ignore[index]
+        totals = _rows(
+            await _call(
+                agent,
+                {
+                    "source": "scratchpad",
+                    "sql": "SELECT count(*) AS n, sum(refund) AS total FROM "
+                    "(SELECT * FROM refunds_a UNION ALL SELECT * FROM refunds_d)",
+                },
+                (files.id, orders),
+            )
+        )
+        assert totals == [{"n": 24, "total": 36}]
     finally:
         await agent.close()
 

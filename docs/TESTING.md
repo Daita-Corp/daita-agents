@@ -17,8 +17,9 @@ unit/integration directory hierarchy.
   `DAITA_RUN_LIVE_API_FETCH=1`. `tests/data/test_scratchpad.py` covers the
   scratchpad; `tests/live/data/test_model_scratchpad.py`, gated by
   `DAITA_RUN_LIVE_SCRATCHPAD=1`, checks that a real model keeps a set when
-  asked, answers and exports from it after the source changes, and re-reads the
-  source when asked about now. Whether it reached the answer through the
+  asked, answers and exports from it after the source changes, re-reads the
+  source when asked about now, and nets three sources (two databases and a
+  folder) whose rows are too many for one join call. Whether it reached the answer through the
   scratchpad is recorded per case, as a rate, not asserted.
 - `tests/artifacts`, `jobs`, `routines`, and `distribution` cover durable work
   and outputs.
