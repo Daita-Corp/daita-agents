@@ -23,6 +23,13 @@ to open: upgrade again rather than downgrading.
   need no approval. Keep anything that matters as an artifact. A new source
   can no longer be named `scratchpad`. No home migration: scratchpad files are
   disposable and an unreadable one is deleted.
+- **Python artifacts name their sources.** An artifact saved by
+  `python_execute` now records the source tables behind the reads, results and
+  artifacts its run used, scratch tables included, so it keeps its scope when
+  it comes back in as a scratchpad input.
+- **Join friction.** A folder join input's `sql` now defaults to
+  `SELECT * FROM data`. When one input is too large to join, the error now
+  suggests saving each input with `save_as` and joining the saved tables.
 - **File-query time.** A folder, join or scratchpad query's time limit now
   starts when its DuckDB worker is ready, so a busy machine's slow worker
   start no longer times out a quick query. Starting the worker and binding its

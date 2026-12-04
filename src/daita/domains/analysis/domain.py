@@ -29,9 +29,11 @@ from ...artifacts.models import (
     ArtifactDraft,
     ArtifactError,
     ArtifactProvenance,
+    ArtifactResourceBinding,
 )
 from ...artifacts.store import AgentHomeArtifactStore
 from ...capabilities import (
+    SCRATCHPAD_SOURCE_ID,
     AccessMode,
     ArtifactPolicy,
     Capability,
@@ -94,6 +96,8 @@ class _RunAnalysis:
     )
     cells: list[dict[str, object]] = field(default_factory=list)
     children: list[dict[str, object]] = field(default_factory=list)
+    # The source tables behind every read and input; the run's artifacts name them.
+    bindings: set[tuple[str, str]] = field(default_factory=set)
     parser_count: int = 0
     input_references: dict[str, Mapping[str, object]] = field(default_factory=dict)
     input_facts: list[dict[str, object]] = field(default_factory=list)
@@ -741,6 +745,9 @@ class AnalysisCapabilityDomain:
                 }
             )
             if result["is_error"] is False:
+                state.bindings |= _read_bindings(
+                    cast(Mapping[str, object], facts.get("sensitivity_provenance", {}))
+                )
                 state.admitted_calls[str(result["evidence_id"])] = ToolCall(
                     id=str(result["evidence_id"]), name=name, arguments=arguments
                 )
@@ -1429,6 +1436,7 @@ class AnalysisCapabilityDomain:
                     evidence.block.sensitivity,
                     key=lambda value: value.routing_rank,
                 )
+                state.bindings |= _read_bindings(evidence.block.sensitivity_provenance)
                 content = canonical_json(evidence.block.output).encode()
                 media_type, extension = "application/json", ".json"
                 facts = {
@@ -1468,6 +1476,11 @@ class AnalysisCapabilityDomain:
                     "coverage": "retained_artifact",
                 }
                 state.admitted_artifacts.add(ref.artifact_id)
+                state.bindings |= {
+                    (item.source_id, item.resource_id)
+                    for item in ref.provenance.resource_bindings
+                    if item.source_id != SCRATCHPAD_SOURCE_ID
+                }
                 if name in requested:
                     await self._validate_candidate(
                         state,
@@ -1650,7 +1663,13 @@ class AnalysisCapabilityDomain:
             media_type=candidate.media_type,
             sensitivity=Sensitivity(state.sensitivity.value),
             provenance=ArtifactProvenance(
-                authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS
+                authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+                # shortcut: past 64 tables only the first 64 are named; the
+                # scratchpad's own lineage has the same bound.
+                resource_bindings=tuple(
+                    ArtifactResourceBinding(source_id, resource_id)
+                    for source_id, resource_id in sorted(state.bindings)[:64]
+                ),
             ),
             computation_evidence=provenance,
         )
@@ -1667,3 +1686,20 @@ class AnalysisCapabilityDomain:
 
     async def side_effect_plan(self, *args, **kwargs):
         raise ValueError("Analysis has no external effects")
+
+
+def _read_bindings(provenance: Mapping[str, object]) -> set[tuple[str, str]]:
+    """The source tables one read result came from, as its owning domain recorded them."""
+
+    pairs: set[tuple[str, str]] = set()
+    for item in cast(tuple[object, ...], provenance.get("lineage", ())):
+        if not isinstance(item, Mapping):
+            continue
+        source_id, resources = item.get("source_id"), item.get("resource_ids")
+        if (
+            isinstance(source_id, str)
+            and source_id != SCRATCHPAD_SOURCE_ID
+            and isinstance(resources, (tuple, list))
+        ):
+            pairs.update((source_id, str(resource)) for resource in resources)
+    return pairs

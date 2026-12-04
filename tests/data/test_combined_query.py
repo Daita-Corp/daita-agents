@@ -612,6 +612,8 @@ async def test_input_over_the_shared_budget_refuses_the_call_with_no_rows(
     assert details["alias"] == alias
     assert details["truncation_reasons"] == (reason,)
     assert result.is_error and "data" not in result.output
+    # The scratchpad gives each input its own allowance.
+    assert "save_as" in str(error)
 
 
 async def test_input_too_big_for_its_first_share_is_read_again_with_what_is_left(

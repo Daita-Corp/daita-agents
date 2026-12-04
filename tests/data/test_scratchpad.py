@@ -26,6 +26,7 @@ from daita.domains.data.scratchpad import (
 from daita.domains.data.sql import validate_duckdb_read
 from daita.jobs import JobState
 from daita.llm.models import (
+    FinishReason,
     ModelProfile,
     ModelRequest,
     ModelResponse,
@@ -35,6 +36,7 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from tests.artifacts._public_surface_support import _tool
 from tests.support.capability_runtime import execute_projected
 from tests.support.jobs import (
     JobModel,
@@ -44,6 +46,7 @@ from tests.support.jobs import (
     tool_result,
     wait_for_job,
 )
+from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 from tests.support.workspace import workspace_for
 
 pytestmark = pytest.mark.integration
@@ -85,8 +88,11 @@ def _databases(root: Path) -> tuple[Path, Path]:
     return orders, customers
 
 
-async def _agent(root: Path) -> tuple[Agent, str, str]:
-    provider = MockModelProvider(())
+async def _agent(
+    root: Path,
+    provider: MockModelProvider | ToolboxAwareMockModelProvider | None = None,
+) -> tuple[Agent, str, str]:
+    provider = provider or MockModelProvider(())
     agent = await Agent.create(
         "scratch",
         root=root,
@@ -274,6 +280,78 @@ async def test_folder_files_save_straight_into_the_scratchpad(
             )
         )
         assert totals == [{"n": 24, "total": 36}]
+        # A folder input reads all of its files' data unless it says otherwise.
+        counted = await _call(
+            agent,
+            {
+                "inputs": [
+                    {"alias": "f", "source": "Refunds", "path_pattern": "b/*.csv"}
+                ],
+                "sql": "SELECT count(*) AS n FROM f",
+            },
+            (files.id, orders),
+        )
+        assert _rows(counted) == [{"n": 12}]
+        bare = await _call(
+            agent,
+            {
+                "inputs": [{"alias": "o", "source": "Orders"}],
+                "sql": "SELECT count(*) AS n FROM o",
+            },
+            (files.id, orders),
+        )
+        assert bare["error"]["code"] == "combined_query_invalid"  # type: ignore[index]
+    finally:
+        await agent.close()
+
+
+async def test_python_artifacts_name_the_sources_behind_what_they_read(
+    tmp_path: Path,
+) -> None:
+    code = (
+        "import csv\n"
+        "r = tools.call('data_query', {'source': 'scratchpad', "
+        "'sql': 'SELECT * FROM revenue ORDER BY 1'})\n"
+        "with open('revenue.csv', 'w', newline='') as f:\n"
+        "    w = csv.writer(f)\n"
+        "    w.writerow(['customer_id', 'revenue'])\n"
+        "    w.writerows([r['customer_id'], r['revenue']] "
+        "for r in r['output']['data']['rows'])\n"
+        "outputs.add('revenue', 'revenue.csv')"
+    )
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool(
+                "save",
+                "data_query",
+                {
+                    "source": "Orders",
+                    "sql": "SELECT customer_id, SUM(total) AS revenue FROM orders "
+                    "GROUP BY customer_id",
+                    "save_as": "revenue",
+                },
+            ),
+            _tool("cell", "python_execute", {"code": code, "save_output": "revenue"}),
+            ModelResponse(finish_reason=FinishReason.STOP, text="Saved."),
+        )
+    )
+    agent, orders, customers = await _agent(tmp_path.resolve(), model)
+    try:
+        result = await agent.run("Keep revenue, then save it with Python.")
+        (artifact,) = result.artifacts
+        record = await agent._embedded._store.get_artifact_record(artifact.artifact_id)
+        assert record is not None
+        assert {item.source_id for item in record.ref.provenance.resource_bindings} == {
+            orders
+        }
+        # Reloaded into the scratchpad, it keeps its source's scope.
+        reload = {
+            "inputs": [{"alias": "a", "artifact_id": artifact.artifact_id}],
+            "sql": "SELECT count(*) AS n FROM a",
+        }
+        refused = await _call(agent, reload, (customers,))
+        assert refused["error"]["code"] == "resource_read_not_allowed"  # type: ignore[index]
+        assert _rows(await _call(agent, reload, (orders, customers))) == [{"n": 3}]
     finally:
         await agent.close()
 

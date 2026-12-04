@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from hashlib import sha256
 from typing import Protocol, cast
@@ -642,6 +642,7 @@ class DataCapabilityDomain:
                 "_scratch_sensitivity": (
                     await self._scratch_sensitivity(run, read)
                 ).value,
+                "_scratch_lineage": _tables_lineage(read),
                 "resource_ids": (),
             }
         )
@@ -731,9 +732,7 @@ class DataCapabilityDomain:
                         }
                     )
                 ),
-                "_scratch_lineage": tuple(
-                    dict(item) for table in read for item in table.lineage
-                )[:MAX_LINEAGE],
+                "_scratch_lineage": _tables_lineage(read),
             }
         )
         return FrozenJsonObject.from_mapping(prepared)
@@ -1466,6 +1465,15 @@ class DataCapabilityDomain:
                     ModelSensitivity(cast(str, prepared[-1]["_sensitivity"]))
                 )
                 continue
+            if "path_pattern" in item and "sql" not in item:
+                item = {**item, "sql": "SELECT * FROM data"}
+            elif "sql" not in item and "resource_id" not in item:
+                raise CapabilityInputError(
+                    "combined_query_invalid",
+                    f"Input {alias} needs sql.",
+                    {"input_alias": alias},
+                    recovery=_CORRECT_SQL,
+                )
             tabular = "sql" not in item
             # Both forms take the same scope checks; a tabular input names
             # its one resource as resource_id.
@@ -1551,6 +1559,7 @@ class DataCapabilityDomain:
                     "_scratch_area": key,
                     "_scratch_tables": readable,
                     "_scratch_read": tuple(item.name for item in scratch_read),
+                    "_scratch_lineage": _tables_lineage(scratch_read),
                 }
             )
         if scratch_read or artifacts:
@@ -1783,6 +1792,50 @@ class DataCapabilityDomain:
         arguments: FrozenJsonObject,
         output: ToolOutput,
     ) -> ToolOutput:
+        output = await self._label(run, capability, arguments, output)
+        inputs = output.data.get("inputs")
+        read = (
+            cast(tuple[Mapping[str, object], ...], inputs)
+            if isinstance(inputs, tuple)
+            else (output.data,)
+        )
+        lineage = (
+            *(
+                {"source_id": item["source_id"], "resource_ids": item["resource_ids"]}
+                for item in read
+                if capability.id
+                in _RELATIONAL_READ_CAPABILITIES | {DATA_QUERY_COMBINED_CAPABILITY_ID}
+                and isinstance(item.get("source_id"), str)
+                and item["source_id"] != SCRATCHPAD_SOURCE_ID
+                and isinstance(item.get("resource_ids"), tuple)
+            ),
+            *cast(tuple[object, ...], arguments.get("_scratch_lineage", ())),
+            *(
+                entry
+                for item in cast(tuple[object, ...], arguments.get("inputs", ()))
+                if isinstance(item, Mapping)
+                for entry in cast(tuple[object, ...], item.get("_lineage", ()))
+            ),
+        )
+        if not lineage:
+            return output
+        # The source tables a result came from, scratch tables' included. The
+        # model sees names; work made from the result binds these.
+        return replace(
+            output,
+            sensitivity_provenance={
+                **output.sensitivity_provenance,
+                "lineage": lineage[:MAX_LINEAGE],
+            },
+        )
+
+    async def _label(
+        self,
+        run: RunInput,
+        capability: Capability,
+        arguments: FrozenJsonObject,
+        output: ToolOutput,
+    ) -> ToolOutput:
         if capability.id in _SELF_CLASSIFIED_CAPABILITIES:
             if output.sensitivity is None or not output.sensitivity_provenance:
                 raise CapabilityInputError(
@@ -1883,6 +1936,12 @@ class DataCapabilityDomain:
                 "resource_ids": tuple(sorted(readable)),
             },
         )
+
+
+def _tables_lineage(tables: Iterable[ScratchTable]) -> tuple[dict[str, object], ...]:
+    """The source reads behind these scratch tables."""
+
+    return tuple(dict(item) for table in tables for item in table.lineage)[:MAX_LINEAGE]
 
 
 def _endpoint_source_ids(data: Mapping[str, object]) -> set[str]:

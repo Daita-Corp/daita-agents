@@ -139,7 +139,8 @@ _DATA_QUERY_COMBINED_CAPABILITY_DESCRIPTION = (
 )
 _DATA_QUERY_COMBINED_USAGE = (
     f" Join sources: inputs is 2-{COMBINED_QUERY_MAX_INPUTS} {{alias, source, "
-    "sql} in each source's dialect, with path_pattern for a folder, or {alias, "
+    "sql} in each source's dialect, {alias, source, path_pattern} for a folder "
+    "(sql over data, default all rows), or {alias, "
     "source, table, columns, filters} for a source without SQL; sql is one "
     "DuckDB SELECT or UNION over the aliases (8 KiB). Inputs share "
     f"{COMBINED_QUERY_TOTAL_MAX_ROWS:,} rows; aggregate or filter in each "
@@ -158,7 +159,8 @@ _DATA_QUERY_SCRATCHPAD = (
     "source=scratchpad runs DuckDB SQL over saved tables and scratch_tables "
     "(name, row_count, columns, read_at, sources); output exports them. inputs "
     "also take {alias, artifact_id} for a CSV or Parquet artifact. Results show "
-    "when each table's data was read. "
+    "when each table's data was read. Stage, join and aggregate here in SQL; "
+    "use Python only for what SQL cannot do. "
     f"Limits: {scratch_sizes(RunMode.CHAT)}. Keep what matters as an artifact."
 )
 
@@ -1000,7 +1002,9 @@ def _name_input(error: Exception, alias: str) -> None:
             pass
 
 
-def _truncated(item: Mapping[str, object], reasons: tuple[str, ...]) -> Exception:
+def _truncated(
+    item: Mapping[str, object], reasons: tuple[str, ...], scratchpad: bool
+) -> Exception:
     alias = item["alias"]
     return CapabilityInputError(
         "combined_input_truncated",
@@ -1014,7 +1018,14 @@ def _truncated(item: Mapping[str, object], reasons: tuple[str, ...]) -> Exceptio
         recovery=ToolRecovery(
             RecoveryKind.CORRECT_ARGUMENTS,
             f"Aggregate or filter inside input {alias} so it returns fewer "
-            "rows, then retry the combined query.",
+            "rows, then retry the combined query"
+            + (
+                # Each save has its own row allowance; the join then reads none.
+                ", or save each input with data_query save_as and join the "
+                "saved tables with source=scratchpad."
+                if scratchpad
+                else "."
+            ),
         ),
     )
 
@@ -1095,7 +1106,9 @@ class DataQueryCombinedExecutor:
                     inputs[index], budget, 1, deadline, request.run_mode, beyond=grant
                 )
                 if read is None:
-                    raise _truncated(inputs[index], again or reasons)
+                    raise _truncated(
+                        inputs[index], again or reasons, self._scratch is not None
+                    )
                 attempts[index] = read, grant, ()
         reads = [
             (cast(str, item["alias"]), cast(_InputRead, attempts[index][0]))
@@ -1818,11 +1831,8 @@ def _query_declarations(
                                         "maxLength": 2_048,
                                     },
                                 },
-                                "required": [
-                                    "alias",
-                                    "source_id",
-                                    "sql",
-                                ],
+                                # A folder input's sql defaults to all of data.
+                                "required": ["alias", "source_id"],
                                 "additionalProperties": False,
                             },
                             {

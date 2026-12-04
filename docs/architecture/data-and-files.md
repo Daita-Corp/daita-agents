@@ -342,7 +342,11 @@ extensions, no outside files):
   with `output=csv|xlsx|arrow` exporting the result as an exact artifact.
   `scratchpad` is a reserved source name.
 - A combined input `{alias, artifact_id}` reads a CSV or Parquet artifact, and
-  the combining SQL may also read scratch tables, so one input is enough.
+  the combining SQL may also read scratch tables, so one input is enough. A
+  folder input's `sql` defaults to `SELECT * FROM data`. An input too large
+  for the join's shared budget is refused with `combined_input_truncated`,
+  whose recovery suggests saving each input with `save_as` first: each save
+  has its own allowance.
 
 Each table's record lives inside the area's own file: which run and call made
 it, its SQL, its sources, its sensitivity and its lineage (the source tables or
@@ -368,6 +372,18 @@ and nothing about the scratchpad is in the home release contract. What is worth
 keeping becomes an artifact; the scratchpad is never a second source of truth.
 Python reads scratch tables through `tools.call`/`tools.capture` of
 `data_query` with `source=scratchpad`; there is no DuckDB file in the sandbox.
+
+An artifact keeps its sources in `resource_bindings`, and an artifact input is
+refused when a binding is outside the run's scope (`resource_read_not_allowed`).
+For that to hold through Python, the data controller records every read's
+source tables in the result's `sensitivity_provenance` as `lineage`: a source
+read's own tables, each combined input's, and those behind any scratch table or
+artifact input it read. The model sees source names, not these IDs. The
+analysis domain gathers `lineage` from each child read and tool-result input,
+and the bindings of each artifact input, for the whole Python run, and every
+artifact the run saves carries them (at most 64, the same bound as a scratch
+table's lineage). An artifact with no bindings is read like any file.
+`artifact_read` previews any artifact the agent owns without this check.
 
 PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 `pg_attribute` list everything, so discovery, the schema probe and live lookups all build on
