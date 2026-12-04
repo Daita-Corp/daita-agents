@@ -998,6 +998,29 @@ async def test_namespace_drift_immediately_before_publication_preserves_target(
         await agent.close()
 
 
+async def test_os_and_browser_file_labels_do_not_block_an_edit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _target, artifact_id = await _prepare_only_edit(tmp_path)
+    delivery = agent._embedded._artifact_delivery
+    assert delivery is not None
+    monkeypatch.setattr(
+        delivery_module.os,
+        "listxattr",
+        lambda _descriptor: ["security.selinux", "user.xdg.origin.url"],
+        raising=False,
+    )
+    try:
+        await delivery.preflight_save(
+            run_id="run-preflight-labels",
+            artifact_id=artifact_id,
+            mode="replace_bound_file",
+        )
+    finally:
+        await agent.close()
+
+
 async def test_unsupported_metadata_and_ineligible_owner_fail_before_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -51,6 +51,16 @@ from .store import AgentHomeArtifactStore
 _DESTINATION_ID = re.compile(r"destination-[0-9a-f]{32}\Z")
 _MAX_CONFIG_BYTES = 256 * 1024
 _DELIVERY_TIMEOUT_SECONDS = 60.0
+# Labels the OS or a browser adds to ordinary files; losing them on replacement is
+# harmless (SELinux relabels the new file from policy). ACLs and others still refuse.
+_REPLACEABLE_EXTENDED_ATTRIBUTES = frozenset(
+    {
+        "security.selinux",
+        "user.xdg.origin.url",
+        "user.xdg.referrer.url",
+        "user.xdg.publisher",
+    }
+)
 
 
 def _utc_now() -> datetime:
@@ -1488,7 +1498,7 @@ def _validate_bound_target(target: LocalBoundFileTarget) -> None:
                     "The bound local target metadata could not be verified.",
                 ) from error
         else:
-            if attributes:
+            if set(attributes) - _REPLACEABLE_EXTENDED_ATTRIBUTES:
                 raise ArtifactError(
                     "artifact_edit_binding_invalid",
                     "The bound local target has unsupported extended metadata.",
