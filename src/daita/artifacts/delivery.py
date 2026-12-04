@@ -428,15 +428,27 @@ class LocalArtifactDelivery:
         artifact_id: str,
     ) -> FrozenJsonObject:
         payload, binding = await self._bound_edit_payload(artifact_id)
+        return FrozenJsonObject.from_mapping(
+            {
+                "artifact_id": payload.ref.artifact_id,
+                "artifact_sha256": payload.ref.sha256,
+                "artifact_byte_size": payload.ref.byte_size,
+                "sensitivity": payload.ref.sensitivity.value,
+                **(await self.preflight_bound_target(binding)).to_dict(),
+            }
+        )
+
+    async def preflight_bound_target(
+        self,
+        binding: ArtifactLocalFileBinding,
+    ) -> FrozenJsonObject:
+        """Check the exact file a bound edit would replace, without writing."""
+
         target = await self._resolve_bound_target(binding)
         try:
             _validate_bound_target(target)
             return FrozenJsonObject.from_mapping(
                 {
-                    "artifact_id": payload.ref.artifact_id,
-                    "artifact_sha256": payload.ref.sha256,
-                    "artifact_byte_size": payload.ref.byte_size,
-                    "sensitivity": payload.ref.sensitivity.value,
                     "mode": ArtifactDeliveryMode.REPLACE_BOUND_FILE.value,
                     "workspace_id": binding.workspace_id,
                     "relative_path": binding.relative_path,
@@ -549,7 +561,7 @@ class LocalArtifactDelivery:
             )
         return (
             f"Replace the exact unchanged local file “{_safe_relative_display(target_path)}” "
-            f"with the committed edit ({description})?"
+            f"with the edit ({description})?"
         )
 
     async def save_public(

@@ -278,7 +278,7 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
                 ("file_search", "Searching folder files"),
                 ("file_read", "Reading folder file"),
                 ("python_execute", "Running Python"),
-                ("artifact_edit_text", "Preparing local file edit"),
+                ("file_edit", "Editing local file"),
                 ("artifact_save_local", "Publishing local artifact"),
             ):
                 started = AgentEvent(

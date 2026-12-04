@@ -136,20 +136,22 @@ worker and removes its private scratch state.
 
 ## Targeted text edits
 
-For one bounded UTF-8 text file, Daita can perform the cohesive sequence
-`file_read` → `artifact_edit_text` → approval → `artifact_save_local`. The edit
-tool names an earlier session-folder `file_read` of the same run, by its
-`result_ref` or its path, and Daita uses the authenticated binding that read
-returned; the edit does not accept a binding, revision, or file bytes, and a
-reference to anything other than such a read is refused. Attached folders are
-read-only sources, so their reads carry no edit binding. It applies ordered
-exact replacements, including exact-anchor insertion and deletion (each
-replacement expects one occurrence unless `expected_occurrences` says
-otherwise), then commits the complete replacement as an internal artifact. Preparing the
-artifact never changes the local file.
+`file_edit` changes one bounded UTF-8 text file in a single call. It names the
+file by path, or by the `result_ref` of a session-folder `file_read` in the same
+run to edit exactly the version that read returned; a path with no earlier read
+is read when the call is prepared. The edit does not accept a binding, revision,
+or file bytes. Attached folders are read-only sources, so their files cannot be
+edited. It applies ordered exact replacements, including exact-anchor insertion
+and deletion (each replacement expects one occurrence unless
+`expected_occurrences` says otherwise).
 
-The final save derives its only target from that committed binding and asks
-once for approval with a qualified target and bounded change summary. Daita verifies
+The approval card shows the qualified target, a bounded change summary and the
+replacements themselves (up to 64 KiB). Only after approval does Daita commit the
+complete result as an internal artifact and replace the file. Declining changes
+nothing and commits nothing. `file_edit` is offered only in user-started runs with
+a session folder; it is absent from hosted homes.
+
+The replacement's only target is the file the call named. Daita verifies
 the exact file identity, revision, content hash, ownership, links, metadata,
 and parent-directory safety again after approval. It writes and verifies the
 complete output beside the target, preserves safe mode and ownership, fsyncs,

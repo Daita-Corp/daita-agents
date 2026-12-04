@@ -66,7 +66,6 @@ USER_MESSAGE = "How many orders are in the shop database? Count them exactly."
 # them renders their code-owned procedure guidance into the next request.
 ON_DEMAND_LOAD = (
     "artifact_create",
-    "artifact_edit_text",
     "artifact_save_local",
     "artifact_set_export_location",
     "delivery_inspect",

@@ -1688,7 +1688,7 @@ class DaitaApp(App[int]):
                 "data_query": "Querying data source",
                 "python_execute": "Running Python",
                 "artifact_create": "Creating artifact",
-                "artifact_edit_text": "Preparing local file edit",
+                "file_edit": "Editing local file",
                 "artifact_save_local": "Publishing local artifact",
             }.get(
                 tool_name,

@@ -22,7 +22,6 @@ from daita.domains.data.export_capabilities import (
     ARTIFACT_CONVERT_CAPABILITY_ID,
     ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
     ARTIFACT_CREATE_TOOL_NAME,
-    ARTIFACT_EDIT_TEXT_TOOL_NAME,
     ARTIFACT_LIST_CAPABILITY_ID,
     ARTIFACT_LIST_TOOL_NAME,
     ARTIFACT_READ_CAPABILITY_ID,
@@ -31,6 +30,7 @@ from daita.domains.data.export_capabilities import (
     ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
     DOCUMENT_CREATE_CAPABILITY_ID,
+    FILE_EDIT_TOOL_NAME,
     RESULT_SNAPSHOT_CAPABILITY_ID,
     artifact_capability_declarations,
     exact_export_capability_declarations,
@@ -657,12 +657,10 @@ def test_artifact_save_local_schema_rejects_bytes_paths_commands_and_overwrite()
     }
 
 
-def test_artifact_edit_names_its_read_instead_of_copying_a_binding() -> None:
+def test_file_edit_names_its_read_instead_of_copying_a_binding() -> None:
     declarations = artifact_capability_declarations(include_local_edit=True)
     view = next(
-        item
-        for item in declarations.tool_views
-        if item.name == ARTIFACT_EDIT_TEXT_TOOL_NAME
+        item for item in declarations.tool_views if item.name == FILE_EDIT_TOOL_NAME
     )
     capability = next(
         item for item in declarations.capabilities if item.id == view.capability_id

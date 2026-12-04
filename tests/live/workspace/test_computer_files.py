@@ -551,32 +551,14 @@ async def test_live_model_approved_edit_replaces_exact_documents_file(
     )
     assert _EDIT_TOKEN in (capture.result.final_text or "")
     assert "45" in (capture.result.final_text or "")
-    workflow = tuple(
+    edits = tuple(
         item
         for item in _exchanges(capture.evidence)
-        if item[0].name in {"file_read", "artifact_edit_text", "artifact_save_local"}
-        and not item[1].is_error
+        if item[0].name == "file_edit" and not item[1].is_error
     )
-    assert tuple(call.name for call, _result in workflow) == (
-        "file_read",
-        "artifact_edit_text",
-        "artifact_save_local",
-    )
-    (read_call, read_result), (edit_call, edit_result), (save_call, _save_result) = (
-        workflow
-    )
-    assert read_call.arguments["path"] == str(target)
-    read_data = _data(read_result, "external file_read data")
-    binding = read_data.get("binding")
-    assert isinstance(binding, str) and binding
-    assert edit_call.arguments["binding"] == binding
-    artifact = _mapping(edit_result.output.get("artifact"), "edit artifact")
-    artifact_id = artifact.get("artifact_id")
-    assert isinstance(artifact_id, str) and artifact_id
-    assert dict(save_call.arguments) == {
-        "artifact_id": artifact_id,
-        "mode": "replace_bound_file",
-    }
+    assert len(edits) == 1
+    ((edit_call, _edit_result),) = edits
+    assert not {"binding", "revision", "content"} & set(edit_call.arguments)
     assert len(approvals) == 1
     assert content_at_approval == [original]
     assert str(target) in approvals[0].reason

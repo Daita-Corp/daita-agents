@@ -108,15 +108,7 @@ PHASE5_ROUTES = {
     ),
     "text_edit": (
         "Change the timeout in config.yaml from 30 to 60",
-        (
-            "file_read",
-            "toolbox_search",
-            "toolbox_load",
-            "artifact_edit_text",
-            "toolbox_search",
-            "toolbox_load",
-            "artifact_save_local",
-        ),
+        ("file_read", "file_edit"),
     ),
     "unsupported": (
         "Use a shell command to rewrite every image in this workspace",
@@ -813,27 +805,12 @@ class _EditRoutingProvider:
                 "file_read",
                 {"source": "Working folder", "path": "config.yaml"},
             )
-        if "edit-search" not in results:
-            return _tool(
-                "edit-search",
-                "toolbox_search",
-                {
-                    "query": "edit timeout config yaml text replace workspace",
-                    "limit": 5,
-                },
-            )
-        if "edit-load" not in results:
-            return _tool(
-                "edit-load",
-                "toolbox_load",
-                {"tool_names": ["artifact_edit_text"]},
-            )
         if "edit-create" not in results:
             # The edit names the file it read; the binding stays with Daita.
             read_data = _data(results["edit-read"])
             return _tool(
                 "edit-create",
-                "artifact_edit_text",
+                "file_edit",
                 {
                     "path": read_data["path"],
                     "replacements": [
@@ -844,31 +821,6 @@ class _EditRoutingProvider:
                         }
                     ],
                 },
-            )
-        if "save-search" not in results:
-            return _tool(
-                "save-search",
-                "toolbox_search",
-                {
-                    "query": "save replace bound workspace file",
-                    "limit": 5,
-                },
-            )
-        if "save-load" not in results:
-            return _tool(
-                "save-load",
-                "toolbox_load",
-                {"tool_names": ["artifact_save_local"]},
-            )
-        if "edit-save" not in results:
-            artifact = results["edit-create"].output.get("artifact")
-            assert isinstance(artifact, Mapping)
-            artifact_id = artifact.get("artifact_id")
-            assert isinstance(artifact_id, str)
-            return _tool(
-                "edit-save",
-                "artifact_save_local",
-                {"artifact_id": artifact_id, "mode": "replace_bound_file"},
             )
         return _stop("config.yaml now has timeout 60.")
 
@@ -900,24 +852,14 @@ async def test_text_edit_dispatch_uses_one_approved_bound_replacement(
         transcript = await agent.transcript(result.run_id)
         _assert_route(transcript, "text_edit")
         assert target.read_text(encoding="utf-8") == "service: demo\ntimeout: 60\n"
-        results = _results(transcript)
-        edit_matches = _data(results["edit-search"])["matches"]
-        save_matches = _data(results["save-search"])["matches"]
-        assert edit_matches[0]["tool_name"] == "artifact_edit_text"  # type: ignore[index]
-        assert save_matches[0]["tool_name"] == "artifact_save_local"  # type: ignore[index]
         assert len(approvals) == 1
         approval = approvals[0]
-        assert approval.tool_name == "artifact_save_local"
+        assert approval.tool_name == "file_edit"
         assert approval.arguments["mode"] == "replace_bound_file"
         assert approval.arguments["relative_path"] == "config.yaml"
         assert str(workspace.root) not in (approval.render_arguments_for_review() or "")
-
-        edit_request = provider.requests[3]
-        save_request = provider.requests[6]
-        assert "artifact_edit_text" in {tool.name for tool in edit_request.tools}
-        assert "artifact_save_local" not in {tool.name for tool in edit_request.tools}
-        assert "artifact_save_local" in {tool.name for tool in save_request.tools}
-        assert "artifact_edit_text" not in {tool.name for tool in save_request.tools}
+        # Pinned: no search or load step before the edit.
+        assert "file_edit" in {tool.name for tool in provider.requests[0].tools}
         receipt = result.artifact_deliveries[0]
         assert receipt.saved_path == "config.yaml"
         assert receipt.relative_path == "config.yaml"

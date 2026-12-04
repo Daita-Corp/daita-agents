@@ -356,14 +356,14 @@ def test_local_workspace_backend_is_explicit_and_conditionally_composed():
 
 def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     from daita.domains.data.export_capabilities import (
-        ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
         ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
+        FILE_EDIT_CAPABILITY_ID,
         artifact_capability_declarations,
     )
 
     declarations = artifact_capability_declarations()
     capabilities = {item.id: item for item in declarations.capabilities}
-    edit_schema = capabilities[ARTIFACT_EDIT_TEXT_CAPABILITY_ID].input_schema
+    edit_schema = capabilities[FILE_EDIT_CAPABILITY_ID].input_schema
     save_schema = capabilities[ARTIFACT_SAVE_LOCAL_CAPABILITY_ID].input_schema
     edit_properties = edit_schema.get("properties")
     edit_required = edit_schema.get("required")
@@ -383,7 +383,7 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
         "filename",
     }
     assert set(save_required) == {"artifact_id", "mode"}
-    # An edit's path only names a file this run already read with file_read.
+    # An edit names a file; its revision and bytes never pass through the model.
     assert not {
         "relative_path",
         "revision",
@@ -409,9 +409,7 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     delivery = (PACKAGE / "artifacts" / "delivery.py").read_text(encoding="utf-8")
     embedded = (PACKAGE / "hosting" / "embedded.py").read_text(encoding="utf-8")
     production = _python_text(PACKAGE)
-    assert _class_owners("ArtifactEditTextExecutor") == {
-        "domains/data/export_capabilities.py"
-    }
+    assert _class_owners("FileEditExecutor") == {"domains/data/export_capabilities.py"}
     assert _class_owners("LocalArtifactDelivery") == {"artifacts/delivery.py"}
     assert "os.replace(" not in workspace
     assert "os.replace(" not in artifact_domain
@@ -1368,6 +1366,7 @@ async def test_every_composed_builtin_effect_uses_preflight_and_one_runtime_bran
             "artifact_save_local",
             "artifact_set_export_location",
             "data_write",
+            "file_edit",
             "job_cancel",
             "job_start",
             "memory_set",
