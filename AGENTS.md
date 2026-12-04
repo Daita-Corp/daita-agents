@@ -109,6 +109,7 @@ picks the one that applies.
 | Catalog | Advisory source facts: schemas, relationships, declared links, freshness | `catalog/` |
 | Adapters / source types | Source admission, discovery and bounded I/O | `adapters/`, `adapters/registry.py` |
 | Artifacts | Committed artifact bytes, manifests, renderers, delivery | `artifacts/` |
+| Scratchpad | Working DuckDB tables for one conversation, job or routine occurrence; disposable, with provenance inside each area | `domains/data/scratchpad.py`, `domains/data/scratch_query.py` |
 | Jobs | Background jobs: one `Job` record (checklist, delegations, answers); `JobOwner`, `JobSupervisor` | `jobs/` |
 | Routines | Scheduled routines: `RoutineOwner`, `RoutineSupervisor` | `routines/` |
 | Distribution | Outcomes, destinations, deliveries | `distribution/`, `work_board.py` |
@@ -170,7 +171,10 @@ These protect users. Each comes with the reason it exists.
    decoders and fixtures never change. Newer, damaged or unknown homes fail
    closed without rewriting state. The one exception is catalog rows: they can be
    rebuilt from the source, so a damaged one is skipped as absent and rebuilt
-   rather than failing closed. *Why: upgrades must never lose user data.*
+   rather than failing closed. Scratchpad areas are disposable working files,
+   not home records: each carries its own format marker, and one Daita cannot
+   read is deleted, never migrated or failed closed. *Why: upgrades must never
+   lose user data.*
 10. **State mutation is atomic and cancellation-safe.** *Why: interrupted
     processes must leave a consistent home.*
 11. **Optional and heavy dependencies are imported lazily.** Importing `daita` or
@@ -232,6 +236,15 @@ changes*.
   skipped, the agent's current model and normal run limits, Needs you after 3
   consecutive failures, a one-time routine ending after it runs. A routine
   freezes no access, grants, budgets or expiry; each run asks before writes.
+- **The scratchpad is working space, never a second source of truth.**
+  `data_query` saves complete results as DuckDB tables (`save_as`) and reads,
+  joins and exports them (`source=scratchpad`), always in the private
+  file-query worker. One area per conversation (deleted after 7 days without a
+  run), per job (deleted when the job ends) and per routine occurrence
+  (deleted when it is final), under a total cap per home that never evicts an
+  area in use. A table keeps its sources' read times and sensitivity, and a run
+  reads only tables whose sources are in its scope. What is worth keeping
+  becomes an artifact. Saves are not external effects and need no approval.
 - **The only distribution destination** is the originating conversation's inbox.
 - **SQLite behind `SQLStateStore`**, with no event sourcing or replay
   projections.

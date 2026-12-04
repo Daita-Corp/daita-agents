@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 from ._json import FrozenJsonObject, canonical_json
 from .artifacts.models import ArtifactDestination, artifact_destination_to_mapping
 from .capabilities import (
+    SCRATCHPAD_NAME,
+    SCRATCHPAD_SOURCE_ID,
     AccessMode,
     CapabilityRegistry,
     ExecutionScopeKind,
@@ -2078,12 +2080,15 @@ async def run_scope_names(
     """The display or native name of every source and resource ID in one scope."""
 
     if not scope.source_ids:
-        return {}
+        return {SCRATCHPAD_SOURCE_ID: SCRATCHPAD_NAME}
     source_ids = tuple(sorted(scope.source_ids))
     names = {
-        str(fact["source_id"]): str(fact.get("display_name", ""))
-        for fact in await catalog.source_routing_facts(agent_id, source_ids)
-        if isinstance(fact.get("source_id"), str)
+        SCRATCHPAD_SOURCE_ID: SCRATCHPAD_NAME,
+        **{
+            str(fact["source_id"]): str(fact.get("display_name", ""))
+            for fact in await catalog.source_routing_facts(agent_id, source_ids)
+            if isinstance(fact.get("source_id"), str)
+        },
     }
     # Names advise too: with a failing store, IDs drop out rather than show.
     try:

@@ -47,6 +47,7 @@ from .local_file_query import (
     LocalFileQueryError,
     LocalFileQueryLimits,
     LocalFileQueryResult,
+    ScratchArea,
 )
 from .local_workspace import (
     LocalWorkspaceBackend,
@@ -989,6 +990,7 @@ class FolderBackend:
                 path_pattern=request.path_pattern,
                 canonical_sql=request.canonical_sql,
                 sql_fingerprint=request.sql_fingerprint,
+                area=request.area,
             )
             return self._result(
                 request.source_id,
@@ -1003,6 +1005,7 @@ class FolderBackend:
             request.canonical_sql,
             request.sql_fingerprint,
             request.resource_ids,
+            area=request.area,
         )
         return self._result(
             request.source_id,
@@ -1079,6 +1082,8 @@ class FolderBackend:
         sql_fingerprint: str,
         narrowed: frozenset[str] | None,
         limits: LocalFileQueryLimits | None = None,
+        *,
+        area: ScratchArea | None = None,
     ) -> tuple[LocalFileQueryResult, tuple[str, ...], FolderSource]:
         """Match the pattern against current files; each must be in this run's scope."""
 
@@ -1101,6 +1106,7 @@ class FolderBackend:
                 canonical_sql=canonical_sql,
                 sql_fingerprint=sql_fingerprint,
                 limits=limits,
+                area=area,
             )
         finally:
             manifest.close()

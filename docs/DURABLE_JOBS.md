@@ -45,7 +45,10 @@ tool batch makes no progress for 10 minutes; either way the job continues in a
 new run. At 80% of the total the model is told how much time is left. Waiting
 for an execution slot does not count. A `data_query` call may run each
 statement for 120 seconds and 300 seconds in all, and name at most 16 tables;
-rows and bytes returned are the same as in a chat. A job stops as failed after 20
+rows and bytes returned are the same as in a chat. The job's runs and
+sub-runs share one scratchpad: a table one saves with `save_as` the others
+read with `source="scratchpad"`. A save holds up to 100,000 rows or 64 MiB,
+the scratchpad 1 GiB, and it is deleted when the job ends. A job stops as failed after 20
 runs or ten times the per-run token limit in total, whichever comes first.
 Answer it to raise both limits by the same amount and let it continue. At most
 two sub-runs per agent run at once

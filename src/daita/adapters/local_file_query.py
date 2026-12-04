@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ctypes
 import json
 import math
@@ -28,6 +29,7 @@ from uuid import UUID
 
 from .._installation import repair_guidance
 from .._json import FrozenJsonObject, canonical_json
+from ..run_modes import MAX_QUERY_STATEMENT_SECONDS
 
 if TYPE_CHECKING:
     from multiprocessing.connection import _ConnectionBase
@@ -51,6 +53,8 @@ _MAX_READ_BYTES = 64 * _MIB
 # describe() bounds only its schema output.
 _MAX_DESCRIBE_BYTES = 4 * _MIB
 _JOIN_CHECK_SECONDS = 5.0
+# Starting the worker and binding its inputs, before the query's own time starts.
+_WORKER_START_SECONDS = 30.0
 _MAX_COLUMN_NAME_BYTES = 256
 _MAX_VALUE_DEPTH = 16
 _POLL_SECONDS = 0.01
@@ -118,7 +122,7 @@ class LocalFileQueryLimits:
         if (
             not isinstance(self.max_query_seconds, (int, float))
             or isinstance(self.max_query_seconds, bool)
-            or not 0.01 <= float(self.max_query_seconds) <= 30.0
+            or not 0.01 <= float(self.max_query_seconds) <= MAX_QUERY_STATEMENT_SECONDS
         ):
             raise ValueError("max_query_seconds is outside its code-owned bound")
 
@@ -137,6 +141,50 @@ class QueryRelation:
 
 
 @dataclass(frozen=True, slots=True)
+class QueryFile:
+    """One named input relation read by DuckDB from file bytes (csv or parquet)."""
+
+    name: str
+    format: str
+    content: bytes
+
+
+# The database file inside one scratchpad area directory.
+AREA_DATABASE = "area.duckdb"
+# The layout of the records inside an area file. An area of another layout is
+# unreadable and is removed, never migrated: it is working space.
+AREA_FORMAT = 1
+
+
+@dataclass(frozen=True, slots=True)
+class ScratchArea:
+    """One scratchpad area a worker opens, and what this call does in it.
+
+    The worker opens ``directory / AREA_DATABASE`` instead of an in-memory
+    database. ``tables`` are the stored tables this call may read; ``save``
+    replaces that table with the query's complete result and stores
+    ``provenance`` with it; ``listing`` returns the stored table records.
+    """
+
+    directory: Path
+    tables: tuple[str, ...]
+    max_bytes: int
+    save: str | None = None
+    provenance: Mapping[str, object] | None = None
+    listing: bool = False
+
+    def request_mapping(self) -> dict[str, object]:
+        return {
+            "database": os.fspath(self.directory / AREA_DATABASE),
+            "tables": list(self.tables),
+            "max_bytes": self.max_bytes,
+            "save": self.save,
+            "provenance": None if self.provenance is None else dict(self.provenance),
+            "listing": self.listing,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class LocalFileQueryResult:
     data: FrozenJsonObject
     sensitivity_provenance: FrozenJsonObject
@@ -150,12 +198,16 @@ class LocalFileQueryBackend:
         *,
         scratch_parent: Path,
         limits: LocalFileQueryLimits | None = None,
+        serial: bool = True,
     ) -> None:
         if not isinstance(scratch_parent, Path) or not scratch_parent.is_absolute():
             raise TypeError("scratch_parent must be one absolute pathlib.Path")
         self._scratch_parent = scratch_parent
         self._limits = limits or LocalFileQueryLimits()
         # One worker at a time; later queries wait their turn rather than fail.
+        # A caller that serializes its own work (one scratchpad area at a
+        # time) runs its workers side by side.
+        self._serial = serial
         self._turn = asyncio.Lock()
         self._active: dict[asyncio.Task[dict[str, object]], threading.Event] = {}
         self._closed = False
@@ -172,9 +224,10 @@ class LocalFileQueryBackend:
         canonical_sql: str,
         sql_fingerprint: str,
         limits: LocalFileQueryLimits | None = None,
+        area: ScratchArea | None = None,
     ) -> LocalFileQueryResult:
         payload = await self._run(
-            manifest, None, canonical_sql, sql_fingerprint, limits=limits
+            manifest, None, canonical_sql, sql_fingerprint, limits=limits, area=area
         )
         manifest.revalidate()
         data = {
@@ -199,22 +252,28 @@ class LocalFileQueryBackend:
     async def query_relations(
         self,
         *,
-        relations: tuple[QueryRelation, ...],
+        relations: tuple[QueryRelation | QueryFile, ...],
         canonical_sql: str,
         sql_fingerprint: str,
+        area: ScratchArea | None = None,
+        limits: LocalFileQueryLimits | None = None,
     ) -> FrozenJsonObject:
         """Run one validated SELECT over named in-memory input relations.
 
         Each relation is written to this call's private scratch and bound under
         its name with column types derived from its values; the worker, its
         locked security profile and its result bounds are those of file query.
+        With ``area`` the query runs in that scratchpad area's database, where
+        it may also read the area's tables; there the relations may be empty.
         """
 
-        if not relations or any(
-            not isinstance(item, QueryRelation) for item in relations
+        if (not relations and area is None) or any(
+            not isinstance(item, (QueryRelation, QueryFile)) for item in relations
         ):
-            raise TypeError("relations must be non-empty QueryRelation values")
-        payload = await self._run(None, relations, canonical_sql, sql_fingerprint)
+            raise TypeError("relations must be QueryRelation or QueryFile values")
+        payload = await self._run(
+            None, relations, canonical_sql, sql_fingerprint, limits=limits, area=area
+        )
         return FrozenJsonObject.from_mapping(payload)
 
     async def describe(
@@ -258,12 +317,13 @@ class LocalFileQueryBackend:
     async def _run(
         self,
         manifest: LocalFileQueryManifest | None,
-        relations: tuple[QueryRelation, ...] | None,
+        relations: tuple[QueryRelation | QueryFile, ...] | None,
         canonical_sql: str,
         sql_fingerprint: str,
         *,
         limits: LocalFileQueryLimits | None = None,
         describe: bool = False,
+        area: ScratchArea | None = None,
     ) -> dict[str, object]:
         if self._closed:
             raise LocalFileQueryError(
@@ -275,7 +335,7 @@ class LocalFileQueryBackend:
             "sha256:"
         ):
             raise TypeError("sql_fingerprint must use sha256")
-        async with self._turn:
+        async with self._turn if self._serial else contextlib.nullcontext():
             if self._closed:
                 raise LocalFileQueryError(
                     "workspace_unavailable",
@@ -293,6 +353,7 @@ class LocalFileQueryBackend:
                     limits or self._limits,
                     cancellation,
                     describe,
+                    area,
                 )
             )
             self._active[worker] = cancellation
@@ -340,13 +401,14 @@ async def _settle_worker(worker: asyncio.Task[object]) -> None:
 
 def _run_private_worker(
     manifest: LocalFileQueryManifest | None,
-    relations: tuple[QueryRelation, ...] | None,
+    relations: tuple[QueryRelation | QueryFile, ...] | None,
     canonical_sql: str,
     sql_fingerprint: str,
     scratch_parent: Path,
     limits: LocalFileQueryLimits,
     cancellation: threading.Event,
     describe: bool = False,
+    area: ScratchArea | None = None,
 ) -> dict[str, object]:
     scratch = _create_private_scratch(scratch_parent)
     context = multiprocessing.get_context("spawn")
@@ -355,6 +417,9 @@ def _run_private_worker(
     termination: str | None = None
     peak_spill = 0
     peak_rss = 0
+    # An area may hold up to its bound; a call that grows it past twice that
+    # is stopped, and a save that leaves it past the bound is undone.
+    area_ceiling = None if area is None else 2 * area.max_bytes
     received: dict[str, Any] = {}
     try:
         if manifest is not None:
@@ -370,13 +435,15 @@ def _run_private_worker(
             )
             if manifest is not None
             else _relations_request_mapping(
-                cast(tuple[QueryRelation, ...], relations),
+                cast(tuple[QueryRelation | QueryFile, ...], relations),
                 scratch,
                 canonical_sql,
                 sql_fingerprint,
                 limits,
             )
         )
+        if area is not None:
+            request["area"] = area.request_mapping()
         request_bytes = canonical_json(request).encode("utf-8")
         if len(request_bytes) > _MAX_REQUEST_BYTES:
             raise LocalFileQueryError(
@@ -419,12 +486,20 @@ def _run_private_worker(
                     or peak_rss > limits.max_worker_rss_bytes
                 ):
                     termination = "after_result"
-            elif now - started >= limits.max_query_seconds:
+            elif (
+                now - received.get("ready_at", started + _WORKER_START_SECONDS)
+                >= limits.max_query_seconds
+            ):
                 termination = "timeout"
             elif peak_spill > limits.max_spill_bytes:
                 termination = "spill_limit"
             elif peak_rss > limits.max_worker_rss_bytes:
                 termination = "rss_limit"
+            elif (
+                area_ceiling is not None
+                and _directory_bytes(area.directory) > area_ceiling  # type: ignore[union-attr]
+            ):
+                termination = "area_limit"
             if termination is not None:
                 process.terminate()
                 break
@@ -451,6 +526,13 @@ def _run_private_worker(
                 "folder_query_limited",
                 "The local structured-file query exceeded its private spill bound.",
                 {"spill_limit_bytes": limits.max_spill_bytes},
+            )
+        if termination == "area_limit":
+            assert area is not None
+            raise LocalFileQueryError(
+                "scratchpad_full",
+                "The scratchpad area reached its size limit; nothing was saved.",
+                {"limit_bytes": area.max_bytes},
             )
         if termination == "rss_limit":
             raise LocalFileQueryError(
@@ -489,7 +571,7 @@ def _run_private_worker(
             )
         if manifest is not None:
             manifest.revalidate()
-        if relations is not None and not describe:
+        if relations and not describe:
             checks = received.get("join_checks")
             payload = {
                 **payload,
@@ -552,8 +634,8 @@ def _private_worker_entry(
     final_sent = False
     response_bound = _response_bound(LocalFileQueryLimits().max_result_bytes)
     try:
-        _set_worker_limits()
         request = _validate_request(connection.recv_bytes(maxlength=_MAX_REQUEST_BYTES))
+        _set_worker_limits(float(request["query_seconds"]))
         _revalidate_canonical_sql(request)
         from multiprocessing.reduction import recv_handle
 
@@ -564,13 +646,26 @@ def _private_worker_entry(
         descriptor_paths = tuple(_descriptor_path(item) for item in descriptors)
         _revalidate_descriptors(descriptors, bindings)
         duckdb = _load_duckdb()
-        duckdb_connection = duckdb.connect(":memory:")
+        area = request.get("area")
+        if area is None:
+            duckdb_connection = duckdb.connect(":memory:")
+        else:
+            try:
+                duckdb_connection = duckdb.connect(str(area["database"]))
+            except BaseException as error:
+                raise _WorkerFailure(
+                    "scratch_area_unreadable",
+                    "The scratchpad area could not be opened.",
+                ) from error
         _apply_security_profile(
             duckdb_connection,
             descriptor_paths,
             Path(scratch_text),
             request,
+            database=None if area is None else Path(area["database"]),
         )
+        if area is not None:
+            _open_area(duckdb_connection, area)
         schema = (
             _bind_data(
                 duckdb_connection,
@@ -593,6 +688,10 @@ def _private_worker_entry(
         )
         if request.get("describe") is True:
             data: dict[str, object] = {"schemas": schema}
+        elif area is not None and area["listing"]:
+            data = {"tables": _area_tables(duckdb_connection)}
+        elif area is not None and area["save"] is not None:
+            data = _save_table(duckdb_connection, request, area)
         else:
             data = _execute_bounded_query(
                 duckdb_connection,
@@ -604,7 +703,7 @@ def _private_worker_entry(
             )
         _revalidate_descriptors(descriptors, bindings)
         final = {"kind": "final", "status": "success", "data": data}
-        if relations is not None and request.get("describe") is not True:
+        if relations and request.get("describe") is not True:
             # The rows go out before any optional join diagnostics run.
             _send_message(connection, final, response_bound)
             final_sent = True
@@ -617,7 +716,9 @@ def _private_worker_entry(
                     equality_joins(
                         str(request["canonical_sql"]),
                         {
-                            item["name"]: frozenset(c["name"] for c in item["columns"])
+                            item["name"]: frozenset(
+                                c["name"] for c in item.get("columns", ())
+                            )
                             for item in relations
                         },
                     ),
@@ -767,19 +868,34 @@ _RELATION_TYPES = frozenset({"NULL", "BOOLEAN", "BIGINT", "DOUBLE", "VARCHAR", "
 _DECIMAL_TYPE = re.compile(r"DECIMAL\(38,([0-9]|[12][0-9]|3[0-7])\)")
 _MAX_RELATIONS = 16
 _MAX_RELATION_COLUMNS = 512
+_FILE_RELATION_FORMATS = frozenset({"csv", "parquet"})
+_TABLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 def _relations_request_mapping(
-    relations: tuple[QueryRelation, ...],
+    relations: tuple[QueryRelation | QueryFile, ...],
     scratch: Path,
     canonical_sql: str,
     sql_fingerprint: str,
     limits: LocalFileQueryLimits,
 ) -> dict[str, object]:
-    """Write each relation as typed NDJSON in private scratch; describe it."""
+    """Write each relation as typed NDJSON in private scratch; describe it.
+
+    A file relation is written as its own bytes for DuckDB to read.
+    """
 
     described: list[dict[str, object]] = []
     for index, relation in enumerate(relations):
+        if isinstance(relation, QueryFile):
+            if relation.format not in _FILE_RELATION_FORMATS:
+                raise LocalFileQueryError(
+                    "format_unsupported", "The input file format is unsupported."
+                )
+            path = scratch / f"input-{index}.{relation.format}"
+            with path.open("xb") as binary:
+                binary.write(relation.content)
+            described.append({"name": relation.name, "format": relation.format})
+            continue
         types = tuple(
             _relation_column_type(tuple(row.get(column) for row in relation.rows))
             for column in relation.columns
@@ -884,13 +1000,26 @@ def _relation_value(value: object, kind: str) -> object:
     return value
 
 
-def _validate_relations(value: object) -> None:
-    if not isinstance(value, list) or not 1 <= len(value) <= _MAX_RELATIONS:
+def _validate_relations(value: object, *, in_area: bool = False) -> None:
+    if (
+        not isinstance(value, list)
+        or not (0 if in_area else 1) <= len(value) <= _MAX_RELATIONS
+    ):
         raise _WorkerFailure(
             "folder_query_invalid", "The query input relations are invalid."
         )
     names: set[str] = set()
     for relation in value:
+        if (
+            isinstance(relation, dict)
+            and set(relation) == {"name", "format"}
+            and isinstance(relation["name"], str)
+            and _RELATION_NAME.fullmatch(relation["name"]) is not None
+            and relation["name"] not in names
+            and relation["format"] in _FILE_RELATION_FORMATS
+        ):
+            names.add(relation["name"])
+            continue
         if (
             not isinstance(relation, dict)
             or set(relation) != {"name", "columns"}
@@ -930,6 +1059,33 @@ def _bind_relations(
 ) -> tuple[dict[str, str], ...]:
     schema: list[dict[str, str]] = []
     for index, relation in enumerate(relations):
+        if "format" in relation:
+            path = _sql_string(
+                os.fspath(scratch / f"input-{index}.{relation['format']}")
+            )
+            reader = (
+                f"read_csv({path}, header=true)"
+                if relation["format"] == "csv"
+                else f"read_parquet({path})"
+            )
+            try:
+                connection.execute(
+                    f'CREATE TEMP VIEW "{relation["name"]}" AS SELECT * FROM {reader}'
+                )
+                described = connection.execute(
+                    f'SELECT * FROM "{relation["name"]}" LIMIT 0'
+                ).description
+            except BaseException as error:
+                raise _WorkerFailure(
+                    "folder_query_invalid",
+                    "A query input file could not be read as " f"{relation['format']}.",
+                    {"stage": "binding", "relation": relation["name"]},
+                ) from error
+            schema.extend(
+                {"name": f"{relation['name']}.{item[0]}", "type": str(item[1])}
+                for item in described
+            )
+            continue
         columns = (
             "{"
             + ",".join(
@@ -957,6 +1113,196 @@ def _bind_relations(
             for item in relation["columns"]
         )
     return tuple(schema)
+
+
+# The relation listing the readable tables of an area, with their provenance.
+SCRATCH_TABLES_RELATION = "scratch_tables"
+_AREA_RECORD_FIELDS = frozenset(
+    {"created_at", "read_at", "sensitivity", "sources", "lineage", "origin"}
+)
+
+
+def _validate_area(value: object) -> None:
+    if (
+        not isinstance(value, dict)
+        or set(value)
+        != {"database", "tables", "max_bytes", "save", "provenance", "listing"}
+        or not isinstance(value["database"], str)
+        or not value["database"].startswith("/")
+        or not value["database"].endswith("/" + AREA_DATABASE)
+        or not isinstance(value["tables"], list)
+        or len(value["tables"]) > 1_024
+        or any(
+            not isinstance(item, str)
+            or _TABLE_NAME.fullmatch(item) is None
+            or item == SCRATCH_TABLES_RELATION
+            for item in value["tables"]
+        )
+        or not isinstance(value["max_bytes"], int)
+        or isinstance(value["max_bytes"], bool)
+        or value["max_bytes"] < 1
+        or not isinstance(value["listing"], bool)
+        or (
+            value["save"] is not None
+            and (
+                not isinstance(value["save"], str)
+                or _TABLE_NAME.fullmatch(value["save"]) is None
+                or value["save"] == SCRATCH_TABLES_RELATION
+                or not isinstance(value["provenance"], dict)
+                or set(value["provenance"]) != _AREA_RECORD_FIELDS
+            )
+        )
+        or (value["save"] is None and value["provenance"] is not None)
+    ):
+        raise _WorkerFailure(
+            "folder_query_invalid", "The scratchpad area request is invalid."
+        )
+
+
+def _open_area(connection: Any, area: dict[str, Any]) -> None:
+    """Admit the area's record layout and expose its readable table listing."""
+
+    try:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS main._daita_scratch (format INTEGER NOT NULL)"
+        )
+        formats = connection.execute(
+            "SELECT format FROM main._daita_scratch"
+        ).fetchall()
+        if not formats:
+            connection.execute(
+                "INSERT INTO main._daita_scratch VALUES (?)", [AREA_FORMAT]
+            )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS main._daita_tables ("
+            "name VARCHAR PRIMARY KEY, created_at VARCHAR NOT NULL, "
+            "read_at VARCHAR, row_count BIGINT NOT NULL, columns VARCHAR NOT NULL, "
+            "sensitivity VARCHAR NOT NULL, sources VARCHAR NOT NULL, "
+            "provenance VARCHAR NOT NULL)"
+        )
+    except BaseException as error:
+        raise _WorkerFailure(
+            "scratch_area_unreadable", "The scratchpad area could not be opened."
+        ) from error
+    if formats and formats != [(AREA_FORMAT,)]:
+        raise _WorkerFailure(
+            "scratch_area_unreadable",
+            "The scratchpad area was written in another layout.",
+        )
+    readable = ", ".join(_sql_string(item) for item in area["tables"])
+    connection.execute(
+        f"CREATE TEMP VIEW {SCRATCH_TABLES_RELATION} AS SELECT name, row_count, "
+        "columns, read_at, sources, created_at FROM main._daita_tables "
+        + (f"WHERE name IN ({readable})" if readable else "WHERE false")
+    )
+
+
+def _area_tables(connection: Any) -> list[dict[str, object]]:
+    rows = connection.execute(
+        "SELECT name, provenance, row_count, columns FROM main._daita_tables "
+        "ORDER BY name"
+    ).fetchall()
+    return [
+        {
+            "name": name,
+            "record": json.loads(provenance),
+            "row_count": row_count,
+            "columns": columns,
+        }
+        for name, provenance, row_count, columns in rows
+    ]
+
+
+def _area_used_bytes(connection: Any) -> int:
+    row = connection.execute(
+        "SELECT used_blocks * block_size FROM pragma_database_size() "
+        "WHERE database_name = current_database()"
+    ).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def _save_table(
+    connection: Any, request: dict[str, Any], area: dict[str, Any]
+) -> dict[str, object]:
+    """Replace one area table with the query's complete result, with its record.
+
+    The result is built under a working name first, so a save that fails or
+    leaves the area past its bound keeps the table it would have replaced.
+    """
+
+    name = str(area["save"])
+    record = dict(area["provenance"])
+    pending = f"_daita_saving_{name}"
+    try:
+        connection.execute(f'DROP TABLE IF EXISTS main."{pending}"')
+        connection.execute(
+            f'CREATE TABLE main."{pending}" AS {request["canonical_sql"]}'
+        )
+        connection.execute("CHECKPOINT")
+    except BaseException as error:
+        connection.execute(f'DROP TABLE IF EXISTS main."{pending}"')
+        raise _WorkerFailure(
+            "folder_query_invalid",
+            "The query could not be saved to the scratchpad.",
+            {"stage": "query"},
+        ) from error
+    if _area_used_bytes(connection) > int(area["max_bytes"]):
+        connection.execute(f'DROP TABLE main."{pending}"')
+        connection.execute("CHECKPOINT")
+        raise _WorkerFailure(
+            "scratchpad_full",
+            "Saving this result would pass the scratchpad area's size limit; "
+            "nothing was saved.",
+            {"limit_bytes": int(area["max_bytes"])},
+        )
+    described = connection.execute(
+        f'SELECT * FROM main."{pending}" LIMIT 0'
+    ).description
+    count = int(
+        connection.execute(f'SELECT count(*) FROM main."{pending}"').fetchone()[0]
+    )
+    columns = [{"name": str(item[0]), "type": str(item[1])} for item in described]
+    connection.execute("BEGIN TRANSACTION")
+    try:
+        connection.execute(f'DROP TABLE IF EXISTS main."{name}"')
+        connection.execute(f'ALTER TABLE main."{pending}" RENAME TO "{name}"')
+        connection.execute("DELETE FROM main._daita_tables WHERE name = ?", [name])
+        connection.execute(
+            "INSERT INTO main._daita_tables VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                name,
+                record["created_at"],
+                record["read_at"],
+                count,
+                ", ".join(item["name"] for item in columns),
+                record["sensitivity"],
+                record["sources"],
+                canonical_json(record),
+            ],
+        )
+        connection.execute("COMMIT")
+    except BaseException as error:
+        connection.execute("ROLLBACK")
+        raise _WorkerFailure(
+            "folder_query_invalid",
+            "The query could not be saved to the scratchpad.",
+            {"stage": "commit"},
+        ) from error
+    connection.execute("CHECKPOINT")
+    preview = _execute_bounded_query(
+        connection,
+        f'SELECT * FROM main."{name}"',
+        str(request["sql_fingerprint"]),
+        max_rows=int(request["max_result_rows"]),
+        max_bytes=int(request["max_result_bytes"]),
+        max_columns=int(request["max_result_columns"]),
+    )
+    return {
+        **preview,
+        "canonical_sql": str(request["canonical_sql"]),
+        "observed_rows": count,
+        "saved": {"table": name, "rows": count, "columns": columns},
+    }
 
 
 def _validate_request(raw: bytes) -> dict[str, Any]:
@@ -989,20 +1335,22 @@ def _validate_request(raw: bytes) -> dict[str, Any]:
         "manifest_bytes",
         "bindings",
     }
-    if not isinstance(value, dict) or set(value) not in (
+    if not isinstance(value, dict) or set(value) - {"area"} not in (
         common | file_fields,
         common | {"relations"},
     ):
         raise _WorkerFailure(
             "folder_query_invalid", "The private file-query request is invalid."
         )
+    if "area" in value:
+        _validate_area(value["area"])
     if value["protocol"] != _PROTOCOL or value["duckdb_version"] != _DUCKDB_VERSION:
         raise _WorkerFailure(
             "dependency_unavailable",
             "The local structured-file query protocol is incompatible.",
         )
     if "relations" in value:
-        _validate_relations(value["relations"])
+        _validate_relations(value["relations"], in_area="area" in value)
     else:
         if not isinstance(value["describe"], bool):
             raise _WorkerFailure(
@@ -1150,8 +1498,10 @@ def _revalidate_canonical_sql(request: dict[str, Any]) -> None:
     names = (
         ("data",) if relations is None else tuple(item["name"] for item in relations)
     )
+    area = request.get("area")
+    optional = () if area is None else (*area["tables"], SCRATCH_TABLES_RELATION)
     try:
-        validated = validate_duckdb_read(str(request["canonical_sql"]), names)
+        validated = validate_duckdb_read(str(request["canonical_sql"]), names, optional)
     except DuckDBReadValidationError as error:
         raise _WorkerFailure(
             "folder_query_invalid",
@@ -1173,7 +1523,29 @@ def _apply_security_profile(
     descriptor_paths: tuple[str, ...],
     scratch: Path,
     request: dict[str, Any],
+    *,
+    database: Path | None = None,
 ) -> None:
+    """Lock DuckDB to the bound files, private scratch and, if given, one database.
+
+    With external access off, DuckDB itself admits an open database file's own
+    files (the database, its WAL files and its ``.tmp`` directory); those and
+    nothing else may appear beside the call's own paths.
+    """
+
+    own_paths = (
+        frozenset()
+        if database is None
+        else frozenset(
+            os.fspath(database.resolve()) + suffix
+            for suffix in ("", ".wal", ".wal.checkpoint", ".wal.recovery")
+        )
+    )
+    own_directories = (
+        frozenset()
+        if database is None
+        else frozenset({os.fspath(database.resolve()) + ".tmp"})
+    )
     extension = connection.execute(
         "SELECT loaded, installed FROM duckdb_extensions() "
         "WHERE extension_name = 'httpfs'"
@@ -1320,16 +1692,22 @@ def _apply_security_profile(
         "SELECT current_setting('allowed_directories')"
     ).fetchone()
     observed_path_values = observed_paths[0] if observed_paths is not None else None
-    paths_match = (
-        isinstance(observed_path_values, list)
-        and tuple(observed_path_values) == expected_paths
+    # DuckDB may reorder the list once it admits the open database's own files.
+    paths_match = isinstance(observed_path_values, list) and sorted(
+        item for item in observed_path_values if item not in own_paths
+    ) == sorted(expected_paths)
+    observed_directory_values = (
+        observed_directories[0] if observed_directories is not None else None
     )
     if (
         not paths_match
-        or observed_directories is None
-        or not isinstance(observed_directories[0], list)
-        or len(observed_directories[0]) != 1
-        or Path(str(observed_directories[0][0])).resolve() != scratch.resolve()
+        or not isinstance(observed_directory_values, list)
+        or {
+            Path(str(item)).resolve()
+            for item in observed_directory_values
+            if str(item).rstrip("/") not in own_directories
+        }
+        != {scratch.resolve()}
     ):
         raise _WorkerFailure(
             "dependency_unavailable",
@@ -1748,7 +2126,9 @@ def _receive_messages(
                 "folder_query_invalid",
                 "The private file-query worker returned an invalid result.",
             )
-        if message.get("kind") == "final":
+        if message.get("kind") == "ready":
+            received.setdefault("ready_at", time.monotonic())
+        elif message.get("kind") == "final":
             received["final"] = message
             received.setdefault("final_at", time.monotonic())
         elif message.get("kind") == "join_checks":
@@ -1881,13 +2261,14 @@ def _darwin_proc_pidinfo() -> Any | None:
         return None
 
 
-def _set_worker_limits() -> None:
+def _set_worker_limits(query_seconds: float) -> None:
     try:
         import resource
     except ImportError:
         return
+    cpu = math.ceil(query_seconds) + 5
     requested = {
-        "RLIMIT_CPU": (35, 36),
+        "RLIMIT_CPU": (cpu, cpu + 1),
         "RLIMIT_FSIZE": (2 * _GIB, 2 * _GIB),
         "RLIMIT_NOFILE": (2_048, 2_048),
         "RLIMIT_CORE": (0, 0),

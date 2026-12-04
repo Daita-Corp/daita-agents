@@ -88,15 +88,23 @@ class ValidatedDuckDBRead:
     canonical_sql: str
     sql_fingerprint: str
     functions: tuple[str, ...]
+    # The relations the SQL reads, case-folded.
+    references: tuple[str, ...] = ()
 
 
 def validate_duckdb_read(
-    sql: str, relations: tuple[str, ...] = ("data",)
+    sql: str,
+    relations: tuple[str, ...] = ("data",),
+    optional: tuple[str, ...] = (),
 ) -> ValidatedDuckDBRead:
-    """Accept one canonical SELECT (or UNION) reading every code-owned relation."""
+    """Accept one canonical SELECT (or UNION) reading every code-owned relation.
 
-    names = frozenset(item.casefold() for item in relations)
-    if not relations or len(names) != len(relations):
+    ``optional`` relations (scratchpad tables) may be read but need not be.
+    """
+
+    required = frozenset(item.casefold() for item in relations)
+    names = required | frozenset(item.casefold() for item in optional)
+    if not names or len(names) != len(relations) + len(optional):
         raise ValueError("DuckDB read relations must be unique non-empty names")
 
     if (
@@ -234,7 +242,7 @@ def validate_duckdb_read(
                     raise DuckDBReadValidationError(
                         "relation_forbidden",
                         "SQL can reference only the relations "
-                        + ", ".join(relations)
+                        + ", ".join((*relations, *optional))
                         + ".",
                     )
                 references[source.name.casefold()] += 1
@@ -243,7 +251,7 @@ def validate_duckdb_read(
                     "source_unknown",
                     "SQL contains an unsupported relation source.",
                 )
-    if any(count < 1 for count in references.values()):
+    if any(references[name] < 1 for name in required):
         raise DuckDBReadValidationError(
             "data_reference_count",
             "SQL must reference each of " + ", ".join(relations) + ".",
@@ -294,6 +302,7 @@ def validate_duckdb_read(
             "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         ),
         functions=functions,
+        references=tuple(sorted(name for name, count in references.items() if count)),
     )
 
 

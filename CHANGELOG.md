@@ -7,6 +7,33 @@ an unattended run has run (`daita run`, `Agent.run` without an approval
 handler) stores the new `one_shot` run origin, which 1.3.6 and earlier refuse
 to open: upgrade again rather than downgrading.
 
+- **Scratchpad.** `data_query` can keep a complete result as a working DuckDB
+  table with `save_as=<name>`: from one source's SQL, folder files
+  (`path_pattern`), a join of several inputs, or other scratch tables.
+  `source=scratchpad` queries, joins and exports those tables, and lists them
+  with their sources and read times through `scratch_tables`. A join input can
+  now also be a CSV or Parquet artifact (`{alias, artifact_id}`), and one input
+  is enough when the join reads scratch tables. Every result shows when each
+  table's data was read. A conversation's tables last 7 days after its last
+  run; a job's runs and sub-runs share one set, removed when the job ends; a
+  routine occurrence's go when it finishes; at most 2 GiB per agent home.
+  Limits per save are 50,000 rows or 32 MiB in chat and one-shot runs and
+  100,000 rows or 64 MiB in jobs and routines, with 256 MiB or 1 GiB per
+  scratchpad. A run only sees tables made from sources in its scope, and saves
+  need no approval. Keep anything that matters as an artifact. A new source
+  can no longer be named `scratchpad`. No home migration: scratchpad files are
+  disposable and an unreadable one is deleted.
+- **Python artifacts name their sources.** An artifact saved by
+  `python_execute` now records the source tables behind the reads, results and
+  artifacts its run used, scratch tables included, so it keeps its scope when
+  it comes back in as a scratchpad input.
+- **Join friction.** A folder join input's `sql` now defaults to
+  `SELECT * FROM data`. When one input is too large to join, the error now
+  suggests saving each input with `save_as` and joining the saved tables.
+- **File-query time.** A folder, join or scratchpad query's time limit now
+  starts when its DuckDB worker is ready, so a busy machine's slow worker
+  start no longer times out a quick query. Starting the worker and binding its
+  inputs have their own 30 s bound.
 - **Run modes.** Every run is a chat, one-shot, job or routine run, worked out
   from how it started; the model never chooses. One table in
   `daita.run_modes` holds each mode's approval rule and limits, replacing

@@ -2803,6 +2803,8 @@ class CapabilityRuntime:
                     {
                         cast(str, cast(Mapping[str, object], item)["source_id"])
                         for item in inputs
+                        # An artifact input reads no source.
+                        if "source_id" in cast(Mapping[str, object], item)
                     }
                 ):
                     await permits.enter_async_context(

@@ -271,7 +271,7 @@ Multi-statement, combined and folder reads are unchanged. The fan-out check shar
 `select_equalities` in `sql/duckdb_read.py` with the combined-query join checks below.
 
 `data_query` with `inputs` routes to `data.query_combined`, a foreground-only
-read that joins two to sixteen sources. The model names each source by display
+read that joins one to sixteen inputs (two to sixteen without a scratchpad). The model names each source by display
 name; the runtime resolves it before the data domain sees the call. Each SQL input
 `{alias, source, sql}` takes the single-source path unchanged: run scope, the read
 policy for the source type's `sql_dialect` and that type's registry backend. A
@@ -318,6 +318,72 @@ query at a time; a concurrent call waits for the worker. The result carries the 
 sensitivity and per-input lineage (`source`, `read_at`, and `canonical_sql`/`sql_fingerprint` for SQL inputs or
 `columns`/`filters` for tabular inputs). Declared catalog links
 inform discovery and join paths only; they grant no read authority.
+
+The scratchpad (`domains/data/scratchpad.py`, `domains/data/scratch_query.py`)
+is working space for one piece of work: one area per conversation (chat and
+one-shot runs), per job (its main runs and sub-runs share it) and per routine
+occurrence, each one DuckDB file under `<home>/scratchpad/<area>/`, created on
+first use. `data_query` reaches it three ways, all through `CapabilityRuntime`
+and the private file-query worker with its locked security profile (no
+extensions, no outside files):
+
+- `save_as=<name>` on any `data_query` read (single-source SQL, `path_pattern`,
+  combined `inputs`, or scratchpad SQL) keeps the complete result as a table
+  and returns a preview. A source result is read whole within the mode's save
+  budget (`ModePolicy.scratch_save_rows`/`_bytes`: 50,000 rows or 32 MiB in
+  chat and one-shot, 100,000 or 64 MiB in jobs and routines) and refused with
+  `scratch_save_too_large` past it; folder files go straight from the files
+  into the area's database. The area itself is bounded by
+  `ModePolicy.scratch_area_bytes` (256 MiB, or 1 GiB in jobs and routines):
+  a save that would pass it is refused with `scratchpad_full` and keeps the
+  table it would have replaced.
+- `source=scratchpad` runs one DuckDB SELECT over the area's tables and the
+  `scratch_tables` relation (name, row count, columns, read time, sources),
+  with `output=csv|xlsx|arrow` exporting the result as an exact artifact.
+  `scratchpad` is a reserved source name.
+- A combined input `{alias, artifact_id}` reads a CSV or Parquet artifact, and
+  the combining SQL may also read scratch tables, so one input is enough. A
+  folder input's `sql` defaults to `SELECT * FROM data`. An input too large
+  for the join's shared budget is refused with `combined_input_truncated`,
+  whose recovery suggests saving each input with `save_as` first: each save
+  has its own allowance.
+
+Each table's record lives inside the area's own file: which run and call made
+it, its SQL, its sources, its sensitivity and its lineage (the source tables or
+files read and when). Results name every scratch table read with its
+`read_at`, the oldest read of its inputs, so the model sees how old the copy is.
+A run sees, reads and replaces only tables whose every source is in its scope
+(invariant 6); other tables are not in its SQL at all. A result is classified
+by the higher of the tables' stored labels and their sources' current ones.
+Saves are working data inside Daita, not external effects, so they need no
+approval.
+
+Retention runs on the agent clock: a conversation's area is deleted after 7
+days without a run in it (`SCRATCH_IDLE_SECONDS`), a job's area when the job
+ends for good (not when a limit stops it, since an answer can resume it) and an
+occurrence's when it is final. Past `SCRATCH_TOTAL_BYTES` (2 GiB per home), the
+least recently used areas go first, never one in use by a running run, a live
+job or an open occurrence. One asyncio lock per area makes a job's runs and
+sub-runs take turns in their shared area; the single writer owns every lock.
+Removal renames an area to a tombstone first, so an interrupted removal is
+finished by the next sweep. Areas are disposable: an area with another format
+marker, or one DuckDB cannot open, is deleted and recreated, never migrated,
+and nothing about the scratchpad is in the home release contract. What is worth
+keeping becomes an artifact; the scratchpad is never a second source of truth.
+Python reads scratch tables through `tools.call`/`tools.capture` of
+`data_query` with `source=scratchpad`; there is no DuckDB file in the sandbox.
+
+An artifact keeps its sources in `resource_bindings`, and an artifact input is
+refused when a binding is outside the run's scope (`resource_read_not_allowed`).
+For that to hold through Python, the data controller records every read's
+source tables in the result's `sensitivity_provenance` as `lineage`: a source
+read's own tables, each combined input's, and those behind any scratch table or
+artifact input it read. The model sees source names, not these IDs. The
+analysis domain gathers `lineage` from each child read and tool-result input,
+and the bindings of each artifact input, for the whole Python run, and every
+artifact the run saves carries them (at most 64, the same bound as a scratch
+table's lineage). An artifact with no bindings is read like any file.
+`artifact_read` previews any artifact the agent owns without this check.
 
 PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 `pg_attribute` list everything, so discovery, the schema probe and live lookups all build on
@@ -485,8 +551,10 @@ run itself.
 
 Local files reach the agent only through the `folder` source type
 (`adapters/folder.py`), which wraps the descriptor-contained
-`LocalWorkspaceBackend` and its private DuckDB worker. There are two kinds of
-folder source:
+`LocalWorkspaceBackend` and its private DuckDB worker. A query's time limit
+starts when the worker is ready, so starting the worker and binding its inputs
+(bounded separately, 30 s) never use up a short statement time. There are two
+kinds of folder source:
 
 - An **attached folder** (`Agent.attach(FolderSource(root, subpaths=...))`) is a
   durable, cataloged source like any other. `reconcile` catalogs only its data

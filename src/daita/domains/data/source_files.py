@@ -7,10 +7,11 @@ Every call names its source; a source type that declares ``FILE_SEARCH``,
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject
+from ...adapters.local_file_query import ScratchArea
 from ...capabilities import (
     AccessMode,
     Capability,
@@ -26,6 +27,7 @@ from ...capabilities import (
     source_id_schema,
 )
 from ...llm.models import ModelSensitivity
+from ...run_modes import MODE_POLICIES
 from .controller import (
     FILE_SEARCH_CAPABILITY_ID,
     FILE_SEARCH_OUTPUT_KIND,
@@ -34,6 +36,7 @@ from .controller import (
     TEXT_READ_CAPABILITY_ID,
     TEXT_READ_OUTPUT_KIND,
 )
+from .scratch_query import SAVE_AS_RULE, SCRATCH_RESULT_KEYS, ScratchQueries
 from .sql import MAX_SQL_CHARACTERS
 
 FILE_SEARCH_EXECUTOR_ID = "data.search_files.executor"
@@ -97,6 +100,8 @@ class PathPatternQueryRequest:
     canonical_sql: str
     sql_fingerprint: str
     resource_ids: frozenset[str] | None
+    # Set to save the complete result as a scratchpad table in this area.
+    area: ScratchArea | None = None
 
 
 class FileSearchBackend(Protocol):
@@ -186,27 +191,69 @@ class TextReadExecutor:
 class PathQueryExecutor:
     executor_id = PATH_QUERY_EXECUTOR_ID
 
-    def __init__(self, agent_id: str, backends: Mapping[str, PathPatternReadBackend]):
+    def __init__(
+        self,
+        agent_id: str,
+        backends: Mapping[str, PathPatternReadBackend],
+        *,
+        scratch: ScratchQueries | None = None,
+    ):
         self._agent_id = agent_id
         self._backends = dict(backends)
+        self._scratch = scratch
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
         arguments = request.arguments
         backend = self._backends.get(cast(str, arguments["_adapter_id"]))
         if backend is None:
             raise ValueError("path query adapter binding is unsupported")
-        result = await backend.query_path_pattern(
-            PathPatternQueryRequest(
-                agent_id=self._agent_id,
-                run_id=request.run_id,
-                source_id=cast(str, arguments["source_id"]),
-                path_pattern=cast(str, arguments["path_pattern"]),
-                canonical_sql=cast(str, arguments["sql"]),
-                sql_fingerprint=cast(str, arguments["sql_fingerprint"]),
-                resource_ids=_resource_ids(arguments),
-            )
+        query = PathPatternQueryRequest(
+            agent_id=self._agent_id,
+            run_id=request.run_id,
+            source_id=cast(str, arguments["source_id"]),
+            path_pattern=cast(str, arguments["path_pattern"]),
+            canonical_sql=cast(str, arguments["sql"]),
+            sql_fingerprint=cast(str, arguments["sql_fingerprint"]),
+            resource_ids=_resource_ids(arguments),
         )
-        return _output(PATH_QUERY_OUTPUT_KIND, result)
+        if "save_as" not in arguments:
+            return _output(
+                PATH_QUERY_OUTPUT_KIND, await backend.query_path_pattern(query)
+            )
+        if self._scratch is None:
+            raise ValueError("path query saves need the scratchpad")
+        # The files read go straight into the area's database.
+        scratchpad = self._scratch.scratchpad
+        key = cast(str, arguments["_scratch_area"])
+        record = self._scratch.record(
+            request,
+            (
+                {
+                    "source_id": query.source_id,
+                    "read_at": scratchpad.now().isoformat(),
+                    "canonical_sql": query.canonical_sql,
+                    # The files this run may read: a run reading the table
+                    # needs all of them.
+                    "resource_ids": tuple(sorted(query.resource_ids or ())),
+                },
+            ),
+        )
+        async with scratchpad.area(
+            key,
+            readable=(),
+            max_bytes=MODE_POLICIES[request.run_mode].scratch_area_bytes,
+            save=cast(str, arguments["save_as"]),
+            record=record,
+        ) as area:
+            result = await backend.query_path_pattern(replace(query, area=area))
+            scratchpad.saved(key, result.data, record)
+        await scratchpad.enforce_total()
+        data = result.data.to_dict()
+        data.update(self._scratch.result_facts(request, result.data))
+        return _output(
+            PATH_QUERY_OUTPUT_KIND,
+            replace(result, data=FrozenJsonObject.from_mapping(data)),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,7 +395,7 @@ def source_file_capability_declarations() -> CapabilityDeclarations:
     )
 
 
-def path_query_capability() -> Capability:
+def path_query_capability(*, scratchpad: bool = False) -> Capability:
     """The ``data_query`` route that queries files matched by ``path_pattern``."""
 
     return Capability(
@@ -375,6 +422,7 @@ def path_query_capability() -> Capability:
                     "minLength": 1,
                     "maxLength": MAX_SQL_CHARACTERS,
                 },
+                **({"save_as": SAVE_AS_RULE} if scratchpad else {}),
             },
             "required": ["source_id", "path_pattern", "sql"],
             "additionalProperties": False,
@@ -579,6 +627,7 @@ def _query_output_schema() -> dict[str, object]:
                     "additionalProperties": False,
                 },
             },
+            **SCRATCH_RESULT_KEYS,
         },
         "required": [
             "source_id",
