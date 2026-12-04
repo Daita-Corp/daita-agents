@@ -1,4 +1,4 @@
-"""Phase 3 vertical locks for bound UTF-8 edit artifacts and exact publication."""
+"""Locks for file_edit: one approved call that replaces a bound UTF-8 file."""
 
 from __future__ import annotations
 
@@ -63,25 +63,25 @@ class _EditWorkflowProvider:
         replacements: tuple[dict[str, object], ...],
         *,
         after_read: Callable[[], None] | None = None,
-        after_edit: Callable[[], None] | None = None,
         target_path: str = "config.yaml",
         source: str = "Working folder",
-        save: bool = True,
+        read_first: bool = True,
         reference: Mapping[str, object] | None = None,
     ) -> None:
         self.replacements = replacements
-        # The edit names its earlier read; nothing is copied from the result.
+        self.read_first = read_first
+        # The edit names its earlier read, or just the path when nothing was read.
         self.reference = (
-            {"result_ref": result_ref("read")} if reference is None else reference
+            reference
+            if reference is not None
+            else {"result_ref": result_ref("read")}
+            if read_first
+            else {"path": target_path}
         )
         self.after_read = after_read
-        self.after_edit = after_edit
         self.target_path = target_path
         self.source = source
-        self.save = save
         self.requests: list[ModelRequest] = []
-        self._load_count = 0
-        self._after_edit_called = False
 
     def supports_request_policy(self, request: ModelRequest) -> bool:
         return True
@@ -92,59 +92,31 @@ class _EditWorkflowProvider:
     async def generate(self, request: ModelRequest) -> ModelResponse:
         self.requests.append(request)
         results = _results(request)
-        visible = {tool.name for tool in request.tools}
-        read = results.get("read")
-        if read is None:
-            return _call(
-                "read", "file_read", {"source": self.source, "path": self.target_path}
-            )
-        if read.is_error:
-            return _stop("read failed")
+        if self.read_first:
+            read = results.get("read")
+            if read is None:
+                return _call(
+                    "read",
+                    "file_read",
+                    {"source": self.source, "path": self.target_path},
+                )
+            if read.is_error:
+                return _stop("read failed")
         if self.after_read is not None:
             after_read = self.after_read
             self.after_read = None
             after_read()
         edit = results.get("edit")
         if edit is None:
-            if "artifact_edit_text" not in visible:
-                return self._load("artifact_edit_text")
             return cite_result_refs(
                 _call(
                     "edit",
-                    "artifact_edit_text",
+                    "file_edit",
                     {**self.reference, "replacements": self.replacements},
                 ),
                 request,
             )
-        if edit.is_error:
-            return _stop("edit failed")
-        if not self.save:
-            return _stop("edit prepared")
-        if self.after_edit is not None and not self._after_edit_called:
-            self._after_edit_called = True
-            self.after_edit()
-        save = results.get("save")
-        if save is None:
-            if "artifact_save_local" not in visible:
-                return self._load("artifact_save_local")
-            artifact = edit.output.get("artifact")
-            assert isinstance(artifact, Mapping)
-            artifact_id = artifact.get("artifact_id")
-            assert isinstance(artifact_id, str)
-            return _call(
-                "save",
-                "artifact_save_local",
-                {"artifact_id": artifact_id, "mode": "replace_bound_file"},
-            )
-        return _stop("done")
-
-    def _load(self, tool_name: str) -> ModelResponse:
-        self._load_count += 1
-        return _call(
-            f"load-{self._load_count}",
-            "toolbox_load",
-            {"tool_names": [tool_name]},
-        )
+        return _stop("edit failed" if edit.is_error else "done")
 
 
 def _profile(provider: _EditWorkflowProvider) -> ModelProfile:
@@ -250,6 +222,27 @@ def _ids() -> Callable[[str], str]:
     return create
 
 
+async def _approve(_request: ApprovalRequest) -> ApprovalDecision:
+    return ApprovalDecision.APPROVE
+
+
+async def _edit_artifact(agent: Agent, artifact_id: str) -> Any:
+    """The artifact a file_edit committed before replacing the file."""
+
+    store = agent._embedded._artifact_store
+    assert store is not None
+    return await store.find_ref(artifact_id)
+
+
+def _edit_result(transcript: Any) -> ToolResultBlock:
+    return next(
+        block
+        for message in transcript.messages
+        for block in message.content
+        if isinstance(block, ToolResultBlock) and block.call_id == "edit"
+    )
+
+
 async def _agent(
     tmp_path: Path,
     provider: _EditWorkflowProvider,
@@ -306,8 +299,9 @@ async def test_public_read_edit_approval_save_is_one_bound_atomic_workflow(
         assert published_facts.st_ino != prior_facts.st_ino
         assert published_facts.st_uid == prior_facts.st_uid
         assert published_facts.st_gid == prior_facts.st_gid
-        assert len(result.artifacts) == 1
-        binding = result.artifacts[0].provenance.local_file_binding
+        receipt = result.artifact_deliveries[0]
+        artifact = await _edit_artifact(agent, receipt.artifact_id)
+        binding = artifact.provenance.local_file_binding
         assert binding is not None
         assert binding.relative_path == "config.yaml"
         assert binding.workspace_id.startswith("workspace:sha256:")
@@ -318,18 +312,20 @@ async def test_public_read_edit_approval_save_is_one_bound_atomic_workflow(
         assert approvals[0].arguments["mode"] == "replace_bound_file"
         assert approvals[0].arguments["relative_path"] == "config.yaml"
         assert approvals[0].arguments["sensitivity"] == "internal"
+        # The card shows the exact text that changes.
+        (shown,) = approvals[0].arguments["replacements"]
+        assert (shown["old_text"], shown["new_text"]) == ("timeout: 30", "timeout: 60")
         review = approvals[0].render_arguments_for_review()
         assert isinstance(review, str)
         assert str(workspace) not in review
         assert "config.yaml" in approvals[0].reason
-        receipt = result.artifact_deliveries[0]
         assert receipt.mode is ArtifactDeliveryMode.REPLACE_BOUND_FILE
         assert receipt.outcome is ArtifactDeliveryOutcome.SUCCEEDED
         assert receipt.saved_path == "config.yaml"
         assert receipt.workspace_id == binding.workspace_id
         assert receipt.relative_path == binding.relative_path
-        assert receipt.sha256 == result.artifacts[0].sha256
-        assert receipt.byte_size == result.artifacts[0].byte_size
+        assert receipt.sha256 == artifact.sha256
+        assert receipt.byte_size == artifact.byte_size
         assert receipt.prior_physical_revision == binding.original_physical_revision
         assert receipt.result_physical_revision is not None
         assert receipt.result_physical_revision != receipt.prior_physical_revision
@@ -337,29 +333,25 @@ async def test_public_read_edit_approval_save_is_one_bound_atomic_workflow(
         await agent.close()
 
 
-async def test_a_plain_edit_request_is_told_where_the_edit_tool_is(
+async def test_file_edit_is_callable_without_loading_and_without_a_prior_read(
     tmp_path: Path,
 ) -> None:
-    from daita.llm.providers.mock import MockModelProvider
-
-    # A plain mock loads nothing on its own: this is what a real model is shown.
-    provider = MockModelProvider(
-        (ModelResponse(finish_reason=FinishReason.STOP, text="done"),),
-        provider_id="mock:plain-edit",
+    provider = _EditWorkflowProvider(
+        ({"old_text": "timeout: 30", "new_text": "timeout: 60"},),
+        read_first=False,
     )
-    agent, _workspace = await _agent(tmp_path, cast(Any, provider))
+    agent, workspace = await _agent(tmp_path, provider, approval=_approve)
+    target = workspace / "config.yaml"
+    target.write_text("timeout: 30\n", encoding="utf-8")
     try:
-        await agent.run("Change the timeout in config.yaml from 30 to 60")
+        result = await agent.run("Change the timeout in config.yaml from 30 to 60")
+        assert "file_edit" in {tool.name for tool in provider.requests[0].tools}
+        assert target.read_text(encoding="utf-8") == "timeout: 60\n"
+        assert result.artifact_deliveries[0].outcome is (
+            ArtifactDeliveryOutcome.SUCCEEDED
+        )
     finally:
         await agent.close()
-    (request,) = provider.requests
-    prompt = "\n".join(
-        getattr(block, "text", "")
-        for message in request.messages
-        for block in message.content
-    )
-    assert "artifact_edit_text" not in {tool.name for tool in request.tools}
-    assert "toolbox_load artifact_edit_text" in prompt
 
 
 async def test_computer_mode_approved_edit_replaces_only_the_external_bound_file(
@@ -408,12 +400,13 @@ async def test_computer_mode_approved_edit_replaces_only_the_external_bound_file
         assert collision.read_text(encoding="utf-8") == "timeout: 10\n"
         assert len(approvals) == 1
         assert str(target) in approvals[0].reason
-        binding = result.artifacts[0].provenance.local_file_binding
+        receipt = result.artifact_deliveries[0]
+        artifact = await _edit_artifact(agent, receipt.artifact_id)
+        binding = artifact.provenance.local_file_binding
         assert binding is not None
         backend = agent._embedded._workspace_backend
         assert backend is not None
         assert binding.workspace_id != backend.workspace_id
-        receipt = result.artifact_deliveries[0]
         assert receipt.workspace_id == binding.workspace_id
         assert receipt.relative_path is not None
         assert receipt.relative_path.endswith("Documents/config.yaml")
@@ -675,9 +668,10 @@ async def test_hard_link_target_is_never_replaced(
     os.link(target, sibling)
     try:
         result = await agent.run("Edit this file")
-        assert len(result.artifacts) == 1
         assert result.artifact_deliveries == ()
         assert approvals == []
+        edit = _edit_result(await agent.transcript(result.run_id))
+        assert edit.output["error"]["code"] == "artifact_edit_binding_invalid"  # type: ignore[index]
         assert target.read_text(encoding="utf-8") == "timeout: 30\n"
         assert sibling.read_text(encoding="utf-8") == "timeout: 30\n"
     finally:
@@ -703,53 +697,6 @@ async def test_symlink_target_never_reaches_edit_or_artifact_io(tmp_path: Path) 
         assert result.artifacts == ()
         assert result.artifact_deliveries == ()
         assert outside.read_text(encoding="utf-8") == "timeout: 30\n"
-    finally:
-        await agent.close()
-
-
-async def test_source_drift_after_edit_commit_never_requests_approval_or_overwrites(
-    tmp_path: Path,
-) -> None:
-    target_holder: list[Path] = []
-
-    def drift() -> None:
-        target_holder[0].write_text("timeout: 99\n", encoding="utf-8")
-
-    provider = _EditWorkflowProvider(
-        (
-            {
-                "old_text": "timeout: 30",
-                "new_text": "timeout: 60",
-                "expected_occurrences": 1,
-            },
-        ),
-        after_edit=drift,
-    )
-    approvals: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        approvals.append(request)
-        return ApprovalDecision.APPROVE
-
-    agent, workspace = await _agent(tmp_path, provider, approval=approve)
-    target = workspace / "config.yaml"
-    target_holder.append(target)
-    target.write_text("timeout: 30\n", encoding="utf-8")
-    try:
-        result = await agent.run("Edit the timeout")
-        assert target.read_text(encoding="utf-8") == "timeout: 99\n"
-        assert len(result.artifacts) == 1
-        assert result.artifact_deliveries == ()
-        assert approvals == []
-        transcript = await agent.transcript(result.run_id)
-        save = next(
-            block
-            for message in transcript.messages
-            for block in message.content
-            if isinstance(block, ToolResultBlock) and block.call_id == "save"
-        )
-        assert save.is_error
-        assert save.output["error"]["code"] == "artifact_replacement_drift"  # type: ignore[index]
     finally:
         await agent.close()
 
@@ -783,20 +730,14 @@ async def test_approval_drift_fails_closed_without_second_approval_or_retry(
         assert target.read_text(encoding="utf-8") == "timeout: 45\n"
         assert len(approvals) == 1
         assert result.artifact_deliveries == ()
-        transcript = await agent.transcript(result.run_id)
-        save = next(
-            block
-            for message in transcript.messages
-            for block in message.content
-            if isinstance(block, ToolResultBlock) and block.call_id == "save"
-        )
-        assert save.is_error
-        assert save.output["error"]["code"] == "state_changed"  # type: ignore[index]
+        edit = _edit_result(await agent.transcript(result.run_id))
+        assert edit.is_error
+        assert edit.output["error"]["code"] == "state_changed"  # type: ignore[index]
     finally:
         await agent.close()
 
 
-async def test_user_cancellation_keeps_committed_edit_artifact_without_mutation(
+async def test_declined_edit_commits_nothing_and_leaves_the_file(
     tmp_path: Path,
 ) -> None:
     provider = _EditWorkflowProvider(
@@ -820,8 +761,9 @@ async def test_user_cancellation_keeps_committed_edit_artifact_without_mutation(
     try:
         result = await agent.run("Edit the timeout")
         assert len(approvals) == 1
-        assert len(result.artifacts) == 1
         assert result.artifact_deliveries == ()
+        store = agent._embedded._artifact_store
+        assert store is not None and await store.list_refs() == ()
         assert target.read_text(encoding="utf-8") == "timeout: 30\n"
     finally:
         await agent.close()
@@ -866,17 +808,17 @@ async def test_whole_file_deletion_commits_and_atomically_publishes_empty_text(
         target_path="service.config.txt",
     )
 
-    async def approve(_request: ApprovalRequest) -> ApprovalDecision:
-        return ApprovalDecision.APPROVE
-
-    agent, workspace = await _agent(tmp_path, provider, approval=approve)
+    agent, workspace = await _agent(tmp_path, provider, approval=_approve)
     target = workspace / "service.config.txt"
     target.write_text("remove me\n", encoding="utf-8")
     try:
         result = await agent.run("Delete the complete file contents")
         assert target.read_bytes() == b""
-        assert result.artifacts[0].filename == "service.config.txt"
-        assert result.artifacts[0].byte_size == 0
+        artifact = await _edit_artifact(
+            agent, result.artifact_deliveries[0].artifact_id
+        )
+        assert artifact.filename == "service.config.txt"
+        assert artifact.byte_size == 0
         assert result.artifact_deliveries[0].byte_size == 0
         assert (
             result.artifact_deliveries[0].outcome is ArtifactDeliveryOutcome.SUCCEEDED
@@ -890,35 +832,44 @@ async def _prepare_only_edit(
     *,
     relative_path: str = "config.yaml",
 ) -> tuple[Agent, Path, str]:
+    """Run an approved file_edit up to its commit, holding back the replacement."""
+
+    from daita.artifacts.models import ArtifactError
+
     tmp_path.mkdir(parents=True, exist_ok=True)
     provider = _EditWorkflowProvider(
-        (
-            {
-                "old_text": "timeout: 30",
-                "new_text": "timeout: 60",
-                "expected_occurrences": 1,
-            },
-        ),
-        save=False,
+        ({"old_text": "timeout: 30", "new_text": "timeout: 60"},),
         target_path=relative_path,
     )
-    agent, workspace = await _agent(tmp_path, provider)
+    agent, workspace = await _agent(tmp_path, provider, approval=_approve)
     target = workspace / relative_path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("timeout: 30\n", encoding="utf-8")
-    result = await agent.run("Prepare the timeout edit")
-    assert len(result.artifacts) == 1
-    assert result.artifact_deliveries == ()
-    return agent, target, result.artifacts[0].artifact_id
+    delivery = agent._embedded._artifact_delivery
+    assert delivery is not None
+    committed: list[str] = []
+
+    async def hold(**arguments: Any) -> Any:
+        committed.append(arguments["artifact_id"])
+        raise ArtifactError("artifact_delivery_failed", "Held back by the test.")
+
+    delivery.save_committed = hold  # type: ignore[method-assign]
+    try:
+        await agent.run("Prepare the timeout edit")
+    finally:
+        del delivery.save_committed
+    assert target.read_text(encoding="utf-8") == "timeout: 30\n"
+    (artifact_id,) = committed
+    return agent, target, artifact_id
 
 
 @pytest.mark.parametrize(
     ("reference", "code"),
     (
         ({"path": "config.yaml"}, None),
-        # A result that is not a file_read, and a path this run never read.
-        ({"result_ref": result_ref("load-1")}, "result_ref_invalid"),
-        ({"path": "other.yaml"}, "artifact_edit_binding_invalid"),
+        # A ref to no result; a path this run never read is read now.
+        ({"result_ref": result_ref("missing")}, "result_ref_invalid"),
+        ({"path": "other.yaml"}, None),
         (
             {"path": "config.yaml", "result_ref": result_ref("read")},
             "artifact_edit_binding_invalid",
@@ -930,19 +881,18 @@ async def test_edit_names_its_read_and_a_forged_reference_is_refused(
 ) -> None:
     provider = _EditWorkflowProvider(
         ({"old_text": "timeout: 30", "new_text": "timeout: 60"},),
-        save=False,
         reference=reference,
     )
-    agent, workspace = await _agent(tmp_path, provider)
+    agent, workspace = await _agent(tmp_path, provider, approval=_approve)
     (workspace / "config.yaml").write_text("timeout: 30\n", encoding="utf-8")
     (workspace / "other.yaml").write_text("timeout: 30\n", encoding="utf-8")
     try:
         result = await agent.run("Prepare the timeout edit")
         edit = _results(provider.requests[-1])["edit"]
         if code is None:
-            assert not edit.is_error and len(result.artifacts) == 1
+            assert not edit.is_error and len(result.artifact_deliveries) == 1
             return
-        assert edit.is_error and result.artifacts == ()
+        assert edit.is_error and result.artifact_deliveries == ()
         error = edit.output["error"]
         assert isinstance(error, Mapping)
         assert error["code"] == code
@@ -1176,13 +1126,8 @@ async def test_raw_edit_and_replacement_targets_fail_before_workspace_or_artifac
     provider = MockModelProvider(
         (
             _call(
-                "load-edit",
-                "toolbox_load",
-                {"tool_names": ["artifact_edit_text"]},
-            ),
-            _call(
                 "forged-edit",
-                "artifact_edit_text",
+                "file_edit",
                 {
                     "path": "config.yaml",
                     "revision": "sha256:" + "0" * 64,
@@ -1267,7 +1212,6 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
 ) -> None:
     provider = _EditWorkflowProvider(
         ({"old_text": "a", "new_text": "b", "expected_occurrences": 1},),
-        save=False,
     )
     agent, _workspace = await _agent(tmp_path, provider)
     embedded = agent._embedded
@@ -1282,7 +1226,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
     resource = (await agent.list_catalog_resources(source_id=source.id))[0]
     contracts = await embedded._execution_contract_reader(
         agent_id=agent.id,
-        capability_ids=("artifact.edit_text", "artifact.save_local"),
+        capability_ids=("artifact.file_edit", "artifact.save_local"),
         connector_binding_ids=(),
         model_route_ids=(provider.provider_id,),
     )
@@ -1312,7 +1256,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
         # A frozen session folder identity still grants a machine run nothing.
         allowed_source_ids=(source.id, cast(str, agent.session_source_id)),
         allowed_resource_ids=(resource.id,),
-        allowed_capability_ids=("artifact.edit_text", "artifact.save_local"),
+        allowed_capability_ids=("artifact.file_edit", "artifact.save_local"),
         allowed_access_modes=frozenset({AccessMode.NONE, AccessMode.READ}),
         allowed_operational_effects=frozenset(
             {OperationalEffect.NONE, OperationalEffect.CHANGE_INFRASTRUCTURE}
@@ -1348,9 +1292,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
     messages = (run.start_message(),)
     try:
         catalog = await embedded._capability_runtime.prepare_run(run)
-        assert "artifact_edit_text" not in {
-            entry.view.name for entry in catalog.entries
-        }
+        assert "file_edit" not in {entry.view.name for entry in catalog.entries}
         assert "artifact_save_local" not in {
             entry.view.name for entry in catalog.entries
         }
@@ -1364,7 +1306,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
             (
                 ToolCall(
                     id="machine-forged-edit",
-                    name="artifact_edit_text",
+                    name="file_edit",
                     arguments={
                         "binding": "forged",
                         "replacements": (

@@ -7,6 +7,12 @@ an unattended run has run (`daita run`, `Agent.run` without an approval
 handler) stores the new `one_shot` run origin, which 1.3.6 and earlier refuse
 to open: upgrade again rather than downgrading.
 
+- **One-call file edits.** `file_edit` replaces `artifact_edit_text` and the
+  `artifact_save_local` step: one call changes a local text file by exact
+  replacements, after one approval whose card shows the old and new text. It
+  is always offered with a session folder, with no `toolbox_load`, and accepts
+  a path without an earlier `file_read`. Edit artifacts made before this
+  release still publish with `artifact_save_local`.
 - **Scratchpad.** `data_query` can keep a complete result as a working DuckDB
   table with `save_as=<name>`: from one source's SQL, folder files
   (`path_pattern`), a join of several inputs, or other scratch tables.

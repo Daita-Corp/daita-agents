@@ -16,6 +16,7 @@ from ...artifacts.models import (
     MAX_DOCUMENT_BYTES,
     MAX_TEXT_EDIT_OPERATIONS,
     ArtifactAuthorship,
+    ArtifactDeliveryMode,
     ArtifactDraft,
     ArtifactError,
     ArtifactLocalFileBinding,
@@ -26,7 +27,6 @@ from ...artifacts.models import (
     ArtifactResultBinding,
     artifact_delivery_receipt_to_mapping,
     artifact_destination_to_mapping,
-    artifact_text_change_summary_to_mapping,
     canonical_artifact_filename,
 )
 from ...artifacts.renderers import (
@@ -163,10 +163,14 @@ ARTIFACT_CONVERT_CAPABILITY_ID = "artifact.convert"
 ARTIFACT_CONVERT_EXECUTOR_ID = "artifact.convert.executor"
 ARTIFACT_CONVERT_OUTPUT_KIND = "artifact.conversion"
 
+# Retired tool; its ID stays so earlier edit artifacts still publish and decode.
 ARTIFACT_EDIT_TEXT_CAPABILITY_ID = "artifact.edit_text"
-ARTIFACT_EDIT_TEXT_EXECUTOR_ID = "artifact.edit_text.executor"
-ARTIFACT_EDIT_TEXT_TOOL_NAME = "artifact_edit_text"
-ARTIFACT_EDIT_TEXT_OUTPUT_KIND = "artifact.text_edit"
+
+FILE_EDIT_CAPABILITY_ID = "artifact.file_edit"
+FILE_EDIT_EXECUTOR_ID = "artifact.file_edit.executor"
+FILE_EDIT_TOOL_NAME = "file_edit"
+# The approval card shows the replacements themselves up to this size.
+MAX_FILE_EDIT_REVIEW_BYTES = 64 * 1024
 
 ARTIFACT_SAVE_LOCAL_CAPABILITY_ID = "artifact.save_local"
 ARTIFACT_SAVE_LOCAL_EXECUTOR_ID = "artifact.save_local.executor"
@@ -827,13 +831,40 @@ class ArtifactConvertExecutor:
         )
 
 
-class ArtifactEditTextExecutor:
-    executor_id = ARTIFACT_EDIT_TEXT_EXECUTOR_ID
+FILE_EDIT_ARTIFACT_POLICY = ArtifactPolicy(
+    allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
+    allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
+    allowed_extensions=TEXT_EDIT_ALLOWED_EXTENSIONS,
+    artifact_required=True,
+    max_artifact_count=1,
+    max_bytes_per_artifact=MAX_TEXT_EDIT_BYTES,
+    max_total_bytes_per_call=MAX_TEXT_EDIT_BYTES,
+)
 
-    def __init__(self, workspace: LocalWorkspaceBackend) -> None:
+
+class FileEditExecutor:
+    """Edit one bound local text file: preview for approval, then replace it.
+
+    The edited text is committed as an artifact before the replacement, so the
+    receipt names exactly what was written. This executor is the one commit
+    caller besides the runtime: an effect cannot return an artifact draft.
+    """
+
+    executor_id = FILE_EDIT_EXECUTOR_ID
+
+    def __init__(
+        self,
+        workspace: LocalWorkspaceBackend,
+        artifacts: AgentHomeArtifactStore,
+        delivery: LocalArtifactDelivery,
+    ) -> None:
         self._workspace = workspace
+        self._artifacts = artifacts
+        self._delivery = delivery
 
-    async def execute(self, request: ToolExecution) -> ToolOutput:
+    async def _edit(
+        self, request: ToolExecution
+    ) -> tuple[ArtifactLocalFileBinding, bytes, str]:
         token = request.arguments["binding"]
         replacements = request.arguments["replacements"]
         assert isinstance(token, str)
@@ -850,47 +881,82 @@ class ArtifactEditTextExecutor:
                 item for item in replacements if isinstance(item, Mapping)
             ),
         )
-        summary = transformed.summary
         binding = ArtifactLocalFileBinding(
             workspace_id=observation.binding.workspace_id,
             relative_path=observation.binding.relative_path,
             original_physical_revision=observation.binding.physical_revision,
             observed_content_sha256=observation.content_sha256,
             source_byte_size=len(observation.content),
-            change_summary=summary,
+            change_summary=transformed.summary,
         )
-        filename = observation.binding.relative_path.rsplit("/", 1)[-1]
-        sensitivity = Sensitivity(self._workspace.sensitivity.value)
+        return binding, transformed.content, transformed.media_type
+
+    def _sensitivity(self, request: ToolExecution) -> Sensitivity:
+        return _resolved_sensitivity(
+            (
+                Sensitivity(self._workspace.sensitivity.value),
+                Sensitivity(request.request_sensitivity.value),
+            )
+        )
+
+    async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
+        binding, content, _media_type = await self._edit(request)
+        target = await self._delivery.preflight_bound_target(binding)
+        replacements = request.arguments["replacements"]
+        review = (
+            {"replacements": replacements}
+            if len(canonical_json(replacements).encode("utf-8"))
+            <= MAX_FILE_EDIT_REVIEW_BYTES
+            else {}
+        )
+        return FrozenJsonObject.from_mapping(
+            {
+                **target.to_dict(),
+                "sensitivity": self._sensitivity(request).value,
+                "result_sha256": "sha256:" + sha256(content).hexdigest(),
+                "result_byte_size": len(content),
+                **review,
+            }
+        )
+
+    async def execute(self, request: ToolExecution) -> ToolOutput:
+        binding, content, media_type = await self._edit(request)
+        approved = request.approved_preflight
+        if (
+            approved is None
+            or approved.get("result_sha256") != "sha256:" + sha256(content).hexdigest()
+        ):
+            raise ArtifactError(
+                "artifact_replacement_drift",
+                "The bound local file changed; read it again before editing.",
+            )
         draft = ArtifactDraft(
-            content=transformed.content,
-            suggested_filename=filename,
-            media_type=transformed.media_type,
-            sensitivity=sensitivity,
+            content=content,
+            suggested_filename=binding.relative_path.rsplit("/", 1)[-1],
+            media_type=media_type,
+            sensitivity=self._sensitivity(request),
             provenance=ArtifactProvenance(
                 authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
                 local_file_binding=binding,
             ),
         )
+        ref = await self._artifacts.commit(
+            draft,
+            FILE_EDIT_ARTIFACT_POLICY,
+            run_id=request.run_id,
+            conversation_id=request.conversation_id or request.run_id,
+            call_id=request.call_id,
+            capability_id=FILE_EDIT_CAPABILITY_ID,
+            caller_principal_id=request.caller_principal_id,
+        )
+        receipt = await self._delivery.save_committed(
+            run_id=request.run_id,
+            artifact_id=ref.artifact_id,
+            mode=ArtifactDeliveryMode.REPLACE_BOUND_FILE.value,
+        )
         return ToolOutput(
-            kind=ARTIFACT_EDIT_TEXT_OUTPUT_KIND,
-            data={
-                "relative_path": binding.relative_path,
-                "qualified_path": observation.qualified_path,
-                "filename": filename,
-                "original_physical_revision": binding.original_physical_revision,
-                "observed_content_sha256": binding.observed_content_sha256,
-                "source_byte_size": binding.source_byte_size,
-                "result_byte_size": len(transformed.content),
-                "change_summary": artifact_text_change_summary_to_mapping(summary),
-            },
-            artifact=draft,
-            sensitivity=ModelSensitivity(self._workspace.sensitivity.value),
-            sensitivity_provenance={
-                "authority": "local_workspace_binding",
-                "workspace_id": binding.workspace_id,
-                "relative_paths": (binding.relative_path,),
-                "physical_revisions": (binding.original_physical_revision,),
-            },
+            kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
+            data=artifact_delivery_receipt_to_mapping(receipt),
         )
 
 
@@ -1044,7 +1110,7 @@ def artifact_declarations(
     include_local_delivery = delivery is not None
     declarations = artifact_capability_declarations(
         include_local_delivery=include_local_delivery,
-        include_local_edit=workspace is not None,
+        include_local_edit=workspace is not None and delivery is not None,
     )
     delivery_executors: tuple[Executor, ...] = ()
     if delivery is not None:
@@ -1061,7 +1127,11 @@ def artifact_declarations(
             ArtifactListExecutor(artifacts),
             ArtifactReadExecutor(artifacts),
             ArtifactConvertExecutor(artifacts),
-            *((ArtifactEditTextExecutor(workspace),) if workspace is not None else ()),
+            *(
+                (FileEditExecutor(workspace, artifacts, delivery),)
+                if workspace is not None and delivery is not None
+                else ()
+            ),
             *delivery_executors,
         ),
         tool_views=declarations.tool_views,
@@ -1425,14 +1495,15 @@ def artifact_capability_declarations(
             max_total_bytes_per_call=MAX_CSV_BYTES,
         ),
     )
-    artifact_edit_text = Capability(
-        id=ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
+    file_edit = Capability(
+        id=FILE_EDIT_CAPABILITY_ID,
         description=(
-            "Apply one bounded ordered exact UTF-8 text replacement family to a "
-            "file read earlier in this run with file_read, named by that result's "
-            "result_ref or by its path, and commit the complete result as an "
-            "internal artifact without changing the local file. "
-            "expected_occurrences defaults to 1."
+            "Change a local UTF-8 text file by exact text replacements, applied in "
+            "order. Name the file by path, or by the result_ref of a file_read in "
+            "this run to edit exactly the version you read. Each old_text must "
+            "occur expected_occurrences times (default 1). The person approves the "
+            "change before the file is replaced; if the file changed since, read "
+            "it again rather than retrying."
         ),
         input_schema={
             "type": "object",
@@ -1441,13 +1512,13 @@ def artifact_capability_declarations(
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "description": "The file_read result, like r3.",
+                    "description": "A file_read result of this file, like r3.",
                 },
                 "path": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 4096,
-                    "description": "Or the path of the latest file_read of the file.",
+                    "description": "Or the file's path.",
                 },
                 "replacements": {
                     "type": "array",
@@ -1479,42 +1550,11 @@ def artifact_capability_declarations(
             "required": ["replacements"],
             "additionalProperties": False,
         },
-        output_kind=ARTIFACT_EDIT_TEXT_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "relative_path": {"type": "string"},
-                "qualified_path": {"type": "string"},
-                "filename": {"type": "string"},
-                "original_physical_revision": {"type": "string"},
-                "observed_content_sha256": {"type": "string"},
-                "source_byte_size": {"type": "integer", "minimum": 0},
-                "result_byte_size": {"type": "integer", "minimum": 0},
-                "change_summary": _change_summary_schema(),
-            },
-            "required": [
-                "relative_path",
-                "qualified_path",
-                "filename",
-                "original_physical_revision",
-                "observed_content_sha256",
-                "source_byte_size",
-                "result_byte_size",
-                "change_summary",
-            ],
-            "additionalProperties": False,
-        },
-        executor_id=ARTIFACT_EDIT_TEXT_EXECUTOR_ID,
-        artifact_policy=ArtifactPolicy(
-            allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
-            allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
-            allowed_extensions=TEXT_EDIT_ALLOWED_EXTENSIONS,
-            artifact_required=True,
-            max_artifact_count=1,
-            max_bytes_per_artifact=MAX_TEXT_EDIT_BYTES,
-            max_total_bytes_per_call=MAX_TEXT_EDIT_BYTES,
-        ),
-        access_mode=AccessMode.READ,
+        output_kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
+        output_schema=_receipt_schema(),
+        executor_id=FILE_EDIT_EXECUTOR_ID,
+        access_mode=AccessMode.NONE,
+        operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
         result_ref_arguments=("result_ref",),
     )
     save = Capability(
@@ -1588,7 +1628,7 @@ def artifact_capability_declarations(
         artifact_list,
         artifact_read,
         convert,
-        *((artifact_edit_text,) if include_local_edit else ()),
+        *((file_edit,) if include_local_edit else ()),
         *((save, set_location) if include_local_delivery else ()),
     )
     views = (
@@ -1665,19 +1705,16 @@ def artifact_capability_declarations(
         *(
             (
                 ToolView(
-                    name=ARTIFACT_EDIT_TEXT_TOOL_NAME,
-                    capability_id=artifact_edit_text.id,
-                    description=artifact_edit_text.description,
+                    name=FILE_EDIT_TOOL_NAME,
+                    capability_id=file_edit.id,
+                    description=file_edit.description,
                     presentation=ToolPresentation(
-                        toolbox_id=ToolboxId.ARTIFACTS,
-                        load_mode=ToolLoadMode.ON_DEMAND,
+                        toolbox_id=ToolboxId.FILES,
+                        load_mode=ToolLoadMode.PINNED,
                         text_trust=ToolTextTrust.CODE,
-                        summary="Prepare a bounded exact UTF-8 local-file edit artifact.",
-                        when_to_use=(
-                            "Use only on a file read with file_read in this run; "
-                            "then use artifact_save_local in replace_bound_file mode."
-                        ),
-                        keywords=("artifact", "edit", "text", "replace", "workspace"),
+                        summary="Change a local text file by exact replacements, with approval.",
+                        when_to_use="Use to change, fix or update a local text file.",
+                        keywords=("file", "edit", "text", "replace", "change"),
                     ),
                 ),
             )
@@ -1741,7 +1778,7 @@ _ARTIFACT_PRODUCER_CAPABILITIES = frozenset(
         ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
         RESULT_SNAPSHOT_CAPABILITY_ID,
         ARTIFACT_CONVERT_CAPABILITY_ID,
-        ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
+        FILE_EDIT_CAPABILITY_ID,
     }
 )
 _BASE_ARTIFACT_CAPABILITIES = frozenset(
@@ -1757,8 +1794,8 @@ _BASE_ARTIFACT_CAPABILITIES = frozenset(
 _LOCAL_DELIVERY_CAPABILITIES = frozenset(
     {ARTIFACT_SAVE_LOCAL_CAPABILITY_ID, ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID}
 )
-LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset({ARTIFACT_EDIT_TEXT_CAPABILITY_ID})
-LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS = frozenset({ARTIFACT_EDIT_TEXT_EXECUTOR_ID})
+LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset({FILE_EDIT_CAPABILITY_ID})
+LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS = frozenset({FILE_EDIT_EXECUTOR_ID})
 
 
 class ArtifactDomainCatalog(SourceScopeCatalog, Protocol):
@@ -1865,15 +1902,14 @@ class ArtifactCapabilityDomain:
         expected_ids = _BASE_ARTIFACT_CAPABILITIES
         if delivery is not None:
             expected_ids |= _LOCAL_DELIVERY_CAPABILITIES
-        if workspace is not None:
+        local_edit = workspace is not None and delivery is not None
+        if local_edit:
             expected_ids |= LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS
         if declared_ids != expected_ids:
             raise ValueError("artifact domain requires its exact capabilities")
         if bool(declared_ids & _LOCAL_DELIVERY_CAPABILITIES) != (delivery is not None):
             raise ValueError("artifact local delivery composition is inconsistent")
-        if bool(declared_ids & LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS) != (
-            workspace is not None
-        ):
+        if bool(declared_ids & LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS) != local_edit:
             raise ValueError("artifact local edit composition is inconsistent")
         self._declarations = declarations
         self._catalog = catalog
@@ -1980,7 +2016,7 @@ class ArtifactCapabilityDomain:
                 request_sensitivity=request_sensitivity,
             )
         del request_sensitivity
-        if capability.id == ARTIFACT_EDIT_TEXT_CAPABILITY_ID:
+        if capability.id == FILE_EDIT_CAPABILITY_ID:
             if (
                 self._workspace is None
                 or run.origin not in USER_ORIGINS
@@ -2366,13 +2402,17 @@ class ArtifactCapabilityDomain:
     async def _read_binding(
         self, run: RunInput, arguments: Mapping[str, object]
     ) -> str:
-        """Return the binding of the earlier file_read the edit names."""
+        """Return the binding of the file_read the edit names, or of a fresh read.
+
+        A path with no earlier read in this run is read now; exact anchors and
+        their expected counts guard the edit, and the approval rechecks drift.
+        """
 
         call_id, path = arguments.get("result_ref"), arguments.get("path")
         if (call_id is None) == (path is None):
             raise CapabilityInputError(
                 "artifact_edit_binding_invalid",
-                "Name the earlier file_read by result_ref or by path, not both.",
+                "Name the file by result_ref or by path, not both.",
             )
         transcript = await self._transcripts.load(run.id)
         bindings = [
@@ -2390,13 +2430,26 @@ class ArtifactCapabilityDomain:
                 else path in (data.get("path"), data.get("qualified_path"))
             )
         ]
-        if not bindings:
+        if bindings:
+            return cast(str, bindings[-1])
+        if not isinstance(path, str):
             raise CapabilityInputError(
                 "artifact_edit_binding_invalid",
-                "No editable file_read of that file exists in this run; read it "
-                "with file_read first.",
+                "That result_ref is not a file_read of an editable file in this run.",
             )
-        return cast(str, bindings[-1])
+        assert self._workspace is not None
+        try:
+            # Refuse a format before reading it: a fresh read of a PDF parses it.
+            text_edit_media_type(path)
+            return (await self._workspace.read(run_id=run.id, path=path)).binding
+        except ArtifactError as error:
+            raise CapabilityInputError(
+                error.code, error.message, error.details
+            ) from error
+        except LocalWorkspaceError as error:
+            raise CapabilityInputError(
+                error.code, error.message, error.details
+            ) from error
 
     async def _prepare_result_snapshot(
         self,
@@ -2578,6 +2631,14 @@ class ArtifactCapabilityDomain:
         execution: ToolExecution,
         fingerprint: FrozenJsonObject,
     ) -> SideEffectPlan:
+        if capability.id == FILE_EDIT_CAPABILITY_ID:
+            assert self._delivery is not None
+            return SideEffectPlan(
+                approval_arguments=fingerprint,
+                approval_reason=self._delivery.approval_prompt_for_bound_replacement(
+                    fingerprint
+                ),
+            )
         if capability.id == ARTIFACT_SAVE_LOCAL_CAPABILITY_ID:
             if fingerprint.get("mode") == "replace_bound_file":
                 assert self._delivery is not None
@@ -2714,32 +2775,7 @@ class ArtifactCapabilityDomain:
                 )
             return
         if draft.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA:
-            if capability.id == ARTIFACT_EDIT_TEXT_CAPABILITY_ID:
-                local_binding = draft.provenance.local_file_binding
-                valid = (
-                    local_binding is not None
-                    and output.data.get("relative_path") == local_binding.relative_path
-                    and isinstance(output.data.get("qualified_path"), str)
-                    and output.data.get("filename") == draft.suggested_filename
-                    and output.data.get("original_physical_revision")
-                    == local_binding.original_physical_revision
-                    and output.data.get("observed_content_sha256")
-                    == local_binding.observed_content_sha256
-                    and output.data.get("source_byte_size")
-                    == local_binding.source_byte_size
-                    and output.data.get("result_byte_size") == len(draft.content)
-                    and output.data.get("change_summary")
-                    == FrozenJsonObject.from_mapping(
-                        artifact_text_change_summary_to_mapping(
-                            local_binding.change_summary
-                        )
-                    )
-                )
-                if not valid:
-                    raise ToolOutputValidationError(
-                        "artifact edit summary differs from its execution provenance"
-                    )
-            elif capability.id == ARTIFACT_CREATE_TABULAR_CAPABILITY_ID:
+            if capability.id == ARTIFACT_CREATE_TABULAR_CAPABILITY_ID:
                 format_name = output.data.get("format")
                 expected_media_type = (
                     {
@@ -2787,8 +2823,6 @@ class ArtifactCapabilityDomain:
         draft: ArtifactDraft,
     ) -> ArtifactDraft:
         provenance = draft.provenance
-        if capability.id == ARTIFACT_EDIT_TEXT_CAPABILITY_ID:
-            return self._bind_local_edit(run, arguments, draft)
         if provenance.authorship is ArtifactAuthorship.VALIDATED_TOOL_RESULT:
             if capability.id != RESULT_SNAPSHOT_CAPABILITY_ID:
                 raise ToolOutputValidationError(
@@ -2880,46 +2914,6 @@ class ArtifactCapabilityDomain:
                 resource_bindings=tuple(bindings[key] for key in sorted(bindings)),
             ),
         )
-
-    def _bind_local_edit(
-        self,
-        run: RunInput,
-        arguments: Mapping[str, object],
-        draft: ArtifactDraft,
-    ) -> ArtifactDraft:
-        if (
-            self._workspace is None
-            or run.origin not in USER_ORIGINS
-            or run.execution_scope is not None
-        ):
-            raise ToolOutputValidationError(
-                "artifact local edit lacks local-file authority"
-            )
-        token = arguments.get("binding")
-        if not isinstance(token, str):
-            raise ToolOutputValidationError(
-                "artifact local edit binding is unavailable"
-            )
-        authenticated = self._workspace.authenticate_file_binding(
-            run_id=run.id,
-            token=token,
-        )
-        binding = draft.provenance.local_file_binding
-        if (
-            binding is None
-            or not self._workspace.authorizes_anchor(binding.workspace_id)
-            or binding.workspace_id != authenticated.workspace_id
-            or binding.relative_path != authenticated.relative_path
-            or binding.original_physical_revision != authenticated.physical_revision
-            or binding.source_byte_size != authenticated.size_bytes
-            or draft.suggested_filename
-            != authenticated.relative_path.rsplit("/", 1)[-1]
-            or draft.sensitivity is not Sensitivity(self._workspace.sensitivity.value)
-        ):
-            raise ToolOutputValidationError(
-                "artifact local edit differs from its authenticated source binding"
-            )
-        return draft
 
     async def _bind_conversion(
         self,
@@ -3143,27 +3137,6 @@ def _receipt_schema() -> dict[str, object]:
             name: {"type": kind} for name, kind in {**types, **optional_types}.items()
         },
         "required": list(types),
-        "additionalProperties": False,
-    }
-
-
-def _change_summary_schema() -> dict[str, object]:
-    integer_names = (
-        "operation_count",
-        "replacement_count",
-        "insertion_count",
-        "deletion_count",
-        "occurrence_count",
-        "bytes_removed",
-        "bytes_added",
-    )
-    return {
-        "type": "object",
-        "properties": {
-            **{name: {"type": "integer", "minimum": 0} for name in integer_names},
-            "description": {"type": "string"},
-        },
-        "required": [*integer_names, "description"],
         "additionalProperties": False,
     }
 

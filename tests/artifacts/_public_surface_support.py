@@ -59,7 +59,8 @@ from tests.support.workspace import workspace_for
 def _profile(provider: MockModelProvider) -> ModelProfile:
     return ModelProfile(
         id=provider.provider_id,
-        context_window_tokens=32_000,
+        # Room for every pinned tool plus a few full tool results.
+        context_window_tokens=64_000,
         max_output_tokens=2_000,
         supports_tools=True,
         supports_parallel_tools=True,

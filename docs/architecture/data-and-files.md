@@ -635,13 +635,19 @@ be fetched outside PyPI, and the worker loads no extensions.
   Limits: 64 MiB a file, 20 pages, 40,000 characters a call and 10,000 a page,
   20 s of parsing. An encrypted PDF opens only without a password.
 
-`artifact_edit_text` names an earlier session-folder `file_read` of this run by
-its `result_ref` or path; the artifact domain takes that read's authenticated
-binding from the transcript, so the model never copies it. That capability commits a complete replacement artifact
-without changing the local file. `artifact_save_local` requires exact approval,
-revalidates the unchanged bound file, and atomically publishes the artifact.
-Drift requires a fresh read and edit. Attached folders are read-only sources:
-their reads carry no edit binding.
+`file_edit` names its file by path or by the `result_ref` of an earlier
+session-folder `file_read` of this run; the artifact domain takes that read's
+authenticated binding from the transcript, or reads the path when nothing was
+read, so the model never copies a binding. Its preflight computes the edit and
+checks the target; the approval card shows the replacements. After approval its
+executor commits the result as an artifact and calls the bound replacement in
+`LocalArtifactDelivery`, which revalidates the unchanged file and atomically
+publishes it. That executor is the one artifact commit caller besides the
+runtime: an effect cannot return an artifact draft. Drift requires a fresh read
+and edit. Attached folders are read-only sources: their reads carry no edit
+binding. Artifacts committed by the retired `artifact_edit_text`
+(`artifact.edit_text`) still publish through `artifact_save_local` in
+`replace_bound_file` mode.
 
 The artifact store is the sole storage boundary for committed artifact bytes
 and manifests. `ArtifactByteStorage` supplies only exclusive publication,

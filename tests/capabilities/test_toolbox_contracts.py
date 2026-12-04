@@ -193,6 +193,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             "catalog_search",
             "data_query",
             "delivery_list",
+            "file_edit",
             "file_read",
             "file_search",
             "ask_user",
@@ -225,7 +226,6 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             is ToolboxId.ARTIFACTS
         } == {
             "artifact_create",
-            "artifact_edit_text",
             "artifact_list",
             "artifact_read",
             "artifact_save_local",
@@ -235,7 +235,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             name
             for name in registry.tool_names
             if registry.resolve_tool(name)[0].presentation.toolbox_id is ToolboxId.FILES
-        } == {"file_read", "file_search"}
+        } == {"file_edit", "file_read", "file_search"}
         # Profile graphs keep internal capabilities only; data_query profiles.
         assert not any(
             registry.resolve_tool(name)[1].id.startswith("jobs.data_profile.")
@@ -319,7 +319,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         ("artifact_create", "routine_save"),
         ("routine_save", "artifact_create"),
         ("skill_save", "artifact_create"),
-        ("memory_set", "artifact_edit_text"),
+        ("memory_set", "artifact_save_local"),
     ],
 )
 async def test_contract_schema_survives_replacement_in_real_request(

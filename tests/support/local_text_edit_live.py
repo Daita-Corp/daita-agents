@@ -25,7 +25,7 @@ from daita import (
 )
 from daita._json import canonical_json
 from daita.artifacts.models import ArtifactDeliveryMode, ArtifactDeliveryOutcome
-from daita.llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
+from daita.llm.models import ModelProfile, ToolCall, ToolResultBlock
 from daita.llm.protocols import ManagedModelProvider
 from daita.loop.models import (
     LoopExitKind,
@@ -241,33 +241,18 @@ async def run_live_text_edit_scenario(
     assert _MARKER in result.final_text
 
     exchanges = _successful_exchanges(evidence)
-    workflow = tuple(
-        item
-        for item in exchanges
-        if item[0].name in {"file_read", "artifact_edit_text", "artifact_save_local"}
-    )
-    assert tuple(call.name for call, _block in workflow) == (
-        "file_read",
-        "artifact_edit_text",
-        "artifact_save_local",
-    )
-    (read_call, read_result), (edit_call, edit_result), (save_call, save_result) = (
-        workflow
-    )
-
-    read_data = _mapping(read_result.output.get("data"), "file_read data")
-    binding = read_data.get("binding")
-    assert isinstance(binding, str) and binding
-    assert read_call.arguments["path"] == _RELATIVE_PATH
-    assert set(read_call.arguments) <= {"source_id", "path", "position"}
-    assert read_call.arguments.get("position") in {None, "start"}
-    # The edit names its read; the binding never passes through the model.
+    edits = tuple(item for item in exchanges if item[0].name == "file_edit")
+    assert len(edits) == 1
+    ((edit_call, edit_result),) = edits
+    # The edit names a file_read result or the path; the binding never passes
+    # through the model, and reading first is the model's choice.
     reference = set(edit_call.arguments) - {"replacements"}
     assert reference in ({"result_ref"}, {"path"}), edit_call.arguments
     if reference == {"path"}:
         assert edit_call.arguments["path"] == _RELATIVE_PATH
     else:
-        assert edit_call.arguments["result_ref"] == read_call.id
+        reads = {call.id for call, _block in exchanges if call.name == "file_read"}
+        assert edit_call.arguments["result_ref"] in reads
     assert not {
         "binding",
         "revision",
@@ -276,58 +261,27 @@ async def run_live_text_edit_scenario(
         "bytes",
     } & set(edit_call.arguments)
 
-    artifact = _mapping(edit_result.output.get("artifact"), "edit artifact")
-    artifact_id = artifact.get("artifact_id")
-    assert isinstance(artifact_id, str) and artifact_id
-    assert dict(save_call.arguments) == {
-        "artifact_id": artifact_id,
-        "mode": "replace_bound_file",
-    }
-    assert edit_result.sensitivity is ModelSensitivity.INTERNAL
-    assert edit_result.sensitivity_provenance["authority"] == (
-        "local_workspace_binding"
-    )
-
     assert len(approvals) == 1
     assert content_at_approval == [_ORIGINAL_CONTENT]
     approval = approvals[0]
-    assert approval.call_id == save_call.id
-    assert approval.tool_name == "artifact_save_local"
-    assert approval.arguments["artifact_id"] == artifact_id
+    assert approval.call_id == edit_call.id
+    assert approval.tool_name == "file_edit"
     assert approval.arguments["mode"] == "replace_bound_file"
     assert approval.arguments["relative_path"] == _RELATIVE_PATH
     assert isinstance(approval.arguments.get("change_summary"), Mapping)
 
     assert target.read_text(encoding="utf-8") == _EXPECTED_CONTENT
-    assert len(result.artifacts) == 1
-    committed = result.artifacts[0]
-    assert committed.artifact_id == artifact_id
-    local_binding = committed.provenance.local_file_binding
-    assert local_binding is not None
-    assert local_binding.workspace_id.startswith("workspace:sha256:")
-    assert local_binding.relative_path == _RELATIVE_PATH
-    assert local_binding.change_summary.operation_count == 1
-
     assert len(result.artifact_deliveries) == 1
     receipt = result.artifact_deliveries[0]
-    assert receipt.artifact_id == artifact_id
     assert receipt.mode is ArtifactDeliveryMode.REPLACE_BOUND_FILE
     assert receipt.outcome is ArtifactDeliveryOutcome.SUCCEEDED
-    assert receipt.workspace_id == local_binding.workspace_id
-    assert receipt.relative_path == local_binding.relative_path
-    assert receipt.prior_physical_revision == local_binding.original_physical_revision
+    assert receipt.relative_path == _RELATIVE_PATH
+    assert receipt.workspace_id is not None
+    assert receipt.workspace_id.startswith("workspace:sha256:")
     assert receipt.result_physical_revision is not None
-    save_data = _mapping(save_result.output.get("data"), "save receipt")
-    assert save_data["artifact_id"] == artifact_id
-    assert save_data["mode"] == "replace_bound_file"
-    assert save_data["outcome"] == "succeeded"
-
-    loaded: set[str] = set()
-    for call, _block in exchanges:
-        tool_names = call.arguments.get("tool_names")
-        if call.name == "toolbox_load" and isinstance(tool_names, (tuple, list)):
-            loaded.update(item for item in tool_names if isinstance(item, str))
-    assert {"artifact_edit_text", "artifact_save_local"} <= loaded
+    edit_data = _mapping(edit_result.output.get("data"), "edit receipt")
+    assert edit_data["artifact_id"] == receipt.artifact_id
+    assert edit_data["outcome"] == "succeeded"
     assert str(workspace.root) not in repr(transcript)
     assert str(workspace.root) not in approval.reason
     assert str(workspace.root) not in (approval.render_arguments_for_review() or "")

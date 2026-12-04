@@ -54,8 +54,6 @@ from .domains.data.controller import (
 from .domains.data.export_capabilities import (
     ARTIFACT_CONVERT_CAPABILITY_ID,
     ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-    ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
-    ARTIFACT_EDIT_TEXT_TOOL_NAME,
     ARTIFACT_LIST_CAPABILITY_ID,
     ARTIFACT_READ_CAPABILITY_ID,
     ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
@@ -2550,7 +2548,6 @@ def _tool_guidance(
             DOCUMENT_CREATE_CAPABILITY_ID,
             ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
             ARTIFACT_CONVERT_CAPABILITY_ID,
-            ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
             ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
         }
     )
@@ -2795,18 +2792,6 @@ def _tool_guidance(
                 "(its approval card asks the person for any key; never ask in chat)",
             )
         )
-    if (
-        ARTIFACT_EDIT_TEXT_CAPABILITY_ID in candidates
-        and ARTIFACT_EDIT_TEXT_CAPABILITY_ID not in capability_ids
-    ):
-        # On demand, so named here for a plain "change this file" to reach it.
-        instructions.append(
-            reference(
-                ARTIFACT_EDIT_TEXT_CAPABILITY_ID,
-                ARTIFACT_EDIT_TEXT_TOOL_NAME,
-                "changing a local text file and saving it back with approval",
-            )
-        )
     if capability_ids & {"routines.create", "routines.update"}:
         instructions.append(
             "Routines cannot ask for approval while they run, so a write in "
@@ -2816,33 +2801,6 @@ def _tool_guidance(
         instructions.append(
             "Jobs belong to this agent; job_inspect shows a job's checklist, "
             "question and stored result."
-        )
-    if ARTIFACT_EDIT_TEXT_CAPABILITY_ID in capability_ids:
-        instructions.append(
-            "Local text edits are artifact-backed: read the exact target with "
-            "file_read, then name that read in artifact_edit_text by its result_ref "
-            "or path. Bound publication requires the save capability with "
-            "mode=replace_bound_file and only the "
-            "committed edit artifact_id. The edit tool prepares an internal complete "
-            "replacement and never changes the source file. Only the final save call "
-            "requests one approval, rechecks drift, and may atomically replace the "
-            "unchanged bound file. Never provide a revision, destination, filename, "
-            "or raw bytes to either edit preparation or bound replacement; after "
-            "drift, re-read instead of retrying, merging, or rebasing."
-        )
-        instructions.extend(
-            (
-                reference(
-                    TEXT_READ_CAPABILITY_ID,
-                    "file_read",
-                    "reading the bound edit target",
-                ),
-                reference(
-                    ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-                    "artifact_save_local",
-                    "publishing the bound edit",
-                ),
-            )
         )
     if artifact_destinations and (
         artifact_tools_available or artifact_default_tool_available
@@ -2887,7 +2845,7 @@ def _tool_guidance(
                     "the user explicitly asks to download it or save it to a folder. "
                     'Then use mode="create_new" and destination_id="default" unless '
                     "another projected destination was selected; one call per requested "
-                    "artifact. Bound edits instead use mode=replace_bound_file."
+                    "artifact."
                 )
             else:
                 instructions.append(

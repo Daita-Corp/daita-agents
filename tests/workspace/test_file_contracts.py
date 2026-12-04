@@ -22,9 +22,9 @@ from daita.domains.data import (
     TEXT_READ_EXECUTOR_ID,
 )
 from daita.domains.data.export_capabilities import (
-    ARTIFACT_EDIT_TEXT_TOOL_NAME,
     ARTIFACT_SAVE_LOCAL_EXECUTOR_ID,
     ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID,
+    FILE_EDIT_TOOL_NAME,
     LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS,
     LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS,
 )
@@ -346,7 +346,7 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
             _call("forged-file-read", "file_read", {"path": "secret.txt"}),
             _call(
                 "forged-file-edit",
-                ARTIFACT_EDIT_TEXT_TOOL_NAME,
+                FILE_EDIT_TOOL_NAME,
                 {
                     "binding": "forged",
                     "replacements": [
@@ -373,7 +373,7 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
         embedded = hosted._embedded
         assert "file_search" not in embedded._capabilities.tool_names
         assert "file_read" not in embedded._capabilities.tool_names
-        assert ARTIFACT_EDIT_TEXT_TOOL_NAME not in embedded._capabilities.tool_names
+        assert FILE_EDIT_TOOL_NAME not in embedded._capabilities.tool_names
         assert "artifact_save_local" not in embedded._capabilities.tool_names
         assert embedded._workspace_backend is None
         assert embedded._artifact_delivery is None
