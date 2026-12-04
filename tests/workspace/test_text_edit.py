@@ -315,8 +315,13 @@ async def test_public_read_edit_approval_save_is_one_bound_atomic_workflow(
         assert approvals[0].arguments["relative_path"] == "config.yaml"
         assert approvals[0].arguments["sensitivity"] == "internal"
         # The card shows the exact text that changes.
-        (shown,) = approvals[0].arguments["replacements"]
-        assert (shown["old_text"], shown["new_text"]) == ("timeout: 30", "timeout: 60")
+        shown = approvals[0].arguments["replacements"]
+        assert isinstance(shown, tuple) and len(shown) == 1
+        assert isinstance(shown[0], Mapping)
+        assert (shown[0]["old_text"], shown[0]["new_text"]) == (
+            "timeout: 30",
+            "timeout: 60",
+        )
         review = approvals[0].render_arguments_for_review()
         assert isinstance(review, str)
         assert str(workspace) not in review
