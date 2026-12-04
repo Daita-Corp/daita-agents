@@ -734,6 +734,9 @@ assert any(item.startswith("textual") for item in requirements)
 assert not any(item.startswith("prompt-toolkit") for item in requirements)
 assert any(item.startswith("rich") for item in requirements)
 assert any(item.startswith("XlsxWriter") for item in requirements)
+assert any(item.startswith("openpyxl") for item in requirements)
+assert any(item.startswith("pypdf") for item in requirements)
+assert any(item.startswith("defusedxml") for item in requirements)
 """
         _run(
             [

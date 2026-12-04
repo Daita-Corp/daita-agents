@@ -23,6 +23,19 @@ to open: upgrade again rather than downgrading.
   need no approval. Keep anything that matters as an artifact. A new source
   can no longer be named `scratchpad`. No home migration: scratchpad files are
   disposable and an unreadable one is deleted.
+- **Excel workbooks and PDFs in folder sources.** `data_query` reads an
+  `.xlsx` sheet as a table: `path_pattern` `book.xlsx#Sheet`, or
+  `*.xlsx#Sheet` for that sheet across workbooks, in a query, a join input or
+  a `save_as`. `catalog_describe` on a workbook lists its sheets and columns.
+  Formulas give their stored results and are never evaluated; the first
+  non-blank row is the header. `file_read` reads a PDF's text page by page,
+  each page marked with its number, `page=N` to start at a page; there is no
+  OCR, and a scanned page says it has no text layer. Workbooks and PDFs are
+  parsed only inside the private file-query worker, with workbook XML through
+  defusedxml. Limits: 64 MiB a file; 512 columns a sheet and 2,000,000 cells a
+  call; 20 pages and 40,000 characters a PDF read. `.xls` workbooks are not
+  supported. openpyxl, pypdf and defusedxml are new default dependencies.
+  Attached folders now catalog `.xlsx` and `.pdf` files; no home migration.
 - **Python artifacts name their sources.** An artifact saved by
   `python_execute` now records the source tables behind the reads, results and
   artifacts its run used, scratch tables included, so it keeps its scope when

@@ -449,6 +449,9 @@ for module in (
     "rich",
     "sqlglot",
     "xlsxwriter",
+    "openpyxl",
+    "pypdf",
+    "defusedxml",
 ):
     importlib.import_module(module)
 """

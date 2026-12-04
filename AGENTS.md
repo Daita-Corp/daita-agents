@@ -517,7 +517,8 @@ daita
 
 Default production dependencies are `openai`, `anthropic`, `botocore`, `google-genai`,
 `asyncpg`, `sqlglot`, `keyring`, `rich`, `textual`, `XlsxWriter`, `httpx`,
-`httpx2`, exact `mcp==2.2.0` and exact `duckdb==1.5.5`; `pyproject.toml` is the
+`httpx2`, exact `mcp==2.2.0`, exact `duckdb==1.5.5`, and `openpyxl`, `pypdf` and
+`defusedxml` for reading workbooks and PDFs; `pyproject.toml` is the
 authoritative list. `dev` supplies test and quality tools; `analysis` supplies
 the pinned scientific runtime for native macOS ARM64 computation. Managed
 installation includes `analysis`; a source checkout uses
@@ -525,7 +526,8 @@ installation includes `analysis`; a source checkout uses
 
 All of these are imported lazily at the boundary that first needs them
 (invariant 11): provider SDKs at client construction, the MCP SDK and `httpx2`
-when an MCP client is created, XlsxWriter only in the XLSX renderer. Use
+when an MCP client is created, XlsxWriter only in the XLSX renderer, and
+openpyxl, defusedxml and pypdf only inside the private file-query worker. Use
 `if TYPE_CHECKING:` for type-only imports.
 
 A missing or damaged production dependency raises a normalized `ImportError`

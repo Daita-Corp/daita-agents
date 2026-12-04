@@ -1014,10 +1014,10 @@ class DataCapabilityDomain:
                     "path_invalid",
                     "File read requires exactly one path or cursor.",
                 )
-            if has_cursor and "position" in arguments:
+            if has_cursor and ("position" in arguments or "page" in arguments):
                 raise CapabilityInputError(
                     "cursor_invalid",
-                    "A file cursor cannot be combined with a position.",
+                    "A file cursor cannot be combined with a position or page.",
                 )
         if capability.id == PATH_QUERY_CAPABILITY_ID:
             try:

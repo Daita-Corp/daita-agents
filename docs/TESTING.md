@@ -21,6 +21,10 @@ unit/integration directory hierarchy.
   source when asked about now, and nets three sources (two databases and a
   folder) whose rows are too many for one join call. Whether it reached the answer through the
   scratchpad is recorded per case, as a rate, not asserted.
+  `tests/data/folder/test_workbooks_and_pdfs.py` covers `.xlsx` sheets and PDF
+  pages in folder sources; `tests/live/data/test_model_documents.py`, gated by
+  `DAITA_RUN_LIVE_DOCUMENTS=1`, checks that a real model joins two sheets of a
+  workbook and finds a figure on a PDF page.
 - `tests/artifacts`, `jobs`, `routines`, and `distribution` cover durable work
   and outputs.
 - `tests/memory`, `skills`, `semantics`, `learning`, `storage`, `security`, and

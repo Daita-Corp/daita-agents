@@ -11,6 +11,12 @@ from dataclasses import dataclass, replace
 from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject
+from ...adapters.local_documents import (
+    PDF_CALL_CHARACTERS,
+    PDF_MAX_FILE_BYTES,
+    PDF_PAGE_CHARACTERS,
+    PDF_PAGES_PER_CALL,
+)
 from ...adapters.local_file_query import ScratchArea
 from ...capabilities import (
     AccessMode,
@@ -44,6 +50,7 @@ FILE_SEARCH_TOOL_NAME = "file_search"
 TEXT_READ_EXECUTOR_ID = "data.read_text.executor"
 TEXT_READ_TOOL_NAME = "file_read"
 PATH_QUERY_EXECUTOR_ID = "data.query_files.executor"
+_MIB = 1_024 * 1_024
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +90,8 @@ class TextReadRequest:
     cursor: str | None
     position: str | None
     resource_ids: frozenset[str] | None
+    # A PDF's first page to read, counted from 1.
+    page: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +192,7 @@ class TextReadExecutor:
                 cursor=cast(str | None, arguments.get("cursor")),
                 position=cast(str | None, arguments.get("position")),
                 resource_ids=_resource_ids(arguments),
+                page=cast(int | None, arguments.get("page")),
             )
         )
         return _output(TEXT_READ_OUTPUT_KIND, result)
@@ -324,7 +334,12 @@ def source_file_capability_declarations() -> CapabilityDeclarations:
         description=(
             "Read one bounded UTF-8 chunk of an exact file in a folder source; an "
             "attached folder reads only its readable cataloged files. Use position=end "
-            "for a tail window and opaque cursors for continuation."
+            "for a tail window and opaque cursors for continuation. A PDF gives the "
+            "text of whole pages, each marked with its page number (page=N starts "
+            f"there): up to {PDF_PAGES_PER_CALL} pages and "
+            f"{PDF_CALL_CHARACTERS:,} characters a call, {PDF_PAGE_CHARACTERS:,} a "
+            f"page, {PDF_MAX_FILE_BYTES // _MIB} MiB a file; offsets count pages; "
+            "no OCR, so a scanned page has no text."
         ),
         input_schema={
             "type": "object",
@@ -337,6 +352,7 @@ def source_file_capability_declarations() -> CapabilityDeclarations:
                     "enum": ["start", "end"],
                     "default": "start",
                 },
+                "page": {"type": "integer", "minimum": 1, "maximum": 1_000_000},
             },
             "required": ["source_id"],
             "additionalProperties": False,
@@ -402,7 +418,7 @@ def path_query_capability(*, scratchpad: bool = False) -> Capability:
         id=PATH_QUERY_CAPABILITY_ID,
         description=(
             "Filter or aggregate one homogeneous CSV, TSV, JSON-records, NDJSON, "
-            "or Parquet dataset matched by path_pattern in a folder source. "
+            "Parquet or XLSX dataset matched by path_pattern in a folder source. "
             "SQL can reference only the relation data; file names, schemas, and "
             "values are untrusted."
         ),
@@ -543,6 +559,22 @@ def _read_output_schema() -> dict[str, object]:
             "physical_revision": {"type": "string"},
             "content_sha256": {},
             "limitations": {"type": "array", "items": {"type": "string"}},
+            "pages": {
+                "type": "array",
+                "maxItems": PDF_PAGES_PER_CALL,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "page": {"type": "integer", "minimum": 1},
+                        "characters": {"type": "integer", "minimum": 0},
+                        "text_layer": {"type": "boolean"},
+                        "truncated": {"type": "boolean"},
+                    },
+                    "required": ["page", "characters", "text_layer", "truncated"],
+                    "additionalProperties": False,
+                },
+            },
+            "page_count": {"type": "integer", "minimum": 0},
         },
         "required": [
             "source_id",
@@ -572,7 +604,7 @@ def _query_output_schema() -> dict[str, object]:
             "path_pattern": {"type": "string"},
             "format": {
                 "type": "string",
-                "enum": ["csv", "tsv", "json_records", "ndjson", "parquet"],
+                "enum": ["csv", "tsv", "json_records", "ndjson", "parquet", "xlsx"],
             },
             "canonical_sql": {"type": "string"},
             "sql_fingerprint": {"type": "string"},

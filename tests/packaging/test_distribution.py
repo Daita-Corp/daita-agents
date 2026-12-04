@@ -113,6 +113,9 @@ def test_default_distribution_contains_every_supported_production_dependency():
         "sse-starlette>=3.4.5,<4.0.0",
         "anyio>=4.15.0,<5.0.0",
         "duckdb==1.5.5",
+        "openpyxl>=3.1.5,<4.0.0",
+        "pypdf>=6.14.2,<7.0.0",
+        "defusedxml>=0.7.1,<1.0.0",
     }
     assert set(project["optional-dependencies"]) == {"dev", "analysis"}
     assert set(project["optional-dependencies"]["analysis"]) == {
@@ -525,6 +528,9 @@ blocked = {
     "sqlglot",
     "uvicorn",
     "xlsxwriter",
+    "openpyxl",
+    "pypdf",
+    "defusedxml",
 }
 original = builtins.__import__
 
