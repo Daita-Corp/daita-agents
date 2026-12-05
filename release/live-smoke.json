@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:8df1876e0f4882cc81902541bc8abd715eb48520c9eb3de033461ed70c73f372",
+  "surface_digest": "sha256:bd41f030222fa6fe91ba02a4168999c84056216c560bf1d6cc5833ed92bb2b09",
   "recorded_on": "2026-12-05",
   "billing": "subscription",
   "cases": {
@@ -19,7 +19,7 @@
     "tests/live/jobs/test_jobs.py::test_live_job_asks_and_uses_the_answer": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_interrupted_by_a_restart_resumes_and_finishes": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_performs_one_approved_write": "passed",
-    "tests/live/jobs/test_jobs.py::test_live_two_part_analysis_job_delegates_and_delivers": "passed_on_rerun",
+    "tests/live/jobs/test_jobs.py::test_live_two_part_analysis_job_delegates_and_delivers": "passed",
     "tests/live/mcp/test_actions.py::test_live_research_and_honest_action_evidence[openai:gpt-5.6-terra-0-success]": "passed",
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",

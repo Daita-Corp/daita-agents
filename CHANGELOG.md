@@ -20,6 +20,10 @@ second version's link to the first.
   Secret-like names and private Daita state are refused, as for reads. A
   host's `downloads_directory` is now the Downloads folder the model is shown.
   The unused one-time export destinations are removed.
+- **Unknown object counts.** A source that has not been catalogued yet, such as
+  the session folder or a database whose first catalog sync is still running, is
+  listed in the prompt's source directory with an unknown object count instead of
+  0, which read as empty.
 - **One-call file edits.** `file_edit` replaces `artifact_edit_text` and the
   `artifact_save_local` step: one call changes a local text file by exact
   replacements, after one approval whose card shows the old and new text. It
