@@ -448,6 +448,9 @@ class CatalogDataView:
         extents: dict[str, tuple[int | None, bool]] = {}
         for source_id in source_ids:
             current = [sync for sync in syncs if sync.source_id == source_id]
+            if not current:
+                # Never catalogued is unknown, not empty.
+                continue
             if not any(sync.truncated for sync in current):
                 extents[source_id] = (sum(s.resource_count for s in current), False)
                 continue

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -92,6 +94,20 @@ async def test_the_directory_names_each_source_but_no_table(tmp_path: Path) -> N
     assert "catalog_partial" not in system
     for ranked in ("orders_east", "match_outcomes", "binding_status"):
         assert ranked not in system
+
+
+async def test_a_source_never_catalogued_has_an_unknown_count(tmp_path: Path) -> None:
+    agent, provider = await _agent(tmp_path, _stop())
+    try:
+        (agent.workspace.root / "README.md").write_text("notes\n", encoding="utf-8")
+        await agent.run("Hello.")
+    finally:
+        await agent.close()
+    # The session folder is never catalogued; a count of 0 would read as empty.
+    (entry,) = re.findall(
+        r'\{[^{}]*"label":"Working folder"[^{}]*\}', _system(provider.requests[0])
+    )
+    assert json.loads(entry)["approximate_objects"] is None
 
 
 async def test_a_truncated_catalog_says_the_directory_is_only_part_of_the_source(
