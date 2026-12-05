@@ -17,8 +17,9 @@ second version's link to the first.
   sensitivity; a new file in Downloads or a saved export folder needs no card,
   so routines can write there. The folder must exist; an existing file needs
   `overwrite=true` and keeps its mode; new files get the usual permissions.
-  Secret-like names and private Daita state are refused, as for reads. The
-  unused one-time export destinations are removed.
+  Secret-like names and private Daita state are refused, as for reads. A
+  host's `downloads_directory` is now the Downloads folder the model is shown.
+  The unused one-time export destinations are removed.
 - **One-call file edits.** `file_edit` replaces `artifact_edit_text` and the
   `artifact_save_local` step: one call changes a local text file by exact
   replacements, after one approval whose card shows the old and new text. It
