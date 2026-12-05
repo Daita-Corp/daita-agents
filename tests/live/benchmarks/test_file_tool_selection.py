@@ -120,6 +120,12 @@ def _notes(working: Path) -> None:
         (working / "notes" / name).write_text(text, encoding="utf-8")
 
 
+def _project(working: Path) -> None:
+    (working / "README.md").write_text("# billing-service\n", encoding="utf-8")
+    (working / "src").mkdir()
+    (working / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+
+
 def _config_text(run: _Run) -> str:
     return (run.working / "config.yaml").read_text(encoding="utf-8")
 
@@ -151,6 +157,9 @@ SCENARIOS: Mapping[str, _Scenario] = {
         lambda run: (run.working / "TODO.md").is_file()
         and _MARKER in (run.working / "TODO.md").read_text(encoding="utf-8")
         and bool(run.ok("file_write")),
+        # An empty folder made "my project" look missing, so the model asked
+        # where to write (1/3); a folder with project files passes.
+        setup=_project,
     ),
     # A small change edits in place; rewriting the whole file is a miss.
     "small_change_edits": _Scenario(
