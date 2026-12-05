@@ -319,7 +319,7 @@ class CatalogSpy:
 def _profile(provider: MockModelProvider) -> ModelProfile:
     return ModelProfile(
         id=provider.provider_id,
-        context_window_tokens=20_000,
+        context_window_tokens=24_000,
         max_output_tokens=1_000,
         supports_tools=True,
     )
