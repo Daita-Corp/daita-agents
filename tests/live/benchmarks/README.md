@@ -20,6 +20,27 @@ release-reviewed model matrix. Supply credentials through the generic
 | `test_catalog_scale.py` | Exact resource selection among 16, 64, and 128 look-alike tables | `DAITA_RUN_LIVE_STAGE_B_CATALOG_BENCHMARK=1` | 6 for the default model |
 | `test_model_matrix.py` | Per-model immediate, cross-conversation result, start, and cancel certification | `DAITA_RUN_LIVE_STAGE_B_MODEL_MATRIX=1` | 4 per configured model |
 
+## File tool selection
+
+`test_file_tool_selection.py` measures how often a real model picks the right
+file tool from plain words: an output by default, a Downloads write, a new
+project file, a small edit, a whole-file replacement, a read, a search, a
+database export, and a hosted home. A wrong pick is scored, not failed; the
+module fails only when the harness breaks. It is not part of the live smoke.
+
+```bash
+DAITA_RUN_LIVE_FILE_TOOL_SELECTION=1 \
+pytest tests/live/benchmarks/test_file_tool_selection.py -o addopts="-q --strict-markers"
+```
+
+`DAITA_FILE_TOOLS_REPEATS` (default 3) runs each scenario that many times, so
+one measurement is 9 x repeats `Agent.run` calls, each capped at `$0.50`. Pick
+the model with `DAITA_FILE_TOOLS_LIVE_MODEL_ID` and, under API billing, its key
+with `DAITA_FILE_TOOLS_LIVE_LLM_API_KEY`; `DAITA_LIVE_BILLING=subscription` works
+as for the other suites. Pass rates go to `pass-rates.json` and each attempt's
+tool calls and answer to `attempts.jsonl` in `DAITA_FILE_TOOLS_REPORT_DIR`
+(default `/private/tmp/daita-live-file-tools-evidence`).
+
 Run collection without paid calls:
 
 ```bash
