@@ -29,7 +29,6 @@ from .models import (
     BOUND_FILE_DESTINATION_ID,
     DEFAULT_DESTINATION_SELECTOR,
     MAX_COLLISION_SUFFIX,
-    MAX_ONE_TIME_DESTINATIONS,
     MAX_PERSISTENT_DESTINATIONS,
     SYSTEM_DOWNLOADS_DESTINATION_ID,
     ArtifactDeliveryMode,
@@ -227,12 +226,7 @@ class LocalArtifactDelivery:
     async def close(self) -> None:
         return None
 
-    async def model_destinations(
-        self,
-        run_id: str,
-        *,
-        one_time_grants: tuple[object, ...] = (),
-    ) -> tuple[ArtifactDestination, ...]:
+    async def model_destinations(self) -> tuple[ArtifactDestination, ...]:
         views: list[ArtifactDestination] = [self._system_view()]
         for grant in sorted(
             self._persistent.values(), key=lambda item: item.destination_id
@@ -240,27 +234,7 @@ class LocalArtifactDelivery:
             views.append(
                 self._view(grant, is_default=grant.destination_id == self._default_id)
             )
-        for grant in sorted(
-            self._validated_one_time_grants(run_id, one_time_grants),
-            key=lambda item: item.destination_id,
-        ):
-            if grant.run_id == run_id:
-                views.append(self._view(grant, is_default=False))
         return tuple(views)
-
-    async def register_one_time(
-        self, directory: Path, *, run_id: str
-    ) -> ArtifactDestinationGrant:
-        destination_id = self._next_destination_id()
-        grant = await self._admit_path(
-            directory,
-            destination_id=destination_id,
-            authorization=DestinationAuthorization.ONE_TIME,
-            kind=ArtifactDestinationKind.LOCAL_DIRECTORY,
-            display_name=None,
-            run_id=run_id,
-        )
-        return grant
 
     async def export_destination(self) -> ArtifactDestination:
         if self._default_id is not None:
@@ -347,7 +321,6 @@ class LocalArtifactDelivery:
         mode: str,
         destination_id: str | None = None,
         filename: str | None = None,
-        one_time_grants: tuple[object, ...] = (),
     ) -> FrozenJsonObject:
         if mode == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value:
             if destination_id is not None or filename is not None:
@@ -363,11 +336,7 @@ class LocalArtifactDelivery:
         ref = await self.artifacts.find_ref(artifact_id)
         requested = self._filename_for_ref(ref, filename)
         try:
-            grant = self._resolve(
-                destination_id,
-                run_id=run_id,
-                one_time_grants=one_time_grants,
-            )
+            grant = self._resolve(destination_id)
             self._verify_grant(grant)
         except ArtifactError as error:
             raise _retained_artifact_error(error, ref.artifact_id) from error
@@ -381,9 +350,7 @@ class LocalArtifactDelivery:
                 "requested_filename": requested,
                 "authorization": grant.authorization.value,
                 "mode": ArtifactDeliveryMode.CREATE_NEW.value,
-                "requires_approval": (
-                    grant.authorization is DestinationAuthorization.ONE_TIME
-                ),
+                "requires_approval": False,
             }
         )
 
@@ -395,7 +362,6 @@ class LocalArtifactDelivery:
         mode: str,
         destination_id: str | None = None,
         filename: str | None = None,
-        one_time_grants: tuple[object, ...] = (),
     ) -> ArtifactDeliveryReceipt:
         async with self.publication_lock:
             if mode == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value:
@@ -412,16 +378,76 @@ class LocalArtifactDelivery:
             ref = await self.artifacts.find_ref(artifact_id)
             requested = self._filename_for_ref(ref, filename)
             try:
-                grant = self._resolve(
-                    destination_id,
-                    run_id=run_id,
-                    one_time_grants=one_time_grants,
-                )
+                grant = self._resolve(destination_id)
                 self._verify_grant(grant)
             except ArtifactError as error:
                 raise _retained_artifact_error(error, ref.artifact_id) from error
             payload = await self.artifacts.read_ref(ref)
             return await self._deliver(payload, grant, requested)
+
+    async def preflight_new_file(
+        self, directory: Path, filename: str
+    ) -> FrozenJsonObject:
+        """Check the exact new file a write would create, without writing.
+
+        Downloads and saved export folders keep their own grants, so a new file
+        there needs no approval; any other existing folder is admitted once.
+        """
+
+        grant = await self._new_file_grant(directory)
+        if os.path.lexists(grant.path / filename):
+            raise _file_exists(filename)
+        return FrozenJsonObject.from_mapping(
+            {
+                "mode": ArtifactDeliveryMode.CREATE_NEW.value,
+                "filename": filename,
+                "authorization": grant.authorization.value,
+                "parent_device": grant.device,
+                "parent_inode": grant.inode,
+                "requires_approval": (
+                    grant.authorization is DestinationAuthorization.ONE_TIME
+                ),
+            }
+        )
+
+    async def save_new_file(
+        self,
+        artifact_id: str,
+        directory: Path,
+        filename: str,
+        *,
+        parent_identity: tuple[int, int],
+    ) -> ArtifactDeliveryReceipt:
+        """Publish one committed artifact as exactly ``filename`` in the reviewed
+        folder (``parent_identity`` is its device and inode); never overwrite."""
+
+        async with self.publication_lock:
+            ref = await self.artifacts.find_ref(artifact_id)
+            try:
+                grant = await self._new_file_grant(directory)
+                if (grant.device, grant.inode) != parent_identity:
+                    raise ArtifactError(
+                        "artifact_destination_revoked",
+                        "The folder changed after it was reviewed.",
+                    )
+            except ArtifactError as error:
+                raise _retained_artifact_error(error, ref.artifact_id) from error
+            payload = await self.artifacts.read_ref(ref)
+            return await self._deliver(payload, grant, filename, exact=True)
+
+    async def _new_file_grant(self, directory: Path) -> ArtifactDestinationGrant:
+        for grant in (self._system, *self._persistent.values()):
+            if grant is not None and grant.path == directory:
+                self._verify_grant(grant)
+                return grant
+        return await self._admit_path(
+            directory,
+            destination_id=self._next_destination_id(),
+            authorization=DestinationAuthorization.ONE_TIME,
+            kind=ArtifactDestinationKind.LOCAL_DIRECTORY,
+            display_name=None,
+            run_id=None,
+        )
 
     async def _preflight_bound_replacement(
         self,
@@ -575,7 +601,7 @@ class LocalArtifactDelivery:
         requested = self._filename_for_ref(ref, filename)
         try:
             if destination is None:
-                grant = self._resolve(DEFAULT_DESTINATION_SELECTOR, run_id=None)
+                grant = self._resolve(DEFAULT_DESTINATION_SELECTOR)
             else:
                 grant = await self._admit_path(
                     destination,
@@ -599,13 +625,7 @@ class LocalArtifactDelivery:
                 "The default selector cannot become a persistent destination.",
                 {"destination_id": destination_id},
             )
-        grant = self._resolve(destination_id, run_id=None, permit_one_time=False)
-        if grant.authorization is DestinationAuthorization.ONE_TIME:
-            raise ArtifactError(
-                "artifact_destination_unauthorized",
-                "A one-time destination cannot become the default.",
-                {"destination_id": destination_id, "display_name": grant.display_name},
-            )
+        grant = self._resolve(destination_id)
         self._verify_grant(grant)
         return FrozenJsonObject.from_mapping(
             {
@@ -619,7 +639,7 @@ class LocalArtifactDelivery:
 
     async def set_default_by_id(self, destination_id: str) -> ArtifactDestination:
         self._require_config()
-        grant = self._resolve(destination_id, run_id=None, permit_one_time=False)
+        grant = self._resolve(destination_id)
         self._verify_grant(grant)
         previous_default = self._default_id
         if grant.authorization is DestinationAuthorization.SYSTEM:
@@ -651,14 +671,7 @@ class LocalArtifactDelivery:
             )
         return f"Make “{display_name}” the default location for future exports?"
 
-    def _resolve(
-        self,
-        destination_id: str,
-        *,
-        run_id: str | None,
-        permit_one_time: bool = True,
-        one_time_grants: tuple[object, ...] = (),
-    ) -> ArtifactDestinationGrant:
+    def _resolve(self, destination_id: str) -> ArtifactDestinationGrant:
         self._require_config()
         selected = destination_id
         if destination_id == DEFAULT_DESTINATION_SELECTOR:
@@ -674,45 +687,11 @@ class LocalArtifactDelivery:
         grant = self._persistent.get(selected)
         if grant is not None:
             return grant
-        if run_id is not None and permit_one_time:
-            for grant in self._validated_one_time_grants(run_id, one_time_grants):
-                if grant.destination_id == selected:
-                    return grant
         raise ArtifactError(
             "artifact_destination_unauthorized",
             "The requested artifact destination is not authorized.",
             {"destination_id": destination_id},
         )
-
-    def _validated_one_time_grants(
-        self,
-        run_id: str,
-        grants: tuple[object, ...],
-    ) -> tuple[ArtifactDestinationGrant, ...]:
-        selected = tuple(grants)
-        if len(selected) > MAX_ONE_TIME_DESTINATIONS:
-            raise ArtifactError(
-                "artifact_quota_exceeded",
-                "The one-time destination limit would be exceeded.",
-                {
-                    "scope": "run",
-                    "limit_kind": "one_time_destinations",
-                    "limit": MAX_ONE_TIME_DESTINATIONS,
-                    "attempted": len(selected),
-                },
-            )
-        if any(
-            not isinstance(item, ArtifactDestinationGrant)
-            or item.authorization is not DestinationAuthorization.ONE_TIME
-            or item.run_id != run_id
-            for item in selected
-        ):
-            raise ArtifactError(
-                "artifact_destination_unauthorized",
-                "The one-time artifact destination does not belong to this run.",
-                {},
-            )
-        return cast(tuple[ArtifactDestinationGrant, ...], selected)
 
     async def _admit_path(
         self,
@@ -861,10 +840,12 @@ class LocalArtifactDelivery:
         payload: ArtifactPayload,
         grant: ArtifactDestinationGrant,
         filename: str,
+        *,
+        exact: bool = False,
     ) -> ArtifactDeliveryReceipt:
         gate = _DeliveryGate()
         worker = asyncio.create_task(
-            asyncio.to_thread(self._deliver_sync, payload, grant, filename, gate)
+            asyncio.to_thread(self._deliver_sync, payload, grant, filename, gate, exact)
         )
         cancelled = False
         try:
@@ -1102,7 +1083,10 @@ class LocalArtifactDelivery:
         grant: ArtifactDestinationGrant,
         filename: str,
         gate: _DeliveryGate,
+        exact: bool = False,
     ) -> ArtifactDeliveryReceipt:
+        """Copy one artifact in; ``exact`` takes only ``filename`` and the umask."""
+
         descriptor = -1
         temp_name: str | None = None
         final_name: str | None = None
@@ -1127,7 +1111,10 @@ class LocalArtifactDelivery:
                 | getattr(os, "O_CLOEXEC", 0)
                 | getattr(os, "O_NOFOLLOW", 0)
             )
-            temp = os.open(temp_name, temp_flags, 0o600, dir_fd=descriptor)
+            # An exact write is the person's own new file (umask); copies stay 0600.
+            temp = os.open(
+                temp_name, temp_flags, 0o666 if exact else 0o600, dir_fd=descriptor
+            )
             try:
                 digest = sha256()
                 total = 0
@@ -1141,7 +1128,8 @@ class LocalArtifactDelivery:
                     total += written
                     view = view[written:]
                 os.fsync(temp)
-                os.fchmod(temp, 0o600)
+                if not exact:
+                    os.fchmod(temp, 0o600)
                 if total != payload.ref.byte_size or (
                     "sha256:" + digest.hexdigest() != payload.ref.sha256
                 ):
@@ -1151,7 +1139,7 @@ class LocalArtifactDelivery:
             assert temp_name is not None
             staged_name = temp_name
             stem, extension = filename.rsplit(".", 1)
-            for suffix in range(MAX_COLLISION_SUFFIX + 1):
+            for suffix in range(1 if exact else MAX_COLLISION_SUFFIX + 1):
                 candidate = (
                     filename if suffix == 0 else f"{stem} ({suffix}).{extension}"
                 )
@@ -1173,6 +1161,8 @@ class LocalArtifactDelivery:
                     break
                 except FileExistsError:
                     continue
+            if (not published or final_name is None) and exact:
+                raise _file_exists(filename, payload.ref.artifact_id)
             if not published or final_name is None:
                 raise ArtifactError(
                     "artifact_name_collision",
@@ -1739,6 +1729,17 @@ def _grant_from_mapping(value: Mapping[str, object]) -> ArtifactDestinationGrant
         is_default=False,
     )
     return grant
+
+
+def _file_exists(filename: str, artifact_id: str | None = None) -> ArtifactError:
+    return ArtifactError(
+        "file_exists",
+        "A file with this name already exists; pass overwrite=true to replace it.",
+        {
+            "requested_filename": filename,
+            **({} if artifact_id is None else {"artifact_id": artifact_id}),
+        },
+    )
 
 
 def _retained_artifact_error(error: ArtifactError, artifact_id: str) -> ArtifactError:

@@ -49,13 +49,9 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.loop.models import RunInput, Transcript
-from daita.loop.session import RunSessionOptions
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_codecs import decode_message, encode_message
-from tests.support.capability_runtime import (
-    ContextToolProjectionAdapter,
-    execute_projected,
-)
+from tests.support.capability_runtime import ContextToolProjectionAdapter
 from tests.support.toolbox_model import (
     ToolboxAwareMockModelProvider as MockModelProvider,
     result_ref,
@@ -800,90 +796,6 @@ async def test_system_and_persistent_save_preflight_are_preauthorized_for_explic
         await agent.close()
 
 
-async def test_one_time_save_approval_is_bound_to_frozen_artifact_and_destination_fingerprint(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    one_time = tmp_path / "one-time"
-    downloads.mkdir()
-    one_time.mkdir()
-    provider = MockModelProvider(
-        (_document_call(), _stop()), provider_id="mock:one-time-fingerprint"
-    )
-    approvals: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        approvals.append(request)
-        return ApprovalDecision.APPROVE
-
-    agent = await Agent.create(
-        "one-time-fingerprint",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        id_factory=_ids(),
-        approval_handler=approve,
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        created = await agent.run("Create a file.")
-        artifact_id = created.artifacts[0].artifact_id
-        run_id = "run-ffffffffffffffffffffffffffffffff"
-        delivery = agent._embedded._artifact_delivery
-        assert delivery is not None
-        destination = await delivery.register_one_time(
-            one_time,
-            run_id=run_id,
-        )
-        run = RunInput(
-            id=run_id,
-            agent_id=agent.id,
-            message="Save this file once to the selected folder.",
-            created_at=agent._embedded.identity.created_at,
-            conversation_id=created.conversation_id,
-        )
-        runtime = agent._embedded._capability_runtime
-        result = (
-            await execute_projected(
-                runtime,
-                run,
-                (
-                    ToolCall(
-                        id="save-once",
-                        name=ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-                        arguments={
-                            "artifact_id": artifact_id,
-                            "mode": "create_new",
-                            "destination_id": destination.destination_id,
-                        },
-                    ),
-                ),
-                sensitivity=ModelSensitivity.INTERNAL,
-                session_options=RunSessionOptions(
-                    one_time_artifact_destinations=(destination,)
-                ),
-            )
-        )[0]
-        assert not result.is_error
-        assert len(approvals) == 1
-        fingerprint = approvals[0].arguments
-        assert fingerprint["artifact_id"] == artifact_id
-        artifact_sha256 = fingerprint["artifact_sha256"]
-        artifact_byte_size = fingerprint["artifact_byte_size"]
-        grant_digest = fingerprint["grant_digest"]
-        assert isinstance(artifact_sha256, str)
-        assert artifact_sha256.startswith("sha256:")
-        assert isinstance(artifact_byte_size, int)
-        assert artifact_byte_size > 0
-        assert fingerprint["destination_id"] == destination.destination_id
-        assert isinstance(grant_digest, str)
-        assert grant_digest.startswith("sha256:")
-        assert fingerprint["requested_filename"] == "result.txt"
-    finally:
-        await agent.close()
-
-
 async def test_export_location_change_always_requires_exact_once_only_model_approval(
     tmp_path: Path,
 ) -> None:
@@ -933,13 +845,12 @@ async def test_export_location_change_always_requires_exact_once_only_model_appr
         await agent.close()
 
 
-async def test_export_location_rejects_one_time_grant_and_rechecks_config_under_mutation_lock(
+async def test_export_location_rechecks_config_under_mutation_lock(
     tmp_path: Path,
 ) -> None:
     downloads = tmp_path / "downloads"
     persistent = tmp_path / "persistent"
-    one_time = tmp_path / "one-time"
-    for directory in (downloads, persistent, one_time):
+    for directory in (downloads, persistent):
         directory.mkdir()
     provider = MockModelProvider(
         (
@@ -972,13 +883,6 @@ async def test_export_location_rejects_one_time_grant_and_rechecks_config_under_
     )
     try:
         await agent.set_export_destination(persistent)
-        run_id = "run-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-        delivery = agent._embedded._artifact_delivery
-        assert delivery is not None
-        one_time_view = await delivery.register_one_time(one_time, run_id=run_id)
-        with pytest.raises(ArtifactError) as rejected:
-            await delivery.preflight_set_default(one_time_view.destination_id)
-        assert rejected.value.code == "artifact_destination_unauthorized"
         result = await agent.run("Change the future export location to Downloads.")
         tool_results = tuple(
             block

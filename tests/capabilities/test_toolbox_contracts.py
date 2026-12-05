@@ -196,6 +196,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             "file_edit",
             "file_read",
             "file_search",
+            "file_write",
             "ask_user",
             "checklist_write",
             "delegate",
@@ -235,7 +236,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             name
             for name in registry.tool_names
             if registry.resolve_tool(name)[0].presentation.toolbox_id is ToolboxId.FILES
-        } == {"file_edit", "file_read", "file_search"}
+        } == {"file_edit", "file_read", "file_search", "file_write"}
         # Profile graphs keep internal capabilities only; data_query profiles.
         assert not any(
             registry.resolve_tool(name)[1].id.startswith("jobs.data_profile.")
@@ -275,6 +276,11 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
                 ),
                 ("inputs", "data.query_combined"),
                 ("path_pattern", "data.query_files"),
+            ),
+            # Without a path, an output; with one, a file on the computer.
+            "file_write": (
+                ("outputs", "artifact.file_write"),
+                ("disk", "artifact.file_write_disk"),
             ),
             "data_write": (
                 ("preview", "data.preview_write"),

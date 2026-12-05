@@ -1404,6 +1404,32 @@ class LocalWorkspaceBackend:
             cancellation,
         )
 
+    def resolve_write_target(self, path: str) -> tuple[Path, str]:
+        """Return the existing folder and the filename a write to ``path`` names.
+
+        A read's checks apply (admitted anchors, private Daita state, restricted
+        names such as .env, *.pem or id_rsa), and again once the folder's links
+        resolve, so a link cannot lead a write into private state.
+        """
+
+        target = _location_path(self._resolve_location(path, allow_root=False))
+        try:
+            parent = target.parent.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise LocalWorkspaceError(
+                "parent_missing", "The folder for this file does not exist."
+            ) from error
+        if not parent.is_dir():
+            raise LocalWorkspaceError(
+                "parent_missing", "The folder for this file does not exist."
+            )
+        resolved = parent / target.name
+        self._deny_protected_path(resolved)
+        _relative_to_anchor(
+            resolved, self._select_anchor(resolved).path, allow_root=False
+        )
+        return parent, target.name
+
     def _resolve_location(self, value: str, *, allow_root: bool) -> _ResolvedLocation:
         if self.access is LocalFileAccess.WORKSPACE:
             relative = _logical_path(value, allow_root=allow_root)

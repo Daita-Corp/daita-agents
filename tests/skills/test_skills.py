@@ -548,6 +548,7 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
             "file_edit",
             "file_read",
             "file_search",
+            "file_write",
             "job_list",
             "routine_list",
             SKILL_VIEW_TOOL_NAME,
@@ -787,6 +788,7 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
             "file_edit",
             "file_read",
             "file_search",
+            "file_write",
             "job_list",
             "routine_list",
             "skill_view",
@@ -1027,7 +1029,8 @@ async def test_skill_index_is_mandatory_for_default_request_budget(tmp_path):
         root=tmp_path,
         hosted=True,
         model=provider,
-        model_profile=_profile(provider, context=6_000),
+        # Room for the pinned tool manifest (file_write), not for the skill index.
+        model_profile=_profile(provider, context=7_000),
     )
     try:
         for index in range(12):

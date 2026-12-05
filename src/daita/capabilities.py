@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 from ._json import FrozenJsonObject, canonical_json
 from ._json_schema import project_json_schema, validate_json_schema_value
-from .artifacts.models import ArtifactAuthorship, ArtifactDraft
+from .artifacts.models import ANY_EXTENSION, ArtifactAuthorship, ArtifactDraft
 from .llm.models import (
     CanonicalMessage,
     ModelSensitivity,
@@ -1219,7 +1219,9 @@ class ArtifactPolicy:
             if not values or len(values) != len(set(values)):
                 raise ValueError("artifact policy extensions must be distinct")
             if any(
-                not isinstance(value, str) or not re.fullmatch(r"\.[a-z0-9]+", value)
+                not isinstance(value, str)
+                or value != ANY_EXTENSION
+                and not re.fullmatch(r"\.[a-z0-9]+", value)
                 for value in values
             ):
                 raise ValueError("artifact policy extensions must be canonical")
@@ -2177,7 +2179,6 @@ class ToolExecution:
     source_scope: EffectiveSourceScope | None = None
     request_sensitivity: ModelSensitivity = ModelSensitivity.RESTRICTED
     effect_receipt_id: str | None = None
-    one_time_artifact_destinations: tuple[object, ...] = ()
     caller_principal_id: str | None = None
     execution_scope: ExecutionScope | None = None
     caller_principal_verified: bool = True
@@ -2223,11 +2224,6 @@ class ToolExecution:
             raise ValueError("tool effect receipt ID is invalid")
         object.__setattr__(
             self, "arguments", FrozenJsonObject.from_mapping(self.arguments)
-        )
-        object.__setattr__(
-            self,
-            "one_time_artifact_destinations",
-            tuple(self.one_time_artifact_destinations),
         )
 
 

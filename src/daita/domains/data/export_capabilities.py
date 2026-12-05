@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from hashlib import sha256
+from pathlib import Path
 from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject, canonical_json
@@ -14,6 +16,7 @@ from ...adapters.local_workspace import LocalWorkspaceBackend, LocalWorkspaceErr
 from ...artifacts.delivery import LocalArtifactDelivery
 from ...artifacts.models import (
     MAX_DOCUMENT_BYTES,
+    MAX_DOCUMENT_CHARACTERS,
     MAX_TEXT_EDIT_OPERATIONS,
     ArtifactAuthorship,
     ArtifactDeliveryMode,
@@ -25,6 +28,7 @@ from ...artifacts.models import (
     ArtifactRef,
     ArtifactResourceBinding,
     ArtifactResultBinding,
+    ArtifactTextChangeSummary,
     artifact_delivery_receipt_to_mapping,
     artifact_destination_to_mapping,
     canonical_artifact_filename,
@@ -34,6 +38,7 @@ from ...artifacts.renderers import (
     ARROW_MEDIA_TYPE,
     CSV_ALLOWED_EXTENSIONS,
     DOCUMENT_ALLOWED_EXTENSIONS,
+    FILE_WRITE_ALLOWED_EXTENSIONS,
     HTML_ALLOWED_EXTENSIONS,
     HTML_MEDIA_TYPE,
     MAX_CSV_BYTES,
@@ -55,9 +60,11 @@ from ...artifacts.renderers import (
     XLSX_ALLOWED_EXTENSIONS,
     XLSX_MEDIA_TYPE,
     apply_bounded_text_edits,
+    file_write_media_type,
     read_exact_xlsx_data,
     render_exact_csv,
     render_model_document,
+    render_model_file,
     render_model_tabular,
     text_edit_media_type,
 )
@@ -69,6 +76,7 @@ from ...artifacts.result_snapshot import (
 )
 from ...artifacts.store import AgentHomeArtifactStore
 from ...capabilities import (
+    TOOL_MODE_ARGUMENT,
     AccessMode,
     ArtifactPolicy,
     CallProvenance,
@@ -171,6 +179,24 @@ FILE_EDIT_EXECUTOR_ID = "artifact.file_edit.executor"
 FILE_EDIT_TOOL_NAME = "file_edit"
 # The approval card shows the replacements themselves up to this size.
 MAX_FILE_EDIT_REVIEW_BYTES = 64 * 1024
+
+FILE_WRITE_CAPABILITY_ID = "artifact.file_write"
+FILE_WRITE_EXECUTOR_ID = "artifact.file_write.executor"
+FILE_WRITE_OUTPUT_KIND = "artifact.file"
+FILE_WRITE_DISK_CAPABILITY_ID = "artifact.file_write_disk"
+FILE_WRITE_DISK_EXECUTOR_ID = "artifact.file_write_disk.executor"
+FILE_WRITE_TOOL_NAME = "file_write"
+FILE_WRITE_DESCRIPTION = (
+    "Write a UTF-8 text file of any text extension. With name, a flat filename "
+    "like report.md, it is one of your outputs: no approval, delivered with your "
+    "answer, and writing the same name again in this conversation makes a new "
+    "version."
+)
+_FILE_WRITE_DISK_NOTE = (
+    " With path instead of name, it writes that file on the person's computer. "
+    "The folder must exist and an existing file needs overwrite=true. The person "
+    "approves the write, except a new file in Downloads or a saved export folder."
+)
 
 ARTIFACT_SAVE_LOCAL_CAPABILITY_ID = "artifact.save_local"
 ARTIFACT_SAVE_LOCAL_EXECUTOR_ID = "artifact.save_local.executor"
@@ -831,6 +857,202 @@ class ArtifactConvertExecutor:
         )
 
 
+FILE_WRITE_ARTIFACT_POLICY = ArtifactPolicy(
+    allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
+    allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
+    allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS,
+    artifact_required=True,
+    max_artifact_count=1,
+    max_bytes_per_artifact=MAX_DOCUMENT_BYTES,
+    max_total_bytes_per_call=MAX_DOCUMENT_BYTES,
+)
+
+
+class FileWriteExecutor:
+    """Write one text file to the outputs area: an ordinary artifact draft."""
+
+    executor_id = FILE_WRITE_EXECUTOR_ID
+
+    async def execute(self, request: ToolExecution) -> ToolOutput:
+        name = request.arguments["name"]
+        content = request.arguments["content"]
+        assert isinstance(name, str)
+        assert isinstance(content, str)
+        draft = render_model_file(
+            content=content,
+            filename=name,
+            evidence_call_ids=request.provenance.evidence_call_ids,
+        )
+        return ToolOutput(
+            kind=FILE_WRITE_OUTPUT_KIND,
+            data={"name": draft.suggested_filename, "byte_size": len(draft.content)},
+            artifact=draft,
+        )
+
+
+class FileWriteDiskExecutor:
+    """Write one text file on the person's computer, new or a reviewed overwrite.
+
+    Like file_edit it commits its artifact itself before publishing, since an
+    effect cannot return a draft, so the receipt names exactly what was written.
+    """
+
+    executor_id = FILE_WRITE_DISK_EXECUTOR_ID
+
+    def __init__(
+        self,
+        workspace: LocalWorkspaceBackend,
+        artifacts: AgentHomeArtifactStore,
+        delivery: LocalArtifactDelivery,
+    ) -> None:
+        self._workspace = workspace
+        self._artifacts = artifacts
+        self._delivery = delivery
+
+    async def _target(self, request: ToolExecution) -> tuple[str, Path, ArtifactDraft]:
+        path = request.arguments["path"]
+        content = request.arguments["content"]
+        assert isinstance(path, str)
+        assert isinstance(content, str)
+        parent, filename = await asyncio.to_thread(
+            self._workspace.resolve_write_target, path
+        )
+        draft = render_model_file(
+            content=content, filename=filename, evidence_call_ids=()
+        )
+        # The text is the model's own, so it is as sensitive as what it has seen.
+        sensitivity = _resolved_sensitivity(
+            (draft.sensitivity, Sensitivity(request.request_sensitivity.value))
+        )
+        return filename, parent, replace(draft, sensitivity=sensitivity)
+
+    async def _observe_existing(
+        self, request: ToolExecution, content: bytes
+    ) -> ArtifactLocalFileBinding:
+        path = request.arguments["path"]
+        assert isinstance(path, str)
+        token = (await self._workspace.read(run_id=request.run_id, path=path)).binding
+        observation = await self._workspace.observe_bound_text(
+            run_id=request.run_id, token=token
+        )
+        return ArtifactLocalFileBinding(
+            workspace_id=observation.binding.workspace_id,
+            relative_path=observation.binding.relative_path,
+            original_physical_revision=observation.binding.physical_revision,
+            observed_content_sha256=observation.content_sha256,
+            source_byte_size=len(observation.content),
+            change_summary=ArtifactTextChangeSummary(
+                operation_count=1,
+                replacement_count=1,
+                insertion_count=0,
+                deletion_count=0,
+                occurrence_count=1,
+                bytes_removed=len(observation.content),
+                bytes_added=len(content),
+                description="Replace the whole file",
+            ),
+        )
+
+    async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
+        filename, parent, draft = await self._target(request)
+        exists = await asyncio.to_thread(os.path.lexists, parent / filename)
+        if exists and request.arguments.get("overwrite") is True:
+            binding = await self._observe_existing(request, draft.content)
+            target = await self._delivery.preflight_bound_target(binding)
+        else:
+            target = await self._delivery.preflight_new_file(parent, filename)
+            if (
+                target.get("requires_approval") is False
+                and draft.sensitivity is Sensitivity.RESTRICTED
+            ):
+                raise ArtifactError(
+                    "artifact_sensitivity_restricted",
+                    "Restricted content is written only with the person's approval; "
+                    "choose a folder other than Downloads or a saved export folder.",
+                )
+        size = len(draft.content)
+        half = MAX_FILE_EDIT_REVIEW_BYTES // 2
+        preview = (
+            {"content": draft.content.decode("utf-8")}
+            if size <= MAX_FILE_EDIT_REVIEW_BYTES
+            else {
+                "content_head": draft.content[:half].decode("utf-8", "ignore"),
+                "content_tail": draft.content[-half:].decode("utf-8", "ignore"),
+            }
+        )
+        return FrozenJsonObject.from_mapping(
+            {
+                **target.to_dict(),
+                "path": request.arguments["path"],
+                "sensitivity": draft.sensitivity.value,
+                "result_sha256": "sha256:" + sha256(draft.content).hexdigest(),
+                "result_byte_size": size,
+                **preview,
+            }
+        )
+
+    async def execute(self, request: ToolExecution) -> ToolOutput:
+        filename, parent, draft = await self._target(request)
+        approved = request.approved_preflight
+        if (
+            approved is None
+            or approved.get("result_sha256")
+            != "sha256:" + sha256(draft.content).hexdigest()
+        ):
+            raise ArtifactError(
+                "artifact_replacement_drift",
+                "The written content differs from what was reviewed.",
+            )
+        overwrite = (
+            approved.get("mode") == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value
+        )
+        if overwrite:
+            binding = await self._observe_existing(request, draft.content)
+            if binding.observed_content_sha256 != approved.get(
+                "observed_content_sha256"
+            ):
+                raise ArtifactError(
+                    "artifact_replacement_drift",
+                    "The file changed after it was reviewed; nothing was written.",
+                )
+            draft = replace(
+                draft,
+                provenance=ArtifactProvenance(
+                    authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+                    local_file_binding=binding,
+                ),
+            )
+        ref = await self._artifacts.commit(
+            draft,
+            FILE_WRITE_ARTIFACT_POLICY,
+            run_id=request.run_id,
+            conversation_id=request.conversation_id or request.run_id,
+            call_id=request.call_id,
+            capability_id=FILE_WRITE_DISK_CAPABILITY_ID,
+            caller_principal_id=request.caller_principal_id,
+        )
+        if overwrite:
+            receipt = await self._delivery.save_committed(
+                run_id=request.run_id,
+                artifact_id=ref.artifact_id,
+                mode=ArtifactDeliveryMode.REPLACE_BOUND_FILE.value,
+            )
+        else:
+            receipt = await self._delivery.save_new_file(
+                ref.artifact_id,
+                parent,
+                filename,
+                parent_identity=(
+                    cast(int, approved.get("parent_device")),
+                    cast(int, approved.get("parent_inode")),
+                ),
+            )
+        return ToolOutput(
+            kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
+            data=artifact_delivery_receipt_to_mapping(receipt),
+        )
+
+
 FILE_EDIT_ARTIFACT_POLICY = ArtifactPolicy(
     allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
     allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
@@ -1023,7 +1245,6 @@ class ArtifactSaveLocalExecutor:
             mode=mode,
             destination_id=destination_id,
             filename=filename,
-            one_time_grants=request.one_time_artifact_destinations,
         )
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
@@ -1041,7 +1262,6 @@ class ArtifactSaveLocalExecutor:
             mode=mode,
             destination_id=destination_id,
             filename=filename,
-            one_time_grants=request.one_time_artifact_destinations,
         )
         return ToolOutput(
             kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
@@ -1127,8 +1347,12 @@ def artifact_declarations(
             ArtifactListExecutor(artifacts),
             ArtifactReadExecutor(artifacts),
             ArtifactConvertExecutor(artifacts),
+            FileWriteExecutor(),
             *(
-                (FileEditExecutor(workspace, artifacts, delivery),)
+                (
+                    FileEditExecutor(workspace, artifacts, delivery),
+                    FileWriteDiskExecutor(workspace, artifacts, delivery),
+                )
                 if workspace is not None and delivery is not None
                 else ()
             ),
@@ -1557,6 +1781,73 @@ def artifact_capability_declarations(
         operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
         result_ref_arguments=("result_ref",),
     )
+    content_schema = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_DOCUMENT_CHARACTERS,
+        "description": "The whole file, as UTF-8 text.",
+    }
+    file_write = Capability(
+        id=FILE_WRITE_CAPABILITY_ID,
+        description=FILE_WRITE_DESCRIPTION,
+        input_schema={
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "description": "A flat filename with its extension, like report.md.",
+                },
+                "content": content_schema,
+            },
+            "required": ["name", "content"],
+            "additionalProperties": False,
+        },
+        output_kind=FILE_WRITE_OUTPUT_KIND,
+        output_schema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "byte_size": {"type": "integer"},
+            },
+            "required": ["name", "byte_size"],
+            "additionalProperties": False,
+        },
+        executor_id=FILE_WRITE_EXECUTOR_ID,
+        derives_call_provenance=True,
+        artifact_policy=FILE_WRITE_ARTIFACT_POLICY,
+    )
+    file_write_disk = Capability(
+        id=FILE_WRITE_DISK_CAPABILITY_ID,
+        description=(
+            "Write one UTF-8 text file on the person's computer."
+            + _FILE_WRITE_DISK_NOTE
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "description": "The file's path on the person's computer.",
+                },
+                "content": content_schema,
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "Replace an existing file at path.",
+                },
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+        output_kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
+        output_schema=_receipt_schema(),
+        executor_id=FILE_WRITE_DISK_EXECUTOR_ID,
+        access_mode=AccessMode.NONE,
+        operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
+    )
     save = Capability(
         id=ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
         description=(
@@ -1628,7 +1919,8 @@ def artifact_capability_declarations(
         artifact_list,
         artifact_read,
         convert,
-        *((file_edit,) if include_local_edit else ()),
+        file_write,
+        *((file_edit, file_write_disk) if include_local_edit else ()),
         *((save, set_location) if include_local_delivery else ()),
     )
     views = (
@@ -1700,6 +1992,34 @@ def artifact_capability_declarations(
                 summary="Read a bounded safe preview of one exact agent-owned artifact.",
                 when_to_use=("Use with an exact known artifact ID."),
                 keywords=("artifact", "read", "preview", "file"),
+            ),
+        ),
+        ToolView(
+            name=FILE_WRITE_TOOL_NAME,
+            capability_id=file_write.id,
+            description=FILE_WRITE_DESCRIPTION,
+            presentation=ToolPresentation(
+                toolbox_id=ToolboxId.FILES,
+                load_mode=ToolLoadMode.PINNED,
+                text_trust=ToolTextTrust.CODE,
+                summary="Write a text file to your outputs, or to a path.",
+                when_to_use=(
+                    "Use to create or rewrite a report, notes, code or any text file."
+                ),
+                keywords=("file", "write", "create", "save", "text", "report"),
+            ),
+            # A call without path writes an output; with path, a file on disk.
+            mode_capability_ids=(
+                (("outputs", file_write.id), ("disk", file_write_disk.id))
+                if include_local_edit
+                else ()
+            ),
+            mode_argument="path" if include_local_edit else TOOL_MODE_ARGUMENT,
+            mode_by_presence=include_local_edit,
+            route_notes=(
+                ((file_write_disk.id, _FILE_WRITE_DISK_NOTE),)
+                if include_local_edit
+                else ()
             ),
         ),
         *(
@@ -1779,6 +2099,8 @@ _ARTIFACT_PRODUCER_CAPABILITIES = frozenset(
         RESULT_SNAPSHOT_CAPABILITY_ID,
         ARTIFACT_CONVERT_CAPABILITY_ID,
         FILE_EDIT_CAPABILITY_ID,
+        FILE_WRITE_CAPABILITY_ID,
+        FILE_WRITE_DISK_CAPABILITY_ID,
     }
 )
 _BASE_ARTIFACT_CAPABILITIES = frozenset(
@@ -1789,13 +2111,19 @@ _BASE_ARTIFACT_CAPABILITIES = frozenset(
         ARTIFACT_LIST_CAPABILITY_ID,
         ARTIFACT_READ_CAPABILITY_ID,
         ARTIFACT_CONVERT_CAPABILITY_ID,
+        FILE_WRITE_CAPABILITY_ID,
     }
 )
 _LOCAL_DELIVERY_CAPABILITIES = frozenset(
     {ARTIFACT_SAVE_LOCAL_CAPABILITY_ID, ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID}
 )
-LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset({FILE_EDIT_CAPABILITY_ID})
-LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS = frozenset({FILE_EDIT_EXECUTOR_ID})
+# Local file effects: declared only with a workspace, never in a hosted home.
+LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset(
+    {FILE_EDIT_CAPABILITY_ID, FILE_WRITE_DISK_CAPABILITY_ID}
+)
+LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS = frozenset(
+    {FILE_EDIT_EXECUTOR_ID, FILE_WRITE_DISK_EXECUTOR_ID}
+)
 
 
 class ArtifactDomainCatalog(SourceScopeCatalog, Protocol):
@@ -2016,6 +2344,15 @@ class ArtifactCapabilityDomain:
                 request_sensitivity=request_sensitivity,
             )
         del request_sensitivity
+        if capability.id == FILE_WRITE_DISK_CAPABILITY_ID:
+            # Every local run may write; approval follows the run's own rule, so
+            # only a new file in Downloads or an export folder runs unattended.
+            if self._workspace is None or self._delivery is None:
+                raise CapabilityInputError(
+                    "workspace_unavailable",
+                    "Writing local files is unavailable for this run.",
+                )
+            return arguments
         if capability.id == FILE_EDIT_CAPABILITY_ID:
             if (
                 self._workspace is None
@@ -2568,7 +2905,11 @@ class ArtifactCapabilityDomain:
 
         del arguments, session
         registry = self._registry
-        if capability.id != DOCUMENT_CREATE_CAPABILITY_ID or registry is None:
+        if (
+            capability.id
+            not in {DOCUMENT_CREATE_CAPABILITY_ID, FILE_WRITE_CAPABILITY_ID}
+            or registry is None
+        ):
             return CallProvenance()
         try:
             transcript = await self._transcripts.load(run.id)
@@ -2631,6 +2972,20 @@ class ArtifactCapabilityDomain:
         execution: ToolExecution,
         fingerprint: FrozenJsonObject,
     ) -> SideEffectPlan:
+        if capability.id == FILE_WRITE_DISK_CAPABILITY_ID:
+            path = fingerprint.get("path")
+            size = fingerprint.get("result_byte_size")
+            reason = (
+                f"Replace the file “{path}” with new content ({size} bytes)?"
+                if fingerprint.get("mode")
+                == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value
+                else f"Write the new file “{path}” ({size} bytes)?"
+            )
+            return SideEffectPlan(
+                approval_required=fingerprint.get("requires_approval") is not False,
+                approval_arguments=fingerprint,
+                approval_reason=reason,
+            )
         if capability.id == FILE_EDIT_CAPABILITY_ID:
             assert self._delivery is not None
             return SideEffectPlan(
@@ -2775,6 +3130,14 @@ class ArtifactCapabilityDomain:
                 )
             return
         if draft.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA:
+            if capability.id == FILE_WRITE_CAPABILITY_ID and (
+                output.data.get("name") != draft.suggested_filename
+                or output.data.get("byte_size") != len(draft.content)
+                or draft.media_type != file_write_media_type(draft.suggested_filename)
+            ):
+                raise ToolOutputValidationError(
+                    "written file summary differs from its artifact"
+                )
             if capability.id == ARTIFACT_CREATE_TABULAR_CAPABILITY_ID:
                 format_name = output.data.get("format")
                 expected_media_type = (
@@ -2863,12 +3226,19 @@ class ArtifactCapabilityDomain:
             )
         if provenance.authorship is not ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS:
             raise ToolOutputValidationError("artifact authorship is not supported")
+        # Writing an output name again makes a new version of that output (D3).
+        derived_from = (
+            await self._previous_output(run, draft.suggested_filename)
+            if capability.id == FILE_WRITE_CAPABILITY_ID
+            else None
+        )
         if not provenance.evidence_call_ids:
             return replace(
                 draft,
                 sensitivity=_resolved_sensitivity((draft.sensitivity,)),
                 provenance=ArtifactProvenance(
-                    authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS
+                    authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+                    derived_from_artifact_id=derived_from,
                 ),
             )
         evidence_results = await self._validated_current_run_evidence(
@@ -2912,6 +3282,7 @@ class ArtifactCapabilityDomain:
                 authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
                 evidence_call_ids=provenance.evidence_call_ids,
                 resource_bindings=tuple(bindings[key] for key in sorted(bindings)),
+                derived_from_artifact_id=derived_from,
             ),
         )
 
@@ -2950,6 +3321,22 @@ class ArtifactCapabilityDomain:
                 "artifact conversion differs from its verified source snapshot"
             )
         return draft
+
+    async def _previous_output(self, run: RunInput, filename: str) -> str | None:
+        """The newest ready artifact named ``filename`` in the run's unit of work:
+        its conversation (a job's is its own), or a routine occurrence's run."""
+
+        scope = run.execution_scope
+        # shortcut: an occurrence is matched by its run; if occurrences ever
+        # retry in new runs, list by occurrence instead.
+        refs = (
+            await self._artifacts.list_refs(run_id=run.id, newest_first=True)
+            if scope is not None and scope.occurrence_id
+            else await self._artifacts.list_refs(
+                conversation_id=run.conversation_id or run.id, newest_first=True
+            )
+        )
+        return next((ref.artifact_id for ref in refs if ref.filename == filename), None)
 
     async def _current_ref(self, run: RunInput, artifact_id: str) -> ArtifactRef | None:
         return next(

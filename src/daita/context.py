@@ -61,6 +61,7 @@ from .domains.data.export_capabilities import (
     ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID,
     ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
     DOCUMENT_CREATE_CAPABILITY_ID,
+    FILE_WRITE_CAPABILITY_ID,
 )
 from .domains.data.fetch import FETCH_TOOL_NAME
 from .domains.data.source_files import TEXT_READ_TOOL_NAME
@@ -229,12 +230,7 @@ class SemanticContextReader(Protocol):
 
 
 class ArtifactDestinationContextReader(Protocol):
-    async def model_destinations(
-        self,
-        run_id: str,
-        *,
-        one_time_grants: tuple[object, ...] = (),
-    ) -> tuple[ArtifactDestination, ...]: ...
+    async def model_destinations(self) -> tuple[ArtifactDestination, ...]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -706,10 +702,7 @@ class AgentContextBuilder:
         artifact_destinations = (
             ()
             if self._artifact_destinations is None or not artifact_tools_projected
-            else await self._artifact_destinations.model_destinations(
-                run.id,
-                one_time_grants=session_options.one_time_artifact_destinations,
-            )
+            else await self._artifact_destinations.model_destinations()
         )
         start_context = "\n\n".join(
             item
@@ -2806,11 +2799,17 @@ def _tool_guidance(
         artifact_tools_available or artifact_default_tool_available
     ):
         if artifact_tools_available:
-            for capability, description in (
-                (
+            # file_write covers what a document artifact did, for any text file.
+            document = (
+                (FILE_WRITE_CAPABILITY_ID, "file_write name=... for any text file.")
+                if FILE_WRITE_CAPABILITY_ID in capability_ids
+                else (
                     DOCUMENT_CREATE_CAPABILITY_ID,
                     "artifact_create from=document for Markdown/TXT.",
-                ),
+                )
+            )
+            for capability, description in (
+                document,
                 (
                     ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
                     "artifact_create from=table creates a bounded derived CSV/XLSX/HTML table from authenticated current-run result IDs and bounded model-authored rows.",

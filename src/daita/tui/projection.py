@@ -42,6 +42,7 @@ CAPABILITY_LABELS = {
     "file_read": "Read folder file",
     "artifact_create": "Create artifact",
     "file_edit": "Edit local file",
+    "file_write": "Write file",
     "artifact_save_local": "Save artifact locally",
     "artifact_set_export_location": "Set export location",
     "memory_set": "Update memory",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import math
+import mimetypes
 import re
 import stat
 import sys
@@ -12,6 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
+from functools import cache
 from hashlib import sha256
 from html import escape as html_escape
 from importlib import import_module
@@ -25,6 +27,7 @@ from .._installation import repair_guidance
 from .._json import canonical_json
 from ..catalog.models import Sensitivity
 from .models import (
+    ANY_EXTENSION,
     MAX_ARTIFACT_BYTES,
     MAX_DOCUMENT_BYTES,
     MAX_DOCUMENT_CHARACTERS,
@@ -86,6 +89,10 @@ TEXT_EDIT_ALLOWED_EXTENSIONS = (
 )
 TEXT_EDIT_MEDIA_TYPES = frozenset(
     media_type for media_type, _extensions in TEXT_EDIT_ALLOWED_EXTENSIONS
+)
+# file_write takes any extension; file_write_media_type pairs it with a text type.
+FILE_WRITE_ALLOWED_EXTENSIONS = tuple(
+    (media_type, (ANY_EXTENSION,)) for media_type in sorted(TEXT_EDIT_MEDIA_TYPES)
 )
 MAX_TEXT_EDIT_BYTES = 4 * 1024 * 1024
 MAX_TEXT_EDIT_ANCHOR_BYTES = 16 * 1024
@@ -425,14 +432,8 @@ def _normalize_edit_newlines(value: str, newline: str) -> str:
     return normalized if newline == "\n" else normalized.replace("\n", "\r\n")
 
 
-def render_model_document(
-    *,
-    content: str,
-    format: str,
-    filename: str | None,
-    evidence_call_ids: tuple[str, ...],
-) -> ArtifactDraft:
-    """Render one bounded UTF-8 narrative with normalized LF newlines."""
+def _model_text_bytes(content: object) -> bytes:
+    """Bound one model-authored text and encode it as UTF-8 with LF newlines."""
 
     if not isinstance(content, str):
         raise ArtifactError(
@@ -477,6 +478,60 @@ def render_model_document(
                 "attempted": len(encoded),
             },
         )
+    return encoded
+
+
+@cache
+def _builtin_media_types() -> mimetypes.MimeTypes:
+    # Python's built-in table only: system mime files would vary by machine.
+    return mimetypes.MimeTypes()
+
+
+def file_write_media_type(filename: str) -> str:
+    """The text media type of a written file: Daita's text formats first, then
+    Python's table when it names one of them, otherwise text/plain."""
+
+    try:
+        return text_edit_media_type(filename)
+    except ArtifactError:
+        pass
+    guessed = _builtin_media_types().guess_type(filename, strict=True)[0]
+    return guessed if guessed in TEXT_EDIT_MEDIA_TYPES else "text/plain"
+
+
+def render_model_file(
+    *,
+    content: str,
+    filename: str,
+    evidence_call_ids: tuple[str, ...],
+) -> ArtifactDraft:
+    """Render one bounded UTF-8 text file of any extension, LF newlines."""
+
+    media_type = file_write_media_type(filename)
+    return ArtifactDraft(
+        content=_model_text_bytes(content),
+        suggested_filename=canonical_artifact_filename(
+            filename, media_type, FILE_WRITE_ALLOWED_EXTENSIONS
+        ),
+        media_type=media_type,
+        sensitivity=Sensitivity.INTERNAL,
+        provenance=ArtifactProvenance(
+            authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+            evidence_call_ids=evidence_call_ids,
+        ),
+    )
+
+
+def render_model_document(
+    *,
+    content: str,
+    format: str,
+    filename: str | None,
+    evidence_call_ids: tuple[str, ...],
+) -> ArtifactDraft:
+    """Render one bounded UTF-8 narrative with normalized LF newlines."""
+
+    encoded = _model_text_bytes(content)
     if format == "markdown":
         media_type = "text/markdown"
         requested_filename = filename or "analysis.md"

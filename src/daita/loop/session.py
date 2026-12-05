@@ -318,7 +318,6 @@ class RunSessionOptions:
 
     files_only: bool = False
     explicit_learning: bool = False
-    one_time_artifact_destinations: tuple[object, ...] = ()
     execution_preference: ExecutionPreference = ExecutionPreference.AUTO
     # The routine or job title an approval card names; None for foreground runs.
     requester: str | None = None
@@ -345,11 +344,6 @@ class RunSessionOptions:
             or self.stop_after_input_tokens < 1
         ):
             raise ValueError("session input-token stop must be a positive integer")
-        object.__setattr__(
-            self,
-            "one_time_artifact_destinations",
-            tuple(self.one_time_artifact_destinations),
-        )
 
 
 class _SingleUse:
