@@ -976,6 +976,7 @@ class EmbeddedAgent:
                 hosted=hosted,
                 home=home,
                 clock=resolved_clock,
+                downloads_directory=downloads_directory,
             )
             if any(
                 path.exists() or path.is_symlink()
@@ -1166,6 +1167,7 @@ class EmbeddedAgent:
                 hosted=hosted,
                 home=home,
                 clock=resolved_clock,
+                downloads_directory=downloads_directory,
             )
             store = await SQLiteStateStore.open(
                 home / "state.db",

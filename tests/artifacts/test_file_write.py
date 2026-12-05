@@ -44,6 +44,7 @@ class _Model:
 
     def __init__(self) -> None:
         self.steps: list[ModelResponse] = []
+        self.requests: list[ModelRequest] = []
 
     def supports_request_policy(self, request: ModelRequest) -> bool:
         return True
@@ -53,6 +54,7 @@ class _Model:
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
         assert self.steps, "script exhausted"
+        self.requests.append(request)
         return self.steps.pop(0)
 
     async def close(self, *, deadline: float | None = None) -> None:
@@ -163,6 +165,20 @@ async def test_a_hosted_home_declares_and_writes_only_outputs(tmp_path: Path) ->
             "invalid_arguments"
         )
         assert result.artifact_deliveries == ()
+    finally:
+        await agent.close()
+
+
+async def test_the_model_is_told_where_the_configured_downloads_folder_is(
+    tmp_path: Path,
+) -> None:
+    model = _Model()
+    model.stop()
+    agent, _working, downloads = await _agent(tmp_path, model)
+    try:
+        await agent.run("Where do downloads go?")
+        # A new file written there needs no card, so the model must know the path.
+        assert str(downloads) in repr(model.requests[0])
     finally:
         await agent.close()
 
