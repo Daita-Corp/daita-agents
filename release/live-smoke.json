@@ -27,6 +27,7 @@
     "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_is_reported_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",
+    "tests/live/workspace/test_file_write.py::test_live_model_writes_an_output_and_a_new_workspace_file": "passed",
     "tests/live/workspace/test_text_edit.py::test_live_model_reads_edits_approves_and_replaces_exact_bound_file": "passed"
   }
 }
