@@ -251,6 +251,7 @@ async def _open_workspace_backend(
     hosted: bool,
     home: Path,
     clock: Callable[[], datetime],
+    downloads_directory: Path | None = None,
 ) -> LocalWorkspaceBackend | None:
     if hosted:
         return None
@@ -262,6 +263,10 @@ async def _open_workspace_backend(
         agent_root=home.parent.parent,
         agent_home=home,
         clock=clock,
+        # The Downloads the model is shown is the one delivery writes to.
+        known_directories=(
+            None if downloads_directory is None else {"Downloads": downloads_directory}
+        ),
     )
 
 

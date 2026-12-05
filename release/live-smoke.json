@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:541601c96eb2805df3d8ae6fc8c0c2234c9d7c7f5c4ef3890b60dd8b1b8480d3",
-  "recorded_on": "2026-12-04",
+  "surface_digest": "sha256:bd41f030222fa6fe91ba02a4168999c84056216c560bf1d6cc5833ed92bb2b09",
+  "recorded_on": "2026-12-05",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -27,6 +27,7 @@
     "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_is_reported_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",
+    "tests/live/workspace/test_file_write.py::test_live_model_writes_an_output_and_a_new_workspace_file": "passed",
     "tests/live/workspace/test_text_edit.py::test_live_model_reads_edits_approves_and_replaces_exact_bound_file": "passed"
   }
 }

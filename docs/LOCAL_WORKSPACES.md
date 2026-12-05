@@ -159,10 +159,35 @@ atomically replaces, and records a succeeded, failed, or uncertain receipt.
 If the source changes at any point, Daita requires a fresh read and edit; it
 does not merge, rebase, redirect, or retry the mutation.
 
-There is no `file_write`, raw byte mutation, terminal execution, binary or rich
-document editor, or generic filesystem API. New files continue through a
-committed artifact and `artifact_save_local` in `create_new` mode. Hosted and
-machine-originated runs receive no ambient local edit authority.
+## Writing files
+
+`file_write` writes one UTF-8 text file of any extension. Which argument the call
+names decides where it lands:
+
+- `file_write(name, content)` writes to the agent's outputs. The file is an
+  ordinary artifact, delivered with the answer, a routine's Inbox result and
+  the work board; it never needs approval and works in every run, hosted homes
+  included. The name is a flat filename (no `/`). Writing a name again in the
+  same conversation (a job's or routine occurrence's own) makes a new version
+  that records the one it replaces.
+- `file_write(path, content, overwrite?)` writes that file on the computer. The
+  path gets the same checks as a read: private Daita state, `.env`, `*.pem`,
+  `id_rsa` and other secret-like names are refused. The folder must exist
+  (`parent_missing` otherwise). An existing file is refused with `file_exists`
+  unless `overwrite=true`.
+
+A disk write asks for approval. The card shows the target, whether it is new or
+an overwrite, the size, the sha-256, the sensitivity and the content (head and
+tail when it is over 64 KiB). The one exception is a new file in Downloads or in
+a folder saved with `daita export-location`: it is written without a card, so a
+routine can drop a file there, unless the content is restricted, which is
+refused. An overwrite always asks, rechecks the file after approval, and keeps
+its mode; a new file gets the usual permissions (the umask). Runs that cannot
+ask a person (routines, sub-runs, one-shot runs) refuse any write that needs a
+card. Hosted homes have no disk route.
+
+There is no raw byte mutation, terminal execution, binary or rich document
+editor, or generic filesystem API. Hosted runs receive no local file authority.
 
 ## Attached folders
 

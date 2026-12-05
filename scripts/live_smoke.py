@@ -225,6 +225,12 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_LOCAL_TEXT_EDIT": "1"},
     ),
     SmokeCase(
+        "workspace/file_write",
+        "tests/live/workspace/test_file_write.py::"
+        "test_live_model_writes_an_output_and_a_new_workspace_file",
+        {"DAITA_RUN_LIVE_LOCAL_TEXT_EDIT": "1"},
+    ),
+    SmokeCase(
         "artifacts/lifecycle",
         "tests/live/artifacts/test_lifecycle.py::"
         "test_live_model_artifact_creation_reuse_and_deletion_survive_reopen",

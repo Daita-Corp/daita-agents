@@ -22,10 +22,11 @@ MAX_ARTIFACT_BYTES_PER_RUN = 128 * 1024 * 1024
 MAX_ARTIFACTS_PER_AGENT = 10_000
 MAX_ARTIFACT_BYTES_PER_AGENT = 2 * 1024 * 1024 * 1024
 MAX_PERSISTENT_DESTINATIONS = 32
-MAX_ONE_TIME_DESTINATIONS = 8
 MAX_FILENAME_UTF8_BYTES = 120
 MAX_DELIVERY_FILENAME_UTF8_BYTES = 128
 MAX_COLLISION_SUFFIX = 9_999
+# An artifact policy extension that admits any extension (file_write's text files).
+ANY_EXTENSION = "*"
 MAX_TEXT_EDIT_OPERATIONS = 32
 MAX_ARTIFACT_CHANGE_SUMMARY_CHARACTERS = 512
 
@@ -356,9 +357,9 @@ class ArtifactProvenance:
             _digest(self.sql_fingerprint, "artifact sql_fingerprint")
         if self.parameters_sha256 is not None:
             _digest(self.parameters_sha256, "artifact parameters_sha256")
+        # A model-authored file may name the earlier output it replaces.
         if self.authorship is ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS and (
-            self.derived_from_artifact_id is not None
-            or self.result_binding is not None
+            self.result_binding is not None
             or self.sql_fingerprint is not None
             or self.parameters_sha256 is not None
             or bool(columns)
@@ -769,7 +770,12 @@ def canonical_artifact_filename(
             {"media_type": media_type, "allowed_extensions": ()},
         )
     stem, dot, extension = normalized.rpartition(".")
-    if not dot or not stem or f".{extension.casefold()}" not in allowed:
+    if (
+        not dot
+        or not stem
+        or f".{extension.casefold()}" not in allowed
+        and ANY_EXTENSION not in allowed
+    ):
         raise ArtifactError(
             "artifact_invalid_format",
             "The artifact filename extension does not match its media type.",

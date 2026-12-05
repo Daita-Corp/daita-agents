@@ -5,8 +5,25 @@
 Home revision unchanged (4). No home is migrated by this release. A home where
 an unattended run has run (`daita run`, `Agent.run` without an approval
 handler) stores the new `one_shot` run origin, which 1.3.6 and earlier refuse
-to open: upgrade again rather than downgrading.
+to open: upgrade again rather than downgrading. The same holds for a home
+where `file_write` wrote one output name twice: 1.3.6 and earlier reject the
+second version's link to the first.
 
+- **`file_write`.** One pinned tool writes a UTF-8 text file of any extension.
+  `file_write(name=…)` writes to the agent's outputs: no approval, in every
+  run and hosted homes, delivered like any artifact; writing a name again makes
+  a new version. `file_write(path=…, overwrite?)` writes the file on the
+  computer after an approval card that shows the content, its size, hash and
+  sensitivity; a new file in Downloads or a saved export folder needs no card,
+  so routines can write there. The folder must exist; an existing file needs
+  `overwrite=true` and keeps its mode; new files get the usual permissions.
+  Secret-like names and private Daita state are refused, as for reads. A
+  host's `downloads_directory` is now the Downloads folder the model is shown.
+  The unused one-time export destinations are removed.
+- **Unknown object counts.** A source that has not been catalogued yet, such as
+  the session folder or a database whose first catalog sync is still running, is
+  listed in the prompt's source directory with an unknown object count instead of
+  0, which read as empty.
 - **One-call file edits.** `file_edit` replaces `artifact_edit_text` and the
   `artifact_save_local` step: one call changes a local text file by exact
   replacements, after one approval whose card shows the old and new text. It

@@ -794,7 +794,7 @@ async def test_public_create_and_open_inject_the_observer(tmp_path):
     first_provider = MockModelProvider((_stop("created"),))
     profile = ModelProfile(
         id=first_provider.provider_id,
-        context_window_tokens=20_000,
+        context_window_tokens=24_000,
         max_output_tokens=1_000,
         supports_tools=True,
     )
@@ -842,7 +842,7 @@ async def test_public_admission_observation_is_opt_in_and_payload_free(tmp_path)
     provider = MockModelProvider((_stop("observed"),))
     profile = ModelProfile(
         id=provider.provider_id,
-        context_window_tokens=20_000,
+        context_window_tokens=24_000,
         max_output_tokens=1_000,
         supports_tools=True,
     )

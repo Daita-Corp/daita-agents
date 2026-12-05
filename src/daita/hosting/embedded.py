@@ -75,10 +75,7 @@ from ..adapters.registry import (
 )
 from ..adapters.sqlite import SQLiteSource
 from ..artifacts.bytes import ArtifactByteStorage
-from ..artifacts.delivery import (
-    ArtifactDestinationGrant,
-    LocalArtifactDelivery,
-)
+from ..artifacts.delivery import LocalArtifactDelivery
 from ..artifacts.models import (
     ArtifactDeliveryReceipt,
     ArtifactDestination,
@@ -979,6 +976,7 @@ class EmbeddedAgent:
                 hosted=hosted,
                 home=home,
                 clock=resolved_clock,
+                downloads_directory=downloads_directory,
             )
             if any(
                 path.exists() or path.is_symlink()
@@ -1169,6 +1167,7 @@ class EmbeddedAgent:
                 hosted=hosted,
                 home=home,
                 clock=resolved_clock,
+                downloads_directory=downloads_directory,
             )
             store = await SQLiteStateStore.open(
                 home / "state.db",
@@ -2711,7 +2710,6 @@ class EmbeddedAgent:
         files_only: bool = False,
         run_id: str | None = None,
         evidence: RunSessionEvidence | None = None,
-        one_time_artifact_destinations: tuple[ArtifactDestinationGrant, ...] = (),
         caller_principal_id: str | None = None,
         unattended: bool = False,
     ) -> LoopExit:
@@ -2848,7 +2846,6 @@ class EmbeddedAgent:
             options = RunSessionOptions(
                 files_only=files_only,
                 explicit_learning=explicit_learning,
-                one_time_artifact_destinations=one_time_artifact_destinations,
             )
             session = RunSession(
                 run=run_input,

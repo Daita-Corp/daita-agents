@@ -2485,11 +2485,6 @@ class CapabilityRuntime:
                 conversation_id=run.conversation_id or run.id,
                 source_scope=run.resolved_source_scope,
                 request_sensitivity=sensitivity,
-                one_time_artifact_destinations=(
-                    ()
-                    if session is None
-                    else session.options.one_time_artifact_destinations
-                ),
                 provenance=provenance,
             )
             if capability.operational_effect is not OperationalEffect.NONE:
@@ -2671,11 +2666,6 @@ class CapabilityRuntime:
             conversation_id=run.conversation_id or run.id,
             source_scope=run.resolved_source_scope,
             request_sensitivity=sensitivity,
-            one_time_artifact_destinations=(
-                ()
-                if session is None
-                else session.options.one_time_artifact_destinations
-            ),
             provenance=provenance,
         )
         permit = await self._call_io_permit(

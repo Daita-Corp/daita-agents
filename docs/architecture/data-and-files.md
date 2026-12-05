@@ -649,6 +649,30 @@ binding. Artifacts committed by the retired `artifact_edit_text`
 (`artifact.edit_text`) still publish through `artifact_save_local` in
 `replace_bound_file` mode.
 
+`file_write` is one pinned view with two routes in the artifact domain, chosen
+by whether the call names `path` (`mode_by_presence`). Without it,
+`artifact.file_write` returns an ordinary model-authored draft that the runtime
+commits, so it reaches `LoopExit.artifacts`, routine outcomes and the Inbox like
+any artifact; evidence and the request set its sensitivity, and the domain sets
+`derived_from_artifact_id` to the newest ready artifact with the same filename
+in the run's conversation (a routine occurrence: its own run), so a name
+written again is a new version. Model-authored artifacts may carry that link;
+they still cannot claim exact-export facts. Any extension is admitted
+(`ANY_EXTENSION` in the policy); the domain checks the media type is the one
+`file_write_media_type` gives the name. With `path`,
+`artifact.file_write_disk` (`CHANGE_INFRASTRUCTURE`, declared only with a
+workspace, so never hosted) resolves the target through
+`LocalWorkspaceBackend.resolve_write_target`, which applies the read checks
+again after the folder's links resolve. Like `file_edit`, its executor commits
+its own artifact after approval: a new file goes through
+`LocalArtifactDelivery.save_new_file` (exact name, no ` (1)` suffix, umask
+mode, the reviewed folder identity), an overwrite through the bound
+replacement with the content hash seen at preflight. A new file in Downloads or
+a saved export folder needs no card; everything else asks, so runs that cannot
+ask refuse it. The receipt is an `ArtifactDeliveryReceipt` in
+`artifact_deliveries`, with no effect receipt. There are no one-time
+destinations: the disk route admits its folder directly.
+
 The artifact store is the sole storage boundary for committed artifact bytes
 and manifests. `ArtifactByteStorage` supplies only exclusive publication,
 bounded reads and idempotent deletion; the existing registry and lifecycle owner
@@ -670,8 +694,9 @@ known artifact ID owned by the current agent home. `artifact_create` with
 records the parent artifact. The typed owner API `Agent.list_artifacts` supplies
 bounded pages across conversations for human management in the TUI's `/artifacts`
 screen; hosted listings retain caller isolation. Model inventory remains
-conversation-scoped. There is no hidden current-file pointer, raw model
-path/byte interface, or alternate artifact execution path.
+conversation-scoped. There is no hidden current-file pointer, raw byte
+interface, or alternate artifact execution path; the only model path to disk is
+`file_write` and `file_edit`, through delivery.
 
 `artifact_create` routes by `from` to four unchanged capabilities: `table`,
 `document`, `tool_result` (canonical JSON snapshot) and `artifact` (XLSX to CSV

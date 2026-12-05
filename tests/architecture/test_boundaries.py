@@ -408,7 +408,6 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     ).read_text(encoding="utf-8")
     delivery = (PACKAGE / "artifacts" / "delivery.py").read_text(encoding="utf-8")
     embedded = (PACKAGE / "hosting" / "embedded.py").read_text(encoding="utf-8")
-    production = _python_text(PACKAGE)
     assert _class_owners("FileEditExecutor") == {"domains/data/export_capabilities.py"}
     assert _class_owners("LocalArtifactDelivery") == {"artifacts/delivery.py"}
     assert "os.replace(" not in workspace
@@ -418,7 +417,9 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     assert "subprocess" not in _imports(
         PACKAGE / "domains" / "data" / "export_capabilities.py"
     )
-    assert "file_write" not in production
+    assert _class_owners("FileWriteDiskExecutor") == {
+        "domains/data/export_capabilities.py"
+    }
     assert "exact_target_resolver=workspace_backend" in embedded
     assert "LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS" in embedded
     assert "LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS" in embedded

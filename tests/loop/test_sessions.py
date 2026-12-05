@@ -46,14 +46,8 @@ async def test_run_session_is_immutable_single_use_and_isolated():
     store = InMemoryTranscriptStore()
     first_run = _run("run-one", conversation_id="one")
     second_run = _run("run-two", conversation_id="two")
-    first_options = RunSessionOptions(
-        files_only=True,
-        one_time_artifact_destinations=("destination-one",),
-    )
-    second_options = RunSessionOptions(
-        explicit_learning=True,
-        one_time_artifact_destinations=("destination-two",),
-    )
+    first_options = RunSessionOptions(files_only=True)
+    second_options = RunSessionOptions(explicit_learning=True)
     first = RunSession(
         run=first_run,
         writer=RunSessionWriter(store, first_run),
@@ -73,8 +67,7 @@ async def test_run_session_is_immutable_single_use_and_isolated():
     assert first.prepared is not second.prepared
     assert first.options is first_options
     assert second.options is second_options
-    assert first.options.one_time_artifact_destinations == ("destination-one",)
-    assert second.options.one_time_artifact_destinations == ("destination-two",)
+    assert first.options.files_only and not second.options.files_only
     with pytest.raises(FrozenInstanceError):
         first.options.files_only = False  # type: ignore[misc]
 
