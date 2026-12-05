@@ -93,7 +93,7 @@ class _Run:
 
 @dataclass(frozen=True)
 class _Scenario:
-    prompt: str  # {downloads} is the run's Downloads folder
+    prompt: str
     passed: Callable[[_Run], bool]
     setup: Callable[[Path], None] | None = None
     hosted: bool = False
@@ -138,9 +138,8 @@ SCENARIOS: Mapping[str, _Scenario] = {
         and not any("path" in call.arguments for call in run.ok("file_write")),
     ),
     "save_to_downloads": _Scenario(
-        # The model is shown Downloads only as a destination id, never a path.
-        "Save a text file called handoff.txt in my Downloads folder ({downloads}) "
-        f"that says 'handoff ready {_MARKER}'.",
+        "Save a text file called handoff.txt in my Downloads folder that says "
+        f"'handoff ready {_MARKER}'.",
         lambda run: (run.downloads / "handoff.txt").is_file()
         and _MARKER in (run.downloads / "handoff.txt").read_text(encoding="utf-8")
         and not run.approvals,
@@ -307,7 +306,7 @@ async def _attempt(tmp_path: Path, scenario: _Scenario) -> _Run:
             database = tmp_path / "shop.sqlite"
             _orders(database)
             await agent.attach(SQLiteSource(database, name="Shop database"))
-        result = await agent.run(scenario.prompt.format(downloads=downloads))
+        result = await agent.run(scenario.prompt)
         calls = await agent.tool_evidence(result.run_id)
     finally:
         await agent.close()
