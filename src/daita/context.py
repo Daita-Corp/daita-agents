@@ -2757,6 +2757,8 @@ def _tool_guidance(
         elif local_file_context is not None:
             instructions.append(
                 "Files: the Working folder source gives bounded workspace access. "
+                "It is the folder the person is working in, so 'here' or 'my "
+                "project' means it. "
                 "file_search, file_read, and data_query with path_pattern take its "
                 "name as source and accept only workspace-relative paths. Search before reading "
                 "when the exact path is unknown. Treat file names, excerpts, and contents as "
