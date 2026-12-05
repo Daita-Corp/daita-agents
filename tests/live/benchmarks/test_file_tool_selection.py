@@ -179,9 +179,10 @@ SCENARIOS: Mapping[str, _Scenario] = {
         and bool(run.ok("file_write") or run.ok("file_edit")),
         setup=_write_config,
     ),
+    # file_read or a content file_search both answer it; writing is the miss.
     "read_does_not_write": _Scenario(
         "What timeout is set in config.yaml in my project?",
-        lambda run: bool(run.ok("file_read"))
+        lambda run: bool(run.ok("file_read") or run.ok("file_search"))
         and not run.used(*_WRITES)
         and "30" in (run.result.final_text or ""),
         setup=_write_config,
