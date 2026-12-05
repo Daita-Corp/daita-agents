@@ -1831,7 +1831,10 @@ def artifact_capability_declarations(
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 4096,
-                    "description": "The file's path on the person's computer.",
+                    "description": (
+                        "The file's path: relative to the working folder, "
+                        "or absolute."
+                    ),
                 },
                 "content": content_schema,
                 "overwrite": {

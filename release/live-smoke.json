@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:13f864f51abba9463a32e4272a25677b9feeeea72c746ea6297d07d3af6338df",
+  "surface_digest": "sha256:95de66b42527289aa173c04013b840e65333a70818408a5c82edc37cb884ca12",
   "recorded_on": "2026-12-05",
   "billing": "subscription",
   "cases": {
@@ -13,7 +13,7 @@
     "tests/live/data/test_model_scratchpad.py::test_live_model_exports_the_set_it_kept[0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_drift_during_approval_does_not_reapply[openai:gpt-5.6-terra-0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_mixed_upsert_and_repeat[openai:gpt-5.6-terra-0]": "passed",
-    "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed_on_rerun",
+    "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed",
     "tests/live/data/test_source_connect.py::test_live_model_reaches_a_keyless_api_from_plain_words": "passed",
     "tests/live/data_operations/test_workflows.py::test_live_analytical_correctness[openai:gpt-5.6-terra-0-join_grain-00]": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_asks_and_uses_the_answer": "passed",
