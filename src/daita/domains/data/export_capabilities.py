@@ -694,9 +694,7 @@ class FileWriteDiskExecutor:
             self._workspace.resolve_save_folder_target, path, folders
         )
         if target is None:
-            target = await asyncio.to_thread(
-                self._workspace.resolve_write_target, path
-            )
+            target = await asyncio.to_thread(self._workspace.resolve_write_target, path)
         parent, filename = target
         # The text is the model's own, so it is as sensitive as what it has seen.
         floor = [Sensitivity(request.request_sensitivity.value)]
