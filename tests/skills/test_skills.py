@@ -703,7 +703,7 @@ async def test_historical_skill_bodies_are_redacted_without_changing_storage(tmp
         "skill-history",
         root=tmp_path,
         model=provider,
-        model_profile=_profile(provider),
+        model_profile=_profile(provider, context=28_000),
         workspace=workspace_for(tmp_path),
     )
     try:
