@@ -690,7 +690,7 @@ mode, the reviewed folder identity), an overwrite through the bound
 replacement with the content hash seen at preflight. A new file in Downloads or
 a saved export folder needs no card; everything else asks, so runs that cannot
 ask refuse it. The receipt is an `ArtifactDeliveryReceipt` in
-`artifact_deliveries`, with no effect receipt. There are no one-time
+`artifact_deliveries`, with no effect receipt (invariant 5 says why). There are no one-time
 destinations: the disk route admits its folder directly.
 
 The artifact store is the sole storage boundary for committed artifact bytes

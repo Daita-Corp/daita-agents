@@ -7,6 +7,13 @@ silently repeating it. The receipt binds the exact capability, run, call, and
 normalized operation. A repeated operation in the same run or occurrence is
 not dispatched again, including after definite non-application.
 
+Saving a file to your own computer (`file_write` with a path, `file_edit`) is
+not one of these effects. It asks with a card, except a new file in Downloads or
+a saved export folder, and is recorded after the write by a delivery receipt:
+where the file went, its hash, and whether its outcome is uncertain. An
+uncertain save is reported to the run and does not hold a job, pause a routine
+or block other actions; open the folder to see what happened.
+
 Every effect is approved by a person at the time, in a chat or a job's main
 run. Approve, and the receipt is reserved and the action dispatched once; deny,
 and the run continues with the refusal and nothing is written. A job card

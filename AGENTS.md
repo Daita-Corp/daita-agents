@@ -155,6 +155,17 @@ These protect users. Each comes with the reason it exists.
    unexplained writes to a user's systems are the worst failure Daita can
    cause, and unattended work is where nobody would notice them; but a person
    approving the same scheduled write every day stops reading the card.*
+   Saving a file on the person's own computer (`file_write` with a path,
+   `file_edit`) is not an external effect in this sense. It is approved by its
+   card, or, for a new file in Downloads or a saved export folder, by the
+   person having chosen that folder, and it is recorded after the write by its
+   delivery receipt: where the file went, its hash and whether its outcome is
+   uncertain. It takes no effect receipt and does not hold a
+   job or pause a routine. *Why: the person can open the folder and see the
+   result. An overwrite is refused unless the file still matches what they
+   approved, and a new file never replaces an existing one, so the worst case
+   is a save they can check by opening the folder, not a hidden duplicate
+   change in another system.*
 6. **A run's scope is fixed when the run starts.** Model text and tool results
    cannot widen it during the run. *Why: unattended work must stay within what
    the person set up, and a prompt injection must not reach new sources.*
@@ -282,7 +293,8 @@ user's side.
    than creating a new domain.
 2. Declare a `Capability` in that domain's declarations with a stable `id`,
    input and output schemas, `access_mode` and `operational_effect`. Add an
-   `EffectReceiptPolicy` for external effects; a chat run or a job's main run
+   `EffectReceiptPolicy` for external effects (a save to the person's own
+   computer is not one; see invariant 5); a chat run or a job's main run
    asks a person before performing one, and every other run refuses it.
 3. Implement its `Executor`, plus an optional `ToolView` for the model-facing
    shape.
@@ -612,6 +624,8 @@ protects the user in its place.
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and
   finalized with its evidence; the only truth about whether the effect happened.
+  A save to the person's own computer has a delivery receipt instead, recorded
+  after the write.
 - **Sensitivity**: an information-handling classification. It never confers
   execution authority.
 - **Source scope**: the sources a run may read, frozen when the run is
