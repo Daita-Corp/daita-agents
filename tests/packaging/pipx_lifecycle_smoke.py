@@ -206,8 +206,9 @@ def main() -> int:
         _run(
             [
                 pipx,
+                # Without --skip-maintenance, as people run it: pipx refuses a
+                # shared pip older than its floor instead of upgrading it.
                 "install",
-                "--skip-maintenance",
                 str(candidate_wheel),
             ],
             cwd=outside_checkout,
@@ -728,7 +729,7 @@ assert any(item.startswith("defusedxml") for item in requirements)
         )
 
         _run(
-            [pipx, "reinstall", "--skip-maintenance", "daita-agents"],
+            [pipx, "reinstall", "daita-agents"],
             cwd=outside_checkout,
             env=environment,
         )
