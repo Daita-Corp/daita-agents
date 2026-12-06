@@ -87,6 +87,10 @@ running at a restart are marked failed with "Interrupted by restart."; the
 model sees that and can delegate again. A run that ends with final text while
 no checklist item is `pending` or `in_progress` finishes the job: that text is
 its result, delivered to the originating conversation's Inbox as a Done card.
+The card's `artifact_references` are the newest artifact of each filename in the
+job's conversation, so from any main run (sub-runs keep their own), at most
+`MAX_OUTCOME_ARTIFACT_REFERENCES` within the delivery byte bounds; they are read
+from the artifact records when the run ends, so a restart loses none.
 Final text while items are open ends only that run; the next run sees it as the
 previous run's last message. Each run's payload also lists, as
 `saved_artifacts`, the newest 20 artifacts the job's main runs and sub-runs
@@ -183,7 +187,9 @@ at creation (invariant 5) are stored only from home revision 5. An uncertain rec
 version pauses the routine until a person resolves it.
 
 Routine occurrences validate committed artifacts against one fixed code
-outcome (any artifacts within the shared delivery bounds). `DistributionPlan` freezes ordered target bindings. `Delivery` is the sole
+outcome (any artifacts within the shared delivery bounds, all from the
+occurrence's run); a job's Done card is not held to that contract, since its
+files may come from any of the job's main runs. `DistributionPlan` freezes ordered target bindings. `Delivery` is the sole
 durable representation of a logical delivery; the Inbox is a bounded product
 view over deliveries. The only distribution destination is the originating
 conversation inbox. Producer finalization validates committed artifacts and

@@ -25,6 +25,13 @@ from ..capabilities import (
     OperationalEffect,
 )
 from ..capability_runtime import MachineScopeBuilder
+from ..distribution.models import (
+    MAX_OUTCOME_ARTIFACT_BYTES,
+    MAX_OUTCOME_ARTIFACT_REFERENCES,
+    MAX_OUTCOME_TOTAL_ARTIFACT_BYTES,
+    OutcomeArtifactReference,
+    outcome_artifact_reference,
+)
 from ..distribution.owner import conversation_inbox_plan
 from ..hosting.execution_governor import AdmissionClosedError, RunAdmissionCoordinator
 from ..llm.errors import ProviderErrorCode
@@ -71,6 +78,7 @@ _IDLE_WAIT_SECONDS = 300.0
 _MAX_PAYLOAD_BYTES = 60 * 1024
 _PREVIOUS_MESSAGE_CHARACTERS = 4_000
 _SAVED_ARTIFACTS = 20
+_OUTPUTS_LISTED = 100
 _TITLE_CHARACTERS = 120
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 # A main run that stopped at one of the run's own limits continues in a new
@@ -449,6 +457,7 @@ class JobSupervisor:
             state = failure_code = None
         else:
             self._quota_holds.pop(job_id, None)
+        outputs = await self._outputs(job) if state is JobState.DONE else ()
         await self._owner.end_run(
             job_id,
             run_id,
@@ -459,6 +468,7 @@ class JobSupervisor:
             final_text=result.final_text if state is JobState.DONE else None,
             sensitivity=result.sensitivity,
             refund_run=rate_limited,
+            outputs=outputs,
         )
 
     async def delegate(
@@ -623,6 +633,38 @@ class JobSupervisor:
             return ()  # An unavailable artifact store leaves the run without the list.
         found.sort(key=lambda ref: (ref.created_at, ref.artifact_id), reverse=True)
         return tuple(found[:_SAVED_ARTIFACTS])
+
+    async def _outputs(self, job: Job) -> tuple[OutcomeArtifactReference, ...]:
+        """The Done card's files: the newest output of each name the job's main
+        runs saved (any run, not just the last), as many as a delivery carries.
+
+        They are read from the artifact records, so a run that ends after a
+        restart lists what earlier runs saved too.
+        """
+
+        try:
+            refs = await self._list_artifacts(job.job_id, _OUTPUTS_LISTED)
+        except ArtifactError:
+            return ()  # The card still carries the result; files stay in /artifacts.
+        names: set[str] = set()
+        outputs: list[OutcomeArtifactReference] = []
+        total = 0
+        for ref in refs:  # newest first, so an older output of a name is skipped
+            if ref.filename in names:
+                continue
+            names.add(ref.filename)
+            if (
+                len(outputs) == MAX_OUTCOME_ARTIFACT_REFERENCES
+                or ref.byte_size > MAX_OUTCOME_ARTIFACT_BYTES
+                or total + ref.byte_size > MAX_OUTCOME_TOTAL_ARTIFACT_BYTES
+            ):
+                continue
+            try:
+                outputs.append(outcome_artifact_reference(ref))
+            except ValueError:
+                continue  # One the Inbox cannot carry stays in /artifacts.
+            total += ref.byte_size
+        return tuple(outputs)
 
     def _charged_tokens(self, result: LoopExit) -> int:
         """Known usage counts as measured; unknown usage is charged the run limit.

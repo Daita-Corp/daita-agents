@@ -14,7 +14,9 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 - **asks you** when it needs you: the job waits as *Needs you* with its
   question, and your answer lets it carry on;
 - finishes by writing its result, which arrives in the conversation's Inbox as
-  a Done card, with a notification when no window is watching.
+  a Done card, with a notification when no window is watching. The card lists
+  the outputs the job saved (`file_write(name=…)`), the newest of each name
+  from any of its runs, up to 8.
 
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays
