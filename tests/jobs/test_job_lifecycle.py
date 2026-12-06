@@ -455,6 +455,41 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
         await agent.close()
 
 
+async def test_the_done_card_carries_the_outputs_of_every_run_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    model = JobModel()
+    started = asyncio.Event()
+
+    async def hang(request: ModelRequest) -> ModelResponse:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    write = {"name": "report.md", "content": "# Report\n"}
+    model.script(main=[reply(ToolCall("write", "file_write", write)), hang])
+    agent = await open_job_agent(tmp_path, model)
+    job = await agent.start_job(OBJECTIVE)
+    await asyncio.wait_for(started.wait(), timeout=10)
+    await agent.close()
+
+    resumed_model = JobModel()
+    resumed_model.script(main=[reply(text="The report is written.")])
+    agent = await open_job_agent(tmp_path, resumed_model, reopen=True)
+    try:
+        done = await wait_for_job(
+            agent, job.job_id, in_state(JobState.DONE), model=resumed_model
+        )
+        assert done.run_count == 2
+        (delivery,) = await agent.list_deliveries(conversation_id=job.conversation_id)
+        (output,) = delivery.artifact_references
+        payload = await agent.read_artifact(output.artifact_id)
+        assert payload.ref.filename == "report.md"
+        assert output.producing_run_id != delivery.resulting_run_id
+    finally:
+        await agent.close()
+
+
 async def test_a_job_waiting_for_a_slot_keeps_waiting_and_runs_with_its_full_time(
     tmp_path: Path,
 ) -> None:

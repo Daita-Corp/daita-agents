@@ -9,6 +9,14 @@ to open: upgrade again rather than downgrading. The same holds for a home
 where `file_write` wrote one output name twice: 1.3.6 and earlier reject the
 second version's link to the first.
 
+- **Jobs deliver their outputs.** A job's Done card in the Inbox now lists the
+  outputs the job saved, as a routine's does, so `file_write(name="report.md")`
+  in a job reaches the person. It lists the newest output of each name from any
+  of the job's main runs, not only the last, so a file written before a restart,
+  a full context or an answer still arrives; sub-run outputs stay in
+  `/artifacts`. A card carries at most 8 files within the usual delivery size
+  bounds; the rest stay in `/artifacts`. A job that saved no file delivers as
+  before.
 - **Artifact tools folded into the file tools.** The model loses
   `artifact_create`, `artifact_list`, `artifact_read`, `artifact_save_local`
   and `artifact_set_export_location`; their jobs move to tools it already has.

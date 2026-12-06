@@ -15,6 +15,7 @@ from ..capabilities import RecoveryKind, ToolRecovery
 from ..distribution.models import (
     Delivery,
     DeliverySubjectKind,
+    OutcomeArtifactReference,
     OutcomeConclusionKind,
     OutcomeState,
     conclusion_preview_projection,
@@ -466,8 +467,10 @@ class JobOwner:
         final_text: str | None = None,
         sensitivity: ModelSensitivity = ModelSensitivity.PUBLIC,
         refund_run: bool = False,
+        outputs: tuple[OutcomeArtifactReference, ...] = (),
     ) -> Job | None:
-        """Charge one main run and apply its outcome; ``done`` delivers it.
+        """Charge one main run and apply its outcome; ``done`` delivers it
+        with ``outputs``, the files the job made.
 
         ``refund_run`` gives back the run ``begin_run`` counted, for a run the
         provider refused rather than one the job spent.
@@ -508,7 +511,7 @@ class JobOwner:
                 job,
                 run_id,
                 final_text,
-                job.sensitivity,
+                outputs,
                 delivery_id=self._id_factory("delivery"),
             )
 
@@ -625,13 +628,15 @@ def _done_delivery(
     job: Job,
     run_id: str,
     final_text: str,
-    sensitivity: ModelSensitivity,
+    outputs: tuple[OutcomeArtifactReference, ...],
     *,
     delivery_id: str,
 ) -> Delivery:
-    # shortcut: the Done card carries the final answer, not artifacts; add the
-    # final run's artifact references if people need them in the Inbox.
     digest, preview, truncated = conclusion_preview_projection(final_text)
+    # The card is at least as sensitive as any file it carries.
+    sensitivity = job.sensitivity
+    for output in outputs:
+        sensitivity = _higher(sensitivity, output.sensitivity)
     observed_at = job.updated_at
     return construct_logical_delivery(
         delivery_id=delivery_id,
@@ -649,7 +654,7 @@ def _done_delivery(
         conclusion_preview=preview,
         conclusion_preview_truncated=truncated,
         resulting_run_id=run_id,
-        artifact_references=(),
+        artifact_references=outputs,
         effective_sensitivity=sensitivity,
         provenance_digest="sha256:"
         + sha256(

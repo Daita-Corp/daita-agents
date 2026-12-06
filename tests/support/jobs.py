@@ -103,7 +103,7 @@ class JobModel:
     )
 
     def __init__(self) -> None:
-        self.main: list[Step] = []
+        self.main: list[Step | SubrunStep] = []
         self.user: list[Step] = []
         self.subruns: dict[str, SubrunStep] = {}
         self.requests: list[tuple[str, ModelRequest]] = []
@@ -112,7 +112,7 @@ class JobModel:
     def script(
         self,
         *,
-        main: Iterable[Step] = (),
+        main: Iterable[Step | SubrunStep] = (),
         user: Iterable[Step] = (),
         subruns: dict[str, SubrunStep] | None = None,
     ) -> None:
@@ -146,7 +146,8 @@ class JobModel:
         steps = self.main if kind == "job" else self.user
         assert steps, f"{kind} script exhausted"
         step = steps.pop(0)
-        return step(request) if callable(step) else step
+        answer = step(request) if callable(step) else step
+        return await answer if inspect.isawaitable(answer) else answer
 
     def kinds(self) -> list[str]:
         return [kind for kind, _request in self.requests]

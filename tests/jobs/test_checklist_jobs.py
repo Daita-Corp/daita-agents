@@ -147,6 +147,7 @@ async def test_a_job_plans_delegates_two_parallel_subruns_and_delivers(
         assert delivery.subject_id == job.job_id
         assert delivery.conclusion_state is OutcomeState.SUCCEEDED
         assert delivery.conclusion_preview == done.final_summary
+        assert delivery.artifact_references == ()  # It wrote no file.
         board = await agent.work_board()
         (card,) = board.columns[WorkColumn.DONE]
         assert card.kind is WorkKind.JOB and card.id == job.job_id
