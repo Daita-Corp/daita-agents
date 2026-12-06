@@ -23,32 +23,23 @@ from ...artifacts.models import (
     ArtifactDraft,
     ArtifactError,
     ArtifactLocalFileBinding,
-    ArtifactPayload,
     ArtifactProvenance,
     ArtifactRef,
     ArtifactResourceBinding,
     ArtifactResultBinding,
     ArtifactTextChangeSummary,
     artifact_delivery_receipt_to_mapping,
-    artifact_destination_to_mapping,
     canonical_artifact_filename,
 )
 from ...artifacts.renderers import (
     ARROW_ALLOWED_EXTENSIONS,
     ARROW_MEDIA_TYPE,
     CSV_ALLOWED_EXTENSIONS,
-    DOCUMENT_ALLOWED_EXTENSIONS,
     FILE_WRITE_ALLOWED_EXTENSIONS,
-    HTML_ALLOWED_EXTENSIONS,
-    HTML_MEDIA_TYPE,
     MAX_CSV_BYTES,
     MAX_CSV_COLUMNS,
     MAX_CSV_ROWS,
     MAX_CSV_SECONDS,
-    MAX_MODEL_TABULAR_BYTES,
-    MAX_MODEL_TABULAR_CELL_CHARACTERS,
-    MAX_MODEL_TABULAR_COLUMNS,
-    MAX_MODEL_TABULAR_ROWS,
     MAX_TEXT_EDIT_ANCHOR_BYTES,
     MAX_TEXT_EDIT_BYTES,
     MAX_TEXT_EDIT_OCCURRENCES,
@@ -63,9 +54,8 @@ from ...artifacts.renderers import (
     file_write_media_type,
     read_exact_xlsx_data,
     render_exact_csv,
-    render_model_document,
     render_model_file,
-    render_model_tabular,
+    render_model_workbook,
     text_edit_media_type,
 )
 from ...artifacts.result_snapshot import (
@@ -76,7 +66,6 @@ from ...artifacts.result_snapshot import (
 )
 from ...artifacts.store import AgentHomeArtifactStore
 from ...capabilities import (
-    TOOL_MODE_ARGUMENT,
     AccessMode,
     ArtifactPolicy,
     CallProvenance,
@@ -94,6 +83,7 @@ from ...capabilities import (
     ToolPresentation,
     ToolTextTrust,
     ToolView,
+    output_name_schema,
     resource_id_schema,
     source_id_schema,
 )
@@ -113,10 +103,13 @@ from ...scope import (
     EffectiveSourceScope,
     SourceScopeCatalog,
     narrowed_read_access,
-    resolve_effective_source_scope,
     run_read_narrowings,
 )
-from .controller import DATA_EXPORT_TABULAR_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID
+from .controller import (
+    DATA_EXPORT_TABULAR_CAPABILITY_ID,
+    OUTPUT_CAPABILITY_IDS,
+    TEXT_READ_CAPABILITY_ID,
+)
 from .scratch_query import SCRATCH_RESULT_KEYS, ScratchQueries
 from .scratchpad import SCRATCH_ADAPTER_ID
 from .sql import (
@@ -127,14 +120,6 @@ from .sql import (
     checked_reads,
 )
 
-DOCUMENT_CREATE_CAPABILITY_ID = "artifact.create_document"
-DOCUMENT_CREATE_EXECUTOR_ID = "artifact.create_document.executor"
-DOCUMENT_CREATE_OUTPUT_KIND = "artifact.document"
-
-ARTIFACT_CREATE_TABULAR_CAPABILITY_ID = "artifact.create_tabular"
-ARTIFACT_CREATE_TABULAR_EXECUTOR_ID = "artifact.create_tabular.executor"
-ARTIFACT_CREATE_TABULAR_OUTPUT_KIND = "artifact.tabular"
-
 RESULT_SNAPSHOT_CAPABILITY_ID = "artifact.snapshot_result"
 RESULT_SNAPSHOT_EXECUTOR_ID = "artifact.snapshot_result.executor"
 RESULT_SNAPSHOT_OUTPUT_KIND = "artifact.result_snapshot"
@@ -142,34 +127,12 @@ RESULT_SNAPSHOT_OUTPUT_KIND = "artifact.result_snapshot"
 DATA_EXPORT_TABULAR_EXECUTOR_ID = "data.export_tabular.executor"
 TABULAR_EXPORT_OUTPUT_KIND = "artifact.tabular_export"
 
-ARTIFACT_CREATE_TOOL_NAME = "artifact_create"
-ARTIFACT_CREATE_SOURCE_ARGUMENT = "from"
-ARTIFACT_CREATE_DESCRIPTION = (
-    "Create one artifact; from selects the input. table: bounded derived "
-    "findings (columns, rows, format csv|xlsx|html, evidence_refs = result_refs "
-    "it derives from), not an exact source export. document: format "
-    "markdown|txt with content. tool_result: canonical JSON of one earlier "
-    "successful result (result_ref). artifact: convert a Daita XLSX snapshot "
-    "(artifact_id) to format=csv without rerunning its source. filename is "
-    "optional. Never put artifact bytes in arguments."
-)
-
-ARTIFACT_LIST_CAPABILITY_ID = "artifact.list"
-ARTIFACT_LIST_EXECUTOR_ID = "artifact.list.executor"
-ARTIFACT_LIST_TOOL_NAME = "artifact_list"
-ARTIFACT_LIST_OUTPUT_KIND = "artifact.list_result"
 MAX_MODEL_ARTIFACT_LIST_ITEMS = 50
 
-ARTIFACT_READ_CAPABILITY_ID = "artifact.read"
-ARTIFACT_READ_EXECUTOR_ID = "artifact.read.executor"
-ARTIFACT_READ_TOOL_NAME = "artifact_read"
 ARTIFACT_READ_OUTPUT_KIND = "artifact.read_result"
 MAX_MODEL_ARTIFACT_TEXT_BYTES = 16 * 1024
 MAX_MODEL_ARTIFACT_XLSX_ROWS = 50
 
-ARTIFACT_CONVERT_CAPABILITY_ID = "artifact.convert"
-ARTIFACT_CONVERT_EXECUTOR_ID = "artifact.convert.executor"
-ARTIFACT_CONVERT_OUTPUT_KIND = "artifact.conversion"
 
 # Retired tool; its ID stays so earlier edit artifacts still publish and decode.
 ARTIFACT_EDIT_TEXT_CAPABILITY_ID = "artifact.edit_text"
@@ -190,23 +153,24 @@ FILE_WRITE_DESCRIPTION = (
     "Write a UTF-8 text file of any text extension. With name, a flat filename "
     "like report.md, it is one of your outputs: no approval, delivered with your "
     "answer, and writing the same name again in this conversation makes a new "
-    "version."
+    "version. A .xlsx name takes CSV content (header row first) and makes an "
+    "Excel workbook. With from_output (a workbook export like rows.xlsx) instead "
+    "of content and a .csv name, it saves that workbook's rows as an exact CSV."
 )
 _FILE_WRITE_DISK_NOTE = (
-    " With path instead of name, it writes that file on the person's computer. "
-    "The folder must exist and an existing file needs overwrite=true. The person "
-    "approves the write, except a new file in Downloads or a saved export folder."
+    " With path instead of name, it writes that file on the person's computer: "
+    "content, or from_output to copy one of your outputs (any type, like a "
+    "workbook) there. The folder must exist and an existing file needs "
+    "overwrite=true. The person approves the write, except a new file in "
+    "Downloads or a saved export folder."
+)
+_FILE_WRITE_SNAPSHOT_NOTE = (
+    " With from_result (a result_ref like r3) instead of content, it saves that "
+    "earlier result exactly as a JSON output; name is optional."
 )
 
-ARTIFACT_SAVE_LOCAL_CAPABILITY_ID = "artifact.save_local"
-ARTIFACT_SAVE_LOCAL_EXECUTOR_ID = "artifact.save_local.executor"
-ARTIFACT_SAVE_LOCAL_TOOL_NAME = "artifact_save_local"
 ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND = "artifact.delivery_receipt"
 
-ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID = "artifact.set_export_location"
-ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID = "artifact.set_export_location.executor"
-ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME = "artifact_set_export_location"
-ARTIFACT_EXPORT_LOCATION_OUTPUT_KIND = "artifact.export_location"
 ARTIFACT_DOMAIN_OWNER_ID = "artifacts"
 
 
@@ -359,76 +323,11 @@ def resolved_exact_export_sensitivity(
     return Sensitivity.RESTRICTED if selected is Sensitivity.UNKNOWN else selected
 
 
-class DocumentArtifactExecutor:
-    executor_id = DOCUMENT_CREATE_EXECUTOR_ID
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        content = request.arguments["content"]
-        format_name = request.arguments["format"]
-        filename = request.arguments.get("filename")
-        assert isinstance(content, str)
-        assert isinstance(format_name, str)
-        assert filename is None or isinstance(filename, str)
-        draft = render_model_document(
-            content=content,
-            format=format_name,
-            filename=filename,
-            evidence_call_ids=request.provenance.evidence_call_ids,
-        )
-        return ToolOutput(
-            kind=DOCUMENT_CREATE_OUTPUT_KIND,
-            data={"format": format_name, "character_count": len(content)},
-            artifact=draft,
-        )
-
-
-class ModelTabularArtifactExecutor:
-    executor_id = ARTIFACT_CREATE_TABULAR_EXECUTOR_ID
-
-    def __init__(self, *, clock: Callable[[], datetime]) -> None:
-        self._clock = clock
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        columns = request.arguments["columns"]
-        rows = request.arguments["rows"]
-        format_name = request.arguments["format"]
-        filename = request.arguments.get("filename")
-        # The runtime resolved each result_ref to its canonical call.
-        evidence = request.arguments["evidence_refs"]
-        assert isinstance(columns, tuple)
-        assert isinstance(rows, tuple)
-        assert isinstance(format_name, str)
-        assert filename is None or isinstance(filename, str)
-        assert isinstance(evidence, tuple)
-        assert all(isinstance(item, str) for item in columns)
-        assert all(isinstance(row, tuple) for row in rows)
-        assert all(isinstance(item, str) for item in evidence)
-        draft = render_model_tabular(
-            columns=cast(tuple[str, ...], columns),
-            rows=cast(tuple[tuple[object, ...], ...], rows),
-            format=format_name,
-            filename=filename,
-            evidence_call_ids=cast(tuple[str, ...], evidence),
-            created_at=self._clock(),
-        )
-        return ToolOutput(
-            kind=ARTIFACT_CREATE_TABULAR_OUTPUT_KIND,
-            data={
-                "format": format_name,
-                "filename": draft.suggested_filename,
-                "row_count": len(rows),
-                "column_count": len(columns),
-                "evidence_call_ids": evidence,
-            },
-            artifact=draft,
-        )
-
-
 class ResultSnapshotExecutor:
     executor_id = RESULT_SNAPSHOT_EXECUTOR_ID
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        filename = request.arguments.get("filename")
+        filename = request.arguments.get("name")
         result_data = request.arguments["_result_data"]
         producer_provenance = request.arguments["_producer_provenance"]
         assert filename is None or isinstance(filename, str)
@@ -447,7 +346,7 @@ class ResultSnapshotExecutor:
         binding = ArtifactResultBinding(
             capability_id=str(request.arguments["_producer_capability_id"]),
             executor_id=str(request.arguments["_producer_executor_id"]),
-            call_id=str(request.arguments["result_ref"]),
+            call_id=str(request.arguments["from_result"]),
             capability_contract_digest=str(
                 request.arguments["_capability_contract_digest"]
             ),
@@ -663,225 +562,57 @@ class DataExportTabularExecutor:
         )
 
 
-class ArtifactListExecutor:
-    executor_id = ARTIFACT_LIST_EXECUTOR_ID
-
-    def __init__(self, artifacts: AgentHomeArtifactStore) -> None:
-        self._artifacts = artifacts
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        conversation_id = request.conversation_id or request.run_id
-        refs = await self._artifacts.list_refs(conversation_id=conversation_id)
-        selected = tuple(reversed(refs[-MAX_MODEL_ARTIFACT_LIST_ITEMS:]))
-        return ToolOutput(
-            kind=ARTIFACT_LIST_OUTPUT_KIND,
-            sensitivity=ModelSensitivity(
-                _resolved_sensitivity(
-                    tuple(ref.sensitivity for ref in selected) or (Sensitivity.PUBLIC,)
-                ).value
-            ),
-            sensitivity_provenance={
-                "authority": "committed_artifact_metadata",
-                "conversation_id": conversation_id,
-            },
-            data={
-                "artifacts": tuple(_model_artifact_summary(ref) for ref in selected),
-                "returned_count": len(selected),
-                "truncated": len(refs) > len(selected),
-            },
-        )
-
-
-class ArtifactReadExecutor:
-    executor_id = ARTIFACT_READ_EXECUTOR_ID
-
-    def __init__(self, artifacts: AgentHomeArtifactStore) -> None:
-        self._artifacts = artifacts
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        artifact_id = request.arguments["artifact_id"]
-        assert isinstance(artifact_id, str)
-        payload = await self._artifacts.read(artifact_id)
-        summary = _model_artifact_summary(payload.ref)
-        if payload.ref.media_type == XLSX_MEDIA_TYPE:
-            data = await asyncio.to_thread(
-                read_exact_xlsx_data,
-                payload.content,
-                expected_authorship=payload.ref.provenance.authorship,
-            )
-            rows = data.rows[:MAX_MODEL_ARTIFACT_XLSX_ROWS]
-            return ToolOutput(
-                kind=ARTIFACT_READ_OUTPUT_KIND,
-                sensitivity=ModelSensitivity(
-                    _resolved_sensitivity((payload.ref.sensitivity,)).value
-                ),
-                sensitivity_provenance={
-                    "authority": "committed_artifact",
-                    "artifact_id": payload.ref.artifact_id,
-                },
-                data={
-                    "artifact": summary,
-                    "representation": "xlsx_data",
-                    "columns": data.columns,
-                    "rows": tuple(
-                        tuple(_model_cell(value) for value in row) for row in rows
-                    ),
-                    "total_rows": len(data.rows),
-                    "returned_rows": len(rows),
-                    "truncated": len(rows) < len(data.rows),
-                },
-            )
-        if payload.ref.media_type not in {*TEXT_EDIT_MEDIA_TYPES, HTML_MEDIA_TYPE}:
-            raise ArtifactError(
-                "artifact_invalid_format",
-                "This artifact format does not support a model preview.",
-                {"media_type": payload.ref.media_type},
-            )
-        try:
-            payload.content.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ArtifactError(
-                "artifact_invalid_format",
-                "This artifact is not valid UTF-8 text.",
-                {"media_type": payload.ref.media_type},
-            ) from error
-        preview_bytes = payload.content[:MAX_MODEL_ARTIFACT_TEXT_BYTES]
-        try:
-            preview = preview_bytes.decode("utf-8")
-        except UnicodeDecodeError as error:
-            preview_bytes = preview_bytes[: error.start]
-            preview = preview_bytes.decode("utf-8")
-        return ToolOutput(
-            kind=ARTIFACT_READ_OUTPUT_KIND,
-            sensitivity=ModelSensitivity(
-                _resolved_sensitivity((payload.ref.sensitivity,)).value
-            ),
-            sensitivity_provenance={
-                "authority": "committed_artifact",
-                "artifact_id": payload.ref.artifact_id,
-            },
-            data={
-                "artifact": summary,
-                "representation": "utf8_text",
-                "text": preview,
-                "total_utf8_bytes": len(payload.content),
-                "returned_utf8_bytes": len(preview_bytes),
-                "truncated": len(preview_bytes) < len(payload.content),
-            },
-        )
-
-
-class ArtifactConvertExecutor:
-    executor_id = ARTIFACT_CONVERT_EXECUTOR_ID
-
-    def __init__(self, artifacts: AgentHomeArtifactStore) -> None:
-        self._artifacts = artifacts
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        artifact_id = request.arguments["artifact_id"]
-        format_name = request.arguments["format"]
-        filename = request.arguments.get("filename")
-        assert isinstance(artifact_id, str)
-        assert format_name == "csv"
-        assert filename is None or isinstance(filename, str)
-        payload = await _read_conversation_artifact(
-            self._artifacts,
-            request.conversation_id or request.run_id,
-            artifact_id,
-        )
-        if (
-            payload.ref.media_type != XLSX_MEDIA_TYPE
-            or payload.ref.capability_id != DATA_EXPORT_TABULAR_CAPABILITY_ID
-            or payload.ref.provenance.authorship
-            is not ArtifactAuthorship.EXACT_SOURCE_DATA
-        ):
-            raise ArtifactError(
-                "artifact_invalid_format",
-                "Only a Daita-generated exact XLSX artifact can be converted to CSV.",
-                {
-                    "media_type": payload.ref.media_type,
-                    "allowed_extensions": (".xlsx",),
-                },
-            )
-        try:
-            async with asyncio.timeout(MAX_XLSX_SECONDS):
-                data = await asyncio.to_thread(read_exact_xlsx_data, payload.content)
-                content = await asyncio.to_thread(
-                    render_exact_csv,
-                    data.columns,
-                    data.rows,
-                )
-        except TimeoutError as error:
-            raise ArtifactError(
-                "artifact_incomplete_export",
-                "The artifact conversion exceeded its execution-time limit.",
-                {
-                    "reason": "time_limit",
-                    "completed_rows": 0,
-                    "completed_columns": 0,
-                    "completed_bytes": 0,
-                },
-            ) from error
-        suggested = filename or payload.ref.filename.rsplit(".", 1)[0] + ".csv"
-        safe_filename = canonical_artifact_filename(
-            suggested,
-            "text/csv",
-            CSV_ALLOWED_EXTENSIONS,
-        )
-        source_provenance = payload.ref.provenance
-        draft = ArtifactDraft(
-            content=content,
-            suggested_filename=safe_filename,
-            media_type="text/csv",
-            sensitivity=payload.ref.sensitivity,
-            provenance=ArtifactProvenance(
-                authorship=ArtifactAuthorship.EXACT_SOURCE_DATA,
-                derived_from_artifact_id=payload.ref.artifact_id,
-                resource_bindings=source_provenance.resource_bindings,
-                sql_fingerprint=source_provenance.sql_fingerprint,
-                parameters_sha256=source_provenance.parameters_sha256,
-                columns=data.columns,
-                row_count=len(data.rows),
-            ),
-        )
-        return ToolOutput(
-            kind=ARTIFACT_CONVERT_OUTPUT_KIND,
-            data={
-                "source_artifact_id": payload.ref.artifact_id,
-                "format": "csv",
-                "filename": safe_filename,
-                "row_count": len(data.rows),
-                "column_count": len(data.columns),
-            },
-            artifact=draft,
-        )
-
-
 FILE_WRITE_ARTIFACT_POLICY = ArtifactPolicy(
-    allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
-    allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
-    allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS,
+    allowed_media_types=TEXT_EDIT_MEDIA_TYPES | {XLSX_MEDIA_TYPE},
+    allowed_authorships=frozenset(
+        {
+            ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+            ArtifactAuthorship.EXACT_SOURCE_DATA,
+        }
+    ),
+    allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS + XLSX_ALLOWED_EXTENSIONS,
     artifact_required=True,
     max_artifact_count=1,
-    max_bytes_per_artifact=MAX_DOCUMENT_BYTES,
-    max_total_bytes_per_call=MAX_DOCUMENT_BYTES,
+    # Model text stays bounded by its schema; a converted workbook may be larger.
+    max_bytes_per_artifact=MAX_CSV_BYTES,
+    max_total_bytes_per_call=MAX_CSV_BYTES,
 )
 
 
 class FileWriteExecutor:
-    """Write one text file to the outputs area: an ordinary artifact draft."""
+    """Write one text file to the outputs area: an ordinary artifact draft, or
+    an exact CSV of a Daita workbook export (``from_output``)."""
 
     executor_id = FILE_WRITE_EXECUTOR_ID
 
+    def __init__(
+        self,
+        artifacts: AgentHomeArtifactStore | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._artifacts = artifacts
+        self._clock = clock
+
     async def execute(self, request: ToolExecution) -> ToolOutput:
         name = request.arguments["name"]
-        content = request.arguments["content"]
         assert isinstance(name, str)
+        if "_artifact_id" in request.arguments:
+            return await self._convert(request, name)
+        content = request.arguments["content"]
         assert isinstance(content, str)
-        draft = render_model_file(
-            content=content,
-            filename=name,
-            evidence_call_ids=request.provenance.evidence_call_ids,
+        draft = (
+            render_model_workbook(
+                content=content,
+                filename=name,
+                evidence_call_ids=request.provenance.evidence_call_ids,
+                created_at=self._clock(),
+            )
+            if _workbook_name(name)
+            else render_model_file(
+                content=content,
+                filename=name,
+                evidence_call_ids=request.provenance.evidence_call_ids,
+            )
         )
         return ToolOutput(
             kind=FILE_WRITE_OUTPUT_KIND,
@@ -889,12 +620,55 @@ class FileWriteExecutor:
             artifact=draft,
         )
 
+    async def _convert(self, request: ToolExecution, name: str) -> ToolOutput:
+        artifact_id = request.arguments["_artifact_id"]
+        assert isinstance(artifact_id, str) and self._artifacts is not None
+        source = await self._artifacts.find_ref(artifact_id)
+        payload = await self._artifacts.read_ref(source)
+        try:
+            async with asyncio.timeout(MAX_XLSX_SECONDS):
+                data = await asyncio.to_thread(read_exact_xlsx_data, payload.content)
+                content = await asyncio.to_thread(
+                    render_exact_csv, data.columns, data.rows
+                )
+        except TimeoutError as error:
+            raise ArtifactError(
+                "artifact_incomplete_export",
+                "The workbook conversion exceeded its execution-time limit.",
+                {"reason": "time_limit"},
+            ) from error
+        parent = source.provenance
+        draft = ArtifactDraft(
+            content=content,
+            suggested_filename=canonical_artifact_filename(
+                name, "text/csv", CSV_ALLOWED_EXTENSIONS
+            ),
+            media_type="text/csv",
+            sensitivity=source.sensitivity,
+            provenance=ArtifactProvenance(
+                authorship=ArtifactAuthorship.EXACT_SOURCE_DATA,
+                derived_from_artifact_id=source.artifact_id,
+                resource_bindings=parent.resource_bindings,
+                sql_fingerprint=parent.sql_fingerprint,
+                parameters_sha256=parent.parameters_sha256,
+                columns=data.columns,
+                row_count=len(data.rows),
+            ),
+        )
+        return ToolOutput(
+            kind=FILE_WRITE_OUTPUT_KIND,
+            data={"name": draft.suggested_filename, "byte_size": len(content)},
+            artifact=draft,
+        )
+
 
 class FileWriteDiskExecutor:
-    """Write one text file on the person's computer, new or a reviewed overwrite.
+    """Write one file on the person's computer, new or a reviewed overwrite.
 
     Like file_edit it commits its artifact itself before publishing, since an
     effect cannot return a draft, so the receipt names exactly what was written.
+    A copied output (``from_output``) is published as itself into a new file;
+    only a text output can overwrite, as new content.
     """
 
     executor_id = FILE_WRITE_DISK_EXECUTOR_ID
@@ -909,22 +683,46 @@ class FileWriteDiskExecutor:
         self._artifacts = artifacts
         self._delivery = delivery
 
-    async def _target(self, request: ToolExecution) -> tuple[str, Path, ArtifactDraft]:
+    async def _target(
+        self, request: ToolExecution
+    ) -> tuple[str, Path, ArtifactDraft, ArtifactRef | None]:
         path = request.arguments["path"]
-        content = request.arguments["content"]
         assert isinstance(path, str)
-        assert isinstance(content, str)
-        parent, filename = await asyncio.to_thread(
-            self._workspace.resolve_write_target, path
+        # Downloads and saved export folders are reachable in every access mode.
+        folders = tuple(self._delivery.save_folders().values())
+        target = await asyncio.to_thread(
+            self._workspace.resolve_save_folder_target, path, folders
         )
+        if target is None:
+            target = await asyncio.to_thread(self._workspace.resolve_write_target, path)
+        parent, filename = target
+        # The text is the model's own, so it is as sensitive as what it has seen.
+        floor = [Sensitivity(request.request_sensitivity.value)]
+        source = None
+        if "_artifact_id" in request.arguments:
+            source = await self._artifacts.find_ref(
+                cast(str, request.arguments["_artifact_id"])
+            )
+            # A copy is as sensitive as the output itself.
+            floor = [source.sensitivity]
+            payload = await self._artifacts.read_ref(source)
+            if source.media_type not in TEXT_EDIT_MEDIA_TYPES:
+                draft = ArtifactDraft(
+                    content=payload.content,
+                    suggested_filename=filename,
+                    media_type=source.media_type,
+                    sensitivity=source.sensitivity,
+                    provenance=source.provenance,
+                )
+                return filename, parent, draft, source
+            content = payload.content.decode("utf-8")
+        else:
+            content = cast(str, request.arguments["content"])
         draft = render_model_file(
             content=content, filename=filename, evidence_call_ids=()
         )
-        # The text is the model's own, so it is as sensitive as what it has seen.
-        sensitivity = _resolved_sensitivity(
-            (draft.sensitivity, Sensitivity(request.request_sensitivity.value))
-        )
-        return filename, parent, replace(draft, sensitivity=sensitivity)
+        sensitivity = _resolved_sensitivity((draft.sensitivity, *floor))
+        return filename, parent, replace(draft, sensitivity=sensitivity), source
 
     async def _observe_existing(
         self, request: ToolExecution, content: bytes
@@ -954,9 +752,17 @@ class FileWriteDiskExecutor:
         )
 
     async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
-        filename, parent, draft = await self._target(request)
+        filename, parent, draft, source = await self._target(request)
+        text = draft.media_type in TEXT_EDIT_MEDIA_TYPES
         exists = await asyncio.to_thread(os.path.lexists, parent / filename)
         if exists and request.arguments.get("overwrite") is True:
+            if not text:
+                raise ArtifactError(
+                    "artifact_invalid_format",
+                    "Only a text output can replace an existing file; copy this "
+                    "one to a new path.",
+                    {"media_type": draft.media_type},
+                )
             binding = await self._observe_existing(request, draft.content)
             target = await self._delivery.preflight_bound_target(binding)
         else:
@@ -973,17 +779,29 @@ class FileWriteDiskExecutor:
         size = len(draft.content)
         half = MAX_FILE_EDIT_REVIEW_BYTES // 2
         preview = (
-            {"content": draft.content.decode("utf-8")}
-            if size <= MAX_FILE_EDIT_REVIEW_BYTES
-            else {
-                "content_head": draft.content[:half].decode("utf-8", "ignore"),
-                "content_tail": draft.content[-half:].decode("utf-8", "ignore"),
-            }
+            {}
+            if not text
+            else (
+                {"content": draft.content.decode("utf-8")}
+                if size <= MAX_FILE_EDIT_REVIEW_BYTES
+                else {
+                    "content_head": draft.content[:half].decode("utf-8", "ignore"),
+                    "content_tail": draft.content[-half:].decode("utf-8", "ignore"),
+                }
+            )
         )
         return FrozenJsonObject.from_mapping(
             {
                 **target.to_dict(),
                 "path": request.arguments["path"],
+                **(
+                    {}
+                    if source is None
+                    else {
+                        "from_output": source.filename,
+                        "media_type": source.media_type,
+                    }
+                ),
                 "sensitivity": draft.sensitivity.value,
                 "result_sha256": "sha256:" + sha256(draft.content).hexdigest(),
                 "result_byte_size": size,
@@ -992,7 +810,7 @@ class FileWriteDiskExecutor:
         )
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        filename, parent, draft = await self._target(request)
+        filename, parent, draft, source = await self._target(request)
         approved = request.approved_preflight
         if (
             approved is None
@@ -1006,6 +824,19 @@ class FileWriteDiskExecutor:
         overwrite = (
             approved.get("mode") == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value
         )
+        parent_identity = (
+            cast(int, approved.get("parent_device")),
+            cast(int, approved.get("parent_inode")),
+        )
+        if source is not None and not overwrite:
+            # The output itself is published; nothing new is committed.
+            receipt = await self._delivery.save_new_file(
+                source.artifact_id, parent, filename, parent_identity=parent_identity
+            )
+            return ToolOutput(
+                kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
+                data=artifact_delivery_receipt_to_mapping(receipt),
+            )
         if overwrite:
             binding = await self._observe_existing(request, draft.content)
             if binding.observed_content_sha256 != approved.get(
@@ -1039,13 +870,7 @@ class FileWriteDiskExecutor:
             )
         else:
             receipt = await self._delivery.save_new_file(
-                ref.artifact_id,
-                parent,
-                filename,
-                parent_identity=(
-                    cast(int, approved.get("parent_device")),
-                    cast(int, approved.get("parent_inode")),
-                ),
+                ref.artifact_id, parent, filename, parent_identity=parent_identity
             )
         return ToolOutput(
             kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
@@ -1182,28 +1007,6 @@ class FileEditExecutor:
         )
 
 
-async def _read_conversation_artifact(
-    artifacts: AgentHomeArtifactStore,
-    conversation_id: str,
-    artifact_id: str,
-) -> ArtifactPayload:
-    ref = next(
-        (
-            item
-            for item in await artifacts.list_refs(conversation_id=conversation_id)
-            if item.artifact_id == artifact_id
-        ),
-        None,
-    )
-    if ref is None:
-        raise ArtifactError(
-            "artifact_missing",
-            "The requested artifact is not available in the current conversation.",
-            {"artifact_id": artifact_id},
-        )
-    return await artifacts.read_ref(ref)
-
-
 def _model_artifact_summary(ref: ArtifactRef) -> dict[str, object]:
     summary: dict[str, object] = {
         "artifact_id": ref.artifact_id,
@@ -1222,72 +1025,6 @@ def _model_cell(value: object) -> object:
     if isinstance(value, (date, datetime)):
         return value.isoformat()
     return value
-
-
-class ArtifactSaveLocalExecutor:
-    executor_id = ARTIFACT_SAVE_LOCAL_EXECUTOR_ID
-
-    def __init__(self, delivery: LocalArtifactDelivery) -> None:
-        self._delivery = delivery
-
-    async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
-        artifact_id = request.arguments["artifact_id"]
-        mode = request.arguments["mode"]
-        destination_id = request.arguments.get("destination_id")
-        filename = request.arguments.get("filename")
-        assert isinstance(artifact_id, str)
-        assert isinstance(mode, str)
-        assert destination_id is None or isinstance(destination_id, str)
-        assert filename is None or isinstance(filename, str)
-        return await self._delivery.preflight_save(
-            run_id=request.run_id,
-            artifact_id=artifact_id,
-            mode=mode,
-            destination_id=destination_id,
-            filename=filename,
-        )
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        artifact_id = request.arguments["artifact_id"]
-        mode = request.arguments["mode"]
-        destination_id = request.arguments.get("destination_id")
-        filename = request.arguments.get("filename")
-        assert isinstance(artifact_id, str)
-        assert isinstance(mode, str)
-        assert destination_id is None or isinstance(destination_id, str)
-        assert filename is None or isinstance(filename, str)
-        receipt = await self._delivery.save_committed(
-            run_id=request.run_id,
-            artifact_id=artifact_id,
-            mode=mode,
-            destination_id=destination_id,
-            filename=filename,
-        )
-        return ToolOutput(
-            kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
-            data=artifact_delivery_receipt_to_mapping(receipt),
-        )
-
-
-class ArtifactSetExportLocationExecutor:
-    executor_id = ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID
-
-    def __init__(self, delivery: LocalArtifactDelivery) -> None:
-        self._delivery = delivery
-
-    async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
-        destination_id = request.arguments["destination_id"]
-        assert isinstance(destination_id, str)
-        return await self._delivery.preflight_set_default(destination_id)
-
-    async def execute(self, request: ToolExecution) -> ToolOutput:
-        destination_id = request.arguments["destination_id"]
-        assert isinstance(destination_id, str)
-        destination = await self._delivery.set_default_by_id(destination_id)
-        return ToolOutput(
-            kind=ARTIFACT_EXPORT_LOCATION_OUTPUT_KIND,
-            data=artifact_destination_to_mapping(destination),
-        )
 
 
 def exact_export_declarations(
@@ -1327,27 +1064,14 @@ def artifact_declarations(
     workspace: LocalWorkspaceBackend | None,
     clock: Callable[[], datetime],
 ) -> ArtifactCapabilityDeclarations:
-    include_local_delivery = delivery is not None
     declarations = artifact_capability_declarations(
-        include_local_delivery=include_local_delivery,
         include_local_edit=workspace is not None and delivery is not None,
     )
-    delivery_executors: tuple[Executor, ...] = ()
-    if delivery is not None:
-        delivery_executors = (
-            ArtifactSaveLocalExecutor(delivery),
-            ArtifactSetExportLocationExecutor(delivery),
-        )
     return ArtifactCapabilityDeclarations(
         capabilities=declarations.capabilities,
         executors=(
-            DocumentArtifactExecutor(),
-            ModelTabularArtifactExecutor(clock=clock),
             ResultSnapshotExecutor(),
-            ArtifactListExecutor(artifacts),
-            ArtifactReadExecutor(artifacts),
-            ArtifactConvertExecutor(artifacts),
-            FileWriteExecutor(),
+            FileWriteExecutor(artifacts, clock),
             *(
                 (
                     FileEditExecutor(workspace, artifacts, delivery),
@@ -1356,7 +1080,6 @@ def artifact_declarations(
                 if workspace is not None and delivery is not None
                 else ()
             ),
-            *delivery_executors,
         ),
         tool_views=declarations.tool_views,
     )
@@ -1386,161 +1109,14 @@ def exact_export_outputs(*, allow_arrow: bool = False) -> tuple[str, ...]:
 
 def artifact_capability_declarations(
     *,
-    include_local_delivery: bool = True,
     include_local_edit: bool = True,
 ) -> CapabilityDeclarations:
-    document = Capability(
-        id=DOCUMENT_CREATE_CAPABILITY_ID,
-        description=(
-            "Package one bounded model-authored Markdown or TXT document as a "
-            "durable internal artifact."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "format": {"type": "string", "enum": ["markdown", "txt"]},
-                "filename": {"type": "string", "minLength": 1, "maxLength": 120},
-                "content": {"type": "string", "minLength": 1, "maxLength": 200_000},
-            },
-            "required": ["format", "content"],
-            "additionalProperties": False,
-        },
-        output_kind=DOCUMENT_CREATE_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "format": {"type": "string"},
-                "character_count": {"type": "integer"},
-            },
-            "required": ["format", "character_count"],
-            "additionalProperties": False,
-        },
-        executor_id=DOCUMENT_CREATE_EXECUTOR_ID,
-        derives_call_provenance=True,
-        artifact_policy=ArtifactPolicy(
-            allowed_media_types=frozenset({"text/markdown", "text/plain"}),
-            allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
-            allowed_extensions=DOCUMENT_ALLOWED_EXTENSIONS,
-            artifact_required=True,
-            max_artifact_count=1,
-            max_bytes_per_artifact=MAX_DOCUMENT_BYTES,
-            max_total_bytes_per_call=MAX_DOCUMENT_BYTES,
-        ),
-    )
-    tabular = Capability(
-        id=ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-        description=(
-            "Create one bounded model-authored CSV, XLSX, or HTML table derived "
-            "from authenticated earlier successful tool results in the current "
-            "run. This does not claim an exact or complete source export."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "columns": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_MODEL_TABULAR_COLUMNS,
-                    "uniqueItems": True,
-                    "items": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
-                    },
-                },
-                "rows": {
-                    "type": "array",
-                    "maxItems": MAX_MODEL_TABULAR_ROWS,
-                    "items": {
-                        "type": "array",
-                        "maxItems": MAX_MODEL_TABULAR_COLUMNS,
-                        "items": {
-                            "type": ["string", "number", "boolean", "null"],
-                            "maxLength": MAX_MODEL_TABULAR_CELL_CHARACTERS,
-                        },
-                    },
-                },
-                "format": {
-                    "type": "string",
-                    "enum": ["csv", "xlsx", "html"],
-                },
-                "filename": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 120,
-                },
-                "evidence_refs": {
-                    "type": "array",
-                    "items": {"type": "string", "minLength": 1, "maxLength": 256},
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "uniqueItems": True,
-                    "description": "result_ref values (like r3) of the earlier "
-                    "successful results the table is derived from.",
-                },
-            },
-            "required": [
-                "columns",
-                "rows",
-                "format",
-                "evidence_refs",
-            ],
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_CREATE_TABULAR_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "format": {
-                    "type": "string",
-                    "enum": ["csv", "xlsx", "html"],
-                },
-                "filename": {"type": "string"},
-                "row_count": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": MAX_MODEL_TABULAR_ROWS,
-                },
-                "column_count": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_MODEL_TABULAR_COLUMNS,
-                },
-                "evidence_call_ids": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "uniqueItems": True,
-                    "items": {"type": "string"},
-                },
-            },
-            "required": [
-                "format",
-                "filename",
-                "row_count",
-                "column_count",
-                "evidence_call_ids",
-            ],
-            "additionalProperties": False,
-        },
-        executor_id=ARTIFACT_CREATE_TABULAR_EXECUTOR_ID,
-        result_ref_arguments=("evidence_refs[]",),
-        artifact_policy=ArtifactPolicy(
-            allowed_media_types=frozenset(
-                {"text/csv", XLSX_MEDIA_TYPE, HTML_MEDIA_TYPE}
-            ),
-            allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
-            allowed_extensions=(
-                CSV_ALLOWED_EXTENSIONS
-                + XLSX_ALLOWED_EXTENSIONS
-                + HTML_ALLOWED_EXTENSIONS
-            ),
-            artifact_required=True,
-            max_artifact_count=1,
-            max_bytes_per_artifact=MAX_MODEL_TABULAR_BYTES,
-            max_total_bytes_per_call=MAX_MODEL_TABULAR_BYTES,
-        ),
-    )
+    name_schema = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "A flat filename with its extension, like report.md.",
+    }
     result_snapshot = Capability(
         id=RESULT_SNAPSHOT_CAPABILITY_ID,
         description=(
@@ -1550,15 +1126,16 @@ def artifact_capability_declarations(
         input_schema={
             "type": "object",
             "properties": {
-                "result_ref": {
+                "from_result": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 256,
-                    "description": "The result_ref (like r3) of that result.",
+                    "description": "The result_ref (like r3) of an earlier "
+                    "successful result, saved exactly as JSON.",
                 },
-                "filename": {"type": "string", "minLength": 1, "maxLength": 120},
+                "name": name_schema,
             },
-            "required": ["result_ref"],
+            "required": ["from_result"],
             "additionalProperties": False,
         },
         output_kind=RESULT_SNAPSHOT_OUTPUT_KIND,
@@ -1586,7 +1163,7 @@ def artifact_capability_declarations(
             "additionalProperties": False,
         },
         executor_id=RESULT_SNAPSHOT_EXECUTOR_ID,
-        result_ref_arguments=("result_ref",),
+        result_ref_arguments=("from_result",),
         artifact_policy=ArtifactPolicy(
             allowed_media_types=frozenset({RESULT_SNAPSHOT_MEDIA_TYPE}),
             allowed_authorships=frozenset({ArtifactAuthorship.VALIDATED_TOOL_RESULT}),
@@ -1595,128 +1172,6 @@ def artifact_capability_declarations(
             max_artifact_count=1,
             max_bytes_per_artifact=MAX_RESULT_SNAPSHOT_BYTES,
             max_total_bytes_per_call=MAX_RESULT_SNAPSHOT_BYTES,
-        ),
-    )
-    artifact_list = Capability(
-        id=ARTIFACT_LIST_CAPABILITY_ID,
-        description=(
-            "List a bounded newest-first set of safe artifact metadata from only "
-            "the current conversation."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_LIST_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "artifacts": {
-                    "type": "array",
-                    "items": _artifact_summary_schema(),
-                    "maxItems": MAX_MODEL_ARTIFACT_LIST_ITEMS,
-                },
-                "returned_count": {"type": "integer", "minimum": 0},
-                "truncated": {"type": "boolean"},
-            },
-            "required": ["artifacts", "returned_count", "truncated"],
-            "additionalProperties": False,
-        },
-        executor_id=ARTIFACT_LIST_EXECUTOR_ID,
-    )
-    artifact_read = Capability(
-        id=ARTIFACT_READ_CAPABILITY_ID,
-        description=(
-            "Read one bounded truthful preview of an exact known artifact owned by "
-            "the current agent, including the fixed Data sheet of a Daita-generated "
-            "XLSX workbook."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "artifact_id": {
-                    "type": "string",
-                    "pattern": "^artifact-[0-9a-f]{32}$",
-                }
-            },
-            "required": ["artifact_id"],
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_READ_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "artifact": _artifact_summary_schema(),
-                "representation": {
-                    "type": "string",
-                    "enum": ["utf8_text", "xlsx_data"],
-                },
-                "text": {"type": "string"},
-                "columns": {"type": "array", "items": {"type": "string"}},
-                "rows": {"type": "array", "items": {"type": "array"}},
-                "total_rows": {"type": "integer", "minimum": 0},
-                "returned_rows": {"type": "integer", "minimum": 0},
-                "total_utf8_bytes": {"type": "integer", "minimum": 0},
-                "returned_utf8_bytes": {"type": "integer", "minimum": 0},
-                "truncated": {"type": "boolean"},
-            },
-            "required": ["artifact", "representation", "truncated"],
-            "additionalProperties": False,
-        },
-        executor_id=ARTIFACT_READ_EXECUTOR_ID,
-    )
-    convert = Capability(
-        id=ARTIFACT_CONVERT_CAPABILITY_ID,
-        description=(
-            "Convert one current-conversation Daita-generated XLSX snapshot to "
-            "exact CSV without rerunning its source or routing bytes through the model."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "artifact_id": {
-                    "type": "string",
-                    "pattern": "^artifact-[0-9a-f]{32}$",
-                },
-                "format": {"type": "string", "enum": ["csv"]},
-                "filename": {"type": "string", "minLength": 1, "maxLength": 120},
-            },
-            "required": ["artifact_id", "format"],
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_CONVERT_OUTPUT_KIND,
-        output_schema={
-            "type": "object",
-            "properties": {
-                "source_artifact_id": {"type": "string"},
-                "format": {"type": "string", "enum": ["csv"]},
-                "filename": {"type": "string"},
-                "row_count": {"type": "integer", "minimum": 0},
-                "column_count": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_CSV_COLUMNS,
-                },
-            },
-            "required": [
-                "source_artifact_id",
-                "format",
-                "filename",
-                "row_count",
-                "column_count",
-            ],
-            "additionalProperties": False,
-        },
-        executor_id=ARTIFACT_CONVERT_EXECUTOR_ID,
-        artifact_policy=ArtifactPolicy(
-            allowed_media_types=frozenset({"text/csv"}),
-            allowed_authorships=frozenset({ArtifactAuthorship.EXACT_SOURCE_DATA}),
-            allowed_extensions=CSV_ALLOWED_EXTENSIONS,
-            artifact_required=True,
-            max_artifact_count=1,
-            max_bytes_per_artifact=MAX_CSV_BYTES,
-            max_total_bytes_per_call=MAX_CSV_BYTES,
         ),
     )
     file_edit = Capability(
@@ -1787,21 +1242,23 @@ def artifact_capability_declarations(
         "maxLength": MAX_DOCUMENT_CHARACTERS,
         "description": "The whole file, as UTF-8 text.",
     }
+    # One schema for both routes: with path it copies, with name it converts.
+    from_output_schema = {
+        **output_name_schema(),
+        "description": "Instead of content: with path, an output to copy there; "
+        "with name, a workbook export like rows.xlsx to save as an exact CSV.",
+    }
     file_write = Capability(
         id=FILE_WRITE_CAPABILITY_ID,
         description=FILE_WRITE_DESCRIPTION,
         input_schema={
             "type": "object",
             "properties": {
-                "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 120,
-                    "description": "A flat filename with its extension, like report.md.",
-                },
+                "name": name_schema,
                 "content": content_schema,
+                "from_output": from_output_schema,
             },
-            "required": ["name", "content"],
+            "required": ["name"],
             "additionalProperties": False,
         },
         output_kind=FILE_WRITE_OUTPUT_KIND,
@@ -1837,12 +1294,13 @@ def artifact_capability_declarations(
                     ),
                 },
                 "content": content_schema,
+                "from_output": from_output_schema,
                 "overwrite": {
                     "type": "boolean",
                     "description": "Replace an existing file at path.",
                 },
             },
-            "required": ["path", "content"],
+            "required": ["path"],
             "additionalProperties": False,
         },
         output_kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
@@ -1851,152 +1309,12 @@ def artifact_capability_declarations(
         access_mode=AccessMode.NONE,
         operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
     )
-    save = Capability(
-        id=ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-        description=(
-            "Publish one committed artifact either as a collision-safe new file in "
-            "an authorized destination or as an atomic replacement of only the exact "
-            "unchanged local file bound into a text-edit artifact. Use only when the "
-            "user explicitly asks for a download or local copy; a created artifact "
-            "is already the deliverable."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "artifact_id": {
-                    "type": "string",
-                    "pattern": "^artifact-[0-9a-f]{32}$",
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["create_new", "replace_bound_file"],
-                },
-                "destination_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                },
-                "filename": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 120,
-                },
-            },
-            "required": ["artifact_id", "mode"],
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND,
-        output_schema=_receipt_schema(),
-        executor_id=ARTIFACT_SAVE_LOCAL_EXECUTOR_ID,
-        access_mode=AccessMode.NONE,
-        operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
-    )
-    set_location = Capability(
-        id=ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID,
-        description=(
-            "Set one already authorized persistent destination as the default for "
-            "future artifact exports."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "destination_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 64,
-                }
-            },
-            "required": ["destination_id"],
-            "additionalProperties": False,
-        },
-        output_kind=ARTIFACT_EXPORT_LOCATION_OUTPUT_KIND,
-        output_schema=_destination_schema(),
-        executor_id=ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID,
-        access_mode=AccessMode.NONE,
-        operational_effect=OperationalEffect.CHANGE_INFRASTRUCTURE,
-    )
     capabilities = (
-        document,
-        tabular,
         result_snapshot,
-        artifact_list,
-        artifact_read,
-        convert,
         file_write,
         *((file_edit, file_write_disk) if include_local_edit else ()),
-        *((save, set_location) if include_local_delivery else ()),
     )
     views = (
-        ToolView(
-            name=ARTIFACT_CREATE_TOOL_NAME,
-            capability_id=tabular.id,
-            description=ARTIFACT_CREATE_DESCRIPTION,
-            presentation=ToolPresentation(
-                toolbox_id=ToolboxId.ARTIFACTS,
-                load_mode=ToolLoadMode.ON_DEMAND,
-                text_trust=ToolTextTrust.CODE,
-                summary=(
-                    "Create a derived findings table (CSV, XLSX, HTML), a Markdown "
-                    "or text report document, a JSON result snapshot, or a CSV "
-                    "conversion of a Daita XLSX artifact."
-                ),
-                when_to_use=(
-                    "Use for a requested deliverable built from current-run results "
-                    "or authored text, not a complete exact source export."
-                ),
-                keywords=(
-                    "artifact",
-                    "create",
-                    "document",
-                    "markdown",
-                    "text",
-                    "report",
-                    "table",
-                    "findings",
-                    "export",
-                    "csv",
-                    "xlsx",
-                    "html",
-                    "snapshot",
-                    "result",
-                    "json",
-                    "convert",
-                ),
-            ),
-            mode_capability_ids=(
-                ("table", tabular.id),
-                ("document", document.id),
-                ("tool_result", result_snapshot.id),
-                ("artifact", convert.id),
-            ),
-            mode_argument=ARTIFACT_CREATE_SOURCE_ARGUMENT,
-        ),
-        ToolView(
-            name=ARTIFACT_LIST_TOOL_NAME,
-            capability_id=artifact_list.id,
-            description=artifact_list.description,
-            presentation=ToolPresentation(
-                toolbox_id=ToolboxId.ARTIFACTS,
-                load_mode=ToolLoadMode.PINNED,
-                text_trust=ToolTextTrust.CODE,
-                summary="List bounded safe metadata for current-conversation artifacts.",
-                when_to_use="Use to identify an artifact created earlier in the conversation.",
-                keywords=("artifact", "list", "conversation", "file"),
-            ),
-        ),
-        ToolView(
-            name=ARTIFACT_READ_TOOL_NAME,
-            capability_id=artifact_read.id,
-            description=artifact_read.description,
-            presentation=ToolPresentation(
-                toolbox_id=ToolboxId.ARTIFACTS,
-                load_mode=ToolLoadMode.PINNED,
-                text_trust=ToolTextTrust.CODE,
-                summary="Read a bounded safe preview of one exact agent-owned artifact.",
-                when_to_use=("Use with an exact known artifact ID."),
-                keywords=("artifact", "read", "preview", "file"),
-            ),
-        ),
         ToolView(
             name=FILE_WRITE_TOOL_NAME,
             capability_id=file_write.id,
@@ -2011,18 +1329,25 @@ def artifact_capability_declarations(
                 ),
                 keywords=("file", "write", "create", "save", "text", "report"),
             ),
-            # A call without path writes an output; with path, a file on disk.
+            # Without path or from_result a call writes an output; with path, a
+            # file on disk; with from_result, an exact snapshot of that result.
             mode_capability_ids=(
-                (("outputs", file_write.id), ("disk", file_write_disk.id))
-                if include_local_edit
-                else ()
+                ("outputs", file_write.id),
+                ("from_result", result_snapshot.id),
+                *((("path", file_write_disk.id),) if include_local_edit else ()),
             ),
-            mode_argument="path" if include_local_edit else TOOL_MODE_ARGUMENT,
-            mode_by_presence=include_local_edit,
+            default_mode="outputs",
+            presence_modes=(
+                "from_result",
+                *(("path",) if include_local_edit else ()),
+            ),
             route_notes=(
-                ((file_write_disk.id, _FILE_WRITE_DISK_NOTE),)
-                if include_local_edit
-                else ()
+                (result_snapshot.id, _FILE_WRITE_SNAPSHOT_NOTE),
+                *(
+                    ((file_write_disk.id, _FILE_WRITE_DISK_NOTE),)
+                    if include_local_edit
+                    else ()
+                ),
             ),
         ),
         *(
@@ -2044,41 +1369,6 @@ def artifact_capability_declarations(
             if include_local_edit
             else ()
         ),
-        *(
-            (
-                ToolView(
-                    name=ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-                    capability_id=save.id,
-                    description=save.description,
-                    presentation=ToolPresentation(
-                        toolbox_id=ToolboxId.ARTIFACTS,
-                        load_mode=ToolLoadMode.ON_DEMAND,
-                        text_trust=ToolTextTrust.CODE,
-                        summary="Save a committed artifact locally or replace its bound local file.",
-                        when_to_use=(
-                            "Use only when the user explicitly asks to download or "
-                            "save an artifact locally; creating one needs no save."
-                        ),
-                        keywords=("artifact", "save", "deliver", "local"),
-                    ),
-                ),
-                ToolView(
-                    name=ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-                    capability_id=set_location.id,
-                    description=set_location.description,
-                    presentation=ToolPresentation(
-                        toolbox_id=ToolboxId.ARTIFACTS,
-                        load_mode=ToolLoadMode.ON_DEMAND,
-                        text_trust=ToolTextTrust.CODE,
-                        summary="Set an authorized destination as the future export default.",
-                        when_to_use="Use only when the user explicitly changes the persistent default.",
-                        keywords=("artifact", "destination", "export", "default"),
-                    ),
-                ),
-            )
-            if include_local_delivery
-            else ()
-        ),
     )
     return CapabilityDeclarations(
         domain_owner_id="artifacts",
@@ -2088,37 +1378,16 @@ def artifact_capability_declarations(
     )
 
 
-_EXACT_TABULAR_CAPABILITIES = frozenset({DATA_EXPORT_TABULAR_CAPABILITY_ID})
-_CONVERSATION_ARTIFACT_CAPABILITIES = frozenset(
-    {
-        ARTIFACT_LIST_CAPABILITY_ID,
-        ARTIFACT_CONVERT_CAPABILITY_ID,
-    }
-)
 _ARTIFACT_PRODUCER_CAPABILITIES = frozenset(
     {
-        DOCUMENT_CREATE_CAPABILITY_ID,
-        ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
         RESULT_SNAPSHOT_CAPABILITY_ID,
-        ARTIFACT_CONVERT_CAPABILITY_ID,
         FILE_EDIT_CAPABILITY_ID,
         FILE_WRITE_CAPABILITY_ID,
         FILE_WRITE_DISK_CAPABILITY_ID,
     }
 )
 _BASE_ARTIFACT_CAPABILITIES = frozenset(
-    {
-        DOCUMENT_CREATE_CAPABILITY_ID,
-        ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-        RESULT_SNAPSHOT_CAPABILITY_ID,
-        ARTIFACT_LIST_CAPABILITY_ID,
-        ARTIFACT_READ_CAPABILITY_ID,
-        ARTIFACT_CONVERT_CAPABILITY_ID,
-        FILE_WRITE_CAPABILITY_ID,
-    }
-)
-_LOCAL_DELIVERY_CAPABILITIES = frozenset(
-    {ARTIFACT_SAVE_LOCAL_CAPABILITY_ID, ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID}
+    {RESULT_SNAPSHOT_CAPABILITY_ID, FILE_WRITE_CAPABILITY_ID}
 )
 # Local file effects: declared only with a workspace, never in a hosted home.
 LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset(
@@ -2212,9 +1481,9 @@ class ArtifactCapabilityDomain:
     domain_owner_id = ARTIFACT_DOMAIN_OWNER_ID
     # These local inventory/preview contracts intentionally have AccessMode.NONE:
     # they do not grant catalog-source access. They are explicit effect-free reads.
-    programmatic_read_capability_ids = frozenset(
-        {ARTIFACT_LIST_CAPABILITY_ID, ARTIFACT_READ_CAPABILITY_ID}
-    )
+    # Outputs are read through file_read and file_search (the data domain);
+    # analysis may take those results as inputs.
+    programmatic_read_capability_ids = OUTPUT_CAPABILITY_IDS
 
     def __init__(
         self,
@@ -2231,15 +1500,11 @@ class ArtifactCapabilityDomain:
             raise ValueError("artifact declarations have the wrong domain owner")
         declared_ids = {item.id for item in declarations.capabilities}
         expected_ids = _BASE_ARTIFACT_CAPABILITIES
-        if delivery is not None:
-            expected_ids |= _LOCAL_DELIVERY_CAPABILITIES
         local_edit = workspace is not None and delivery is not None
         if local_edit:
             expected_ids |= LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS
         if declared_ids != expected_ids:
             raise ValueError("artifact domain requires its exact capabilities")
-        if bool(declared_ids & _LOCAL_DELIVERY_CAPABILITIES) != (delivery is not None):
-            raise ValueError("artifact local delivery composition is inconsistent")
         if bool(declared_ids & LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS) != local_edit:
             raise ValueError("artifact local edit composition is inconsistent")
         self._declarations = declarations
@@ -2270,50 +1535,13 @@ class ArtifactCapabilityDomain:
         run: RunInput,
         session: RunSession | None = None,
     ) -> tuple[str, ...]:
-        all_refs = await self._artifacts.list_refs()
-        conversation_id = run.conversation_id or run.id
-        refs = tuple(
-            item for item in all_refs if item.conversation_id == conversation_id
-        )
-        has_current = any(item.run_id == run.id for item in refs)
-        has_prior = any(item.run_id != run.id for item in refs)
-        candidates = list(self._views)
-        may_have_current_artifact = (
-            has_current
-            or has_prior
-            or any(
-                self._capabilities[view.capability_id].id
-                in _ARTIFACT_PRODUCER_CAPABILITIES
-                for view in candidates
-            )
-        )
-        may_have_agent_artifact = bool(all_refs) or may_have_current_artifact
         names: list[str] = []
-        for view in candidates:
+        for view in self._views:
             capability = self._capabilities[view.capability_id]
             if capability.id in LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS and (
                 self._workspace is None
                 or run.origin not in USER_ORIGINS
                 or run.execution_scope is not None
-            ):
-                continue
-            if capability.id in _LOCAL_DELIVERY_CAPABILITIES and (
-                run.origin not in USER_ORIGINS or run.execution_scope is not None
-            ):
-                continue
-            if (
-                capability.id in _CONVERSATION_ARTIFACT_CAPABILITIES
-                and not may_have_current_artifact
-            ):
-                continue
-            if (
-                capability.id == ARTIFACT_READ_CAPABILITY_ID
-                and not may_have_agent_artifact
-            ):
-                continue
-            if (
-                capability.id == ARTIFACT_SAVE_LOCAL_CAPABILITY_ID
-                and not may_have_agent_artifact
             ):
                 continue
             names.append(view.name)
@@ -2347,6 +1575,34 @@ class ArtifactCapabilityDomain:
                 request_sensitivity=request_sensitivity,
             )
         del request_sensitivity
+        if capability.id == FILE_WRITE_CAPABILITY_ID:
+            if ("content" in arguments) == ("from_output" in arguments):
+                raise CapabilityInputError(
+                    "invalid_argument_value",
+                    "Give either content or from_output.",
+                )
+            if "from_output" not in arguments:
+                return arguments
+            source_name = cast(str, arguments["from_output"])
+            source = await self._artifacts.find_output(source_name, run)
+            if source is None:
+                raise CapabilityInputError(
+                    "artifact_missing",
+                    f"No output named {source_name} in this conversation.",
+                    {"name": source_name},
+                )
+            if not _exact_workbook(source) or not cast(
+                str, arguments["name"]
+            ).lower().endswith(".csv"):
+                raise CapabilityInputError(
+                    "artifact_invalid_format",
+                    "from_output turns a workbook export from data_query into a "
+                    ".csv output; write other files with content.",
+                    {"media_type": source.media_type},
+                )
+            return FrozenJsonObject.from_mapping(
+                {**arguments.to_dict(), "_artifact_id": source.artifact_id}
+            )
         if capability.id == FILE_WRITE_DISK_CAPABILITY_ID:
             # Every local run may write; approval follows the run's own rule, so
             # only a new file in Downloads or an export folder runs unattended.
@@ -2354,6 +1610,29 @@ class ArtifactCapabilityDomain:
                 raise CapabilityInputError(
                     "workspace_unavailable",
                     "Writing local files is unavailable for this run.",
+                )
+            if ("content" in arguments) == ("from_output" in arguments):
+                raise CapabilityInputError(
+                    "invalid_argument_value",
+                    "Give either content or from_output.",
+                )
+            if "content" in arguments and _workbook_name(cast(str, arguments["path"])):
+                raise CapabilityInputError(
+                    "artifact_invalid_format",
+                    "Text content cannot be a workbook on disk; write it as an "
+                    "output with name, then copy it here with from_output.",
+                )
+            if "from_output" in arguments:
+                name = cast(str, arguments["from_output"])
+                ref = await self._artifacts.find_output(name, run)
+                if ref is None:
+                    raise CapabilityInputError(
+                        "artifact_missing",
+                        f"No output named {name} in this conversation.",
+                        {"name": name},
+                    )
+                return FrozenJsonObject.from_mapping(
+                    {**arguments.to_dict(), "_artifact_id": ref.artifact_id}
                 )
             return arguments
         if capability.id == FILE_EDIT_CAPABILITY_ID:
@@ -2395,102 +1674,6 @@ class ArtifactCapabilityDomain:
                     error.code, error.message, error.details
                 ) from error
             return arguments
-        scope = await resolve_effective_source_scope(run, self._catalog)
-        supplied_source_id = arguments.get("source_id")
-        if (
-            supplied_source_id is not None
-            and supplied_source_id not in scope.source_ids
-        ):
-            raise CapabilityInputError(
-                "source_scope_violation",
-                "This run can only access the source selected by the user.",
-                {
-                    "allowed_source_ids": tuple(sorted(scope.source_ids)),
-                    "requested_source_id": supplied_source_id,
-                },
-            )
-        if capability.id in {
-            ARTIFACT_READ_CAPABILITY_ID,
-            ARTIFACT_CONVERT_CAPABILITY_ID,
-        }:
-            artifact_id = arguments.get("artifact_id")
-            ref = None
-            if isinstance(artifact_id, str):
-                ref = (
-                    await self._artifacts.find_ref(artifact_id)
-                    if capability.id == ARTIFACT_READ_CAPABILITY_ID
-                    else await self._current_ref(run, artifact_id)
-                )
-            if ref is None:
-                raise CapabilityInputError(
-                    "artifact_missing",
-                    (
-                        "The requested artifact is not owned by this agent."
-                        if capability.id == ARTIFACT_READ_CAPABILITY_ID
-                        else "The requested artifact is not available in the current conversation."
-                    ),
-                    {"artifact_id": artifact_id},
-                )
-            if capability.id == ARTIFACT_READ_CAPABILITY_ID and ref.media_type not in {
-                *TEXT_EDIT_MEDIA_TYPES,
-                XLSX_MEDIA_TYPE,
-                HTML_MEDIA_TYPE,
-            }:
-                raise CapabilityInputError(
-                    "artifact_invalid_format",
-                    "This artifact format does not support a model preview.",
-                    {"media_type": ref.media_type},
-                )
-            if capability.id == ARTIFACT_CONVERT_CAPABILITY_ID and (
-                ref.capability_id not in _EXACT_TABULAR_CAPABILITIES
-                or ref.media_type != XLSX_MEDIA_TYPE
-                or ref.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA
-            ):
-                raise CapabilityInputError(
-                    "artifact_invalid_format",
-                    "Only a Daita-generated exact XLSX artifact can be converted "
-                    "to CSV.",
-                    {"media_type": ref.media_type, "allowed_extensions": (".xlsx",)},
-                )
-        if capability.id == ARTIFACT_SAVE_LOCAL_CAPABILITY_ID:
-            mode = arguments.get("mode")
-            names = set(arguments)
-            if mode == "create_new":
-                if "destination_id" not in names or names - {
-                    "artifact_id",
-                    "mode",
-                    "destination_id",
-                    "filename",
-                }:
-                    raise CapabilityInputError(
-                        "artifact_delivery_invalid",
-                        "create_new requires one authorized destination and optional filename.",
-                    )
-            elif mode == "replace_bound_file":
-                if names != {"artifact_id", "mode"}:
-                    raise CapabilityInputError(
-                        "artifact_edit_binding_invalid",
-                        "replace_bound_file accepts only the committed artifact ID.",
-                    )
-                artifact_id = arguments.get("artifact_id")
-                ref = (
-                    await self._artifacts.find_ref(artifact_id)
-                    if isinstance(artifact_id, str)
-                    else None
-                )
-                if (
-                    ref is None
-                    or ref.capability_id != ARTIFACT_EDIT_TEXT_CAPABILITY_ID
-                    or ref.provenance.local_file_binding is None
-                ):
-                    raise CapabilityInputError(
-                        "artifact_edit_binding_invalid",
-                        "replace_bound_file requires one committed bound edit artifact.",
-                    )
-            else:
-                raise CapabilityInputError(
-                    "artifact_delivery_invalid", "Artifact delivery mode is invalid."
-                )
         return arguments
 
     async def authenticate_analysis_inputs(
@@ -2534,6 +1717,32 @@ class ArtifactCapabilityDomain:
                         "Permission to read an input table was revoked.",
                     )
         return validated
+
+    async def _bind_conversion(
+        self, arguments: Mapping[str, object], draft: ArtifactDraft
+    ) -> ArtifactDraft:
+        """Check a converted CSV against the exact workbook it came from."""
+
+        artifact_id = arguments.get("_artifact_id")
+        if not isinstance(artifact_id, str):
+            raise ToolOutputValidationError("workbook conversion source is unavailable")
+        source = await self._artifacts.find_ref(artifact_id)
+        provenance, parent = draft.provenance, source.provenance
+        if (
+            not _exact_workbook(source)
+            or provenance.derived_from_artifact_id != source.artifact_id
+            or provenance.resource_bindings != parent.resource_bindings
+            or provenance.sql_fingerprint != parent.sql_fingerprint
+            or provenance.parameters_sha256 != parent.parameters_sha256
+            or provenance.columns != parent.columns
+            or provenance.row_count != parent.row_count
+            or draft.sensitivity is not source.sensitivity
+            or draft.media_type != "text/csv"
+        ):
+            raise ToolOutputValidationError(
+                "workbook conversion differs from its verified source"
+            )
+        return draft
 
     async def _validated_current_run_evidence(
         self,
@@ -2805,7 +2014,7 @@ class ArtifactCapabilityDomain:
                 "artifact_snapshot_unavailable",
                 "Result snapshot validation is unavailable in this runtime.",
             )
-        evidence_call_id = arguments.get("result_ref")
+        evidence_call_id = arguments.get("from_result")
         if not isinstance(evidence_call_id, str):
             raise CapabilityInputError(
                 "artifact_snapshot_evidence_invalid",
@@ -2908,11 +2117,7 @@ class ArtifactCapabilityDomain:
 
         del arguments, session
         registry = self._registry
-        if (
-            capability.id
-            not in {DOCUMENT_CREATE_CAPABILITY_ID, FILE_WRITE_CAPABILITY_ID}
-            or registry is None
-        ):
+        if capability.id != FILE_WRITE_CAPABILITY_ID or registry is None:
             return CallProvenance()
         try:
             transcript = await self._transcripts.load(run.id)
@@ -2978,11 +2183,16 @@ class ArtifactCapabilityDomain:
         if capability.id == FILE_WRITE_DISK_CAPABILITY_ID:
             path = fingerprint.get("path")
             size = fingerprint.get("result_byte_size")
+            copied = fingerprint.get("from_output")
             reason = (
                 f"Replace the file “{path}” with new content ({size} bytes)?"
                 if fingerprint.get("mode")
                 == ArtifactDeliveryMode.REPLACE_BOUND_FILE.value
-                else f"Write the new file “{path}” ({size} bytes)?"
+                else (
+                    f"Copy the output “{copied}” to the new file “{path}” ({size} bytes)?"
+                    if copied is not None
+                    else f"Write the new file “{path}” ({size} bytes)?"
+                )
             )
             return SideEffectPlan(
                 approval_required=fingerprint.get("requires_approval") is not False,
@@ -2996,26 +2206,6 @@ class ArtifactCapabilityDomain:
                 approval_reason=self._delivery.approval_prompt_for_bound_replacement(
                     fingerprint
                 ),
-            )
-        if capability.id == ARTIFACT_SAVE_LOCAL_CAPABILITY_ID:
-            if fingerprint.get("mode") == "replace_bound_file":
-                assert self._delivery is not None
-                return SideEffectPlan(
-                    approval_required=True,
-                    approval_arguments=fingerprint,
-                    approval_reason=self._delivery.approval_prompt_for_bound_replacement(
-                        fingerprint
-                    ),
-                )
-            return SideEffectPlan(
-                approval_required=fingerprint.get("requires_approval") is not False,
-                approval_arguments=fingerprint,
-            )
-        if capability.id == ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID:
-            assert self._delivery is not None
-            return SideEffectPlan(
-                approval_arguments=fingerprint,
-                approval_reason=self._delivery.approval_prompt_for_default(fingerprint),
             )
         raise ValueError("artifact domain received an unsupported side effect")
 
@@ -3132,53 +2322,37 @@ class ArtifactCapabilityDomain:
                     "result snapshot summary differs from its execution provenance"
                 )
             return
-        if draft.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA:
-            if capability.id == FILE_WRITE_CAPABILITY_ID and (
+        if (
+            capability.id == FILE_WRITE_CAPABILITY_ID
+            and draft.provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA
+        ):
+            if (
                 output.data.get("name") != draft.suggested_filename
                 or output.data.get("byte_size") != len(draft.content)
-                or draft.media_type != file_write_media_type(draft.suggested_filename)
+                or draft.media_type != "text/csv"
             ):
                 raise ToolOutputValidationError(
                     "written file summary differs from its artifact"
                 )
-            if capability.id == ARTIFACT_CREATE_TABULAR_CAPABILITY_ID:
-                format_name = output.data.get("format")
-                expected_media_type = (
-                    {
-                        "csv": "text/csv",
-                        "xlsx": XLSX_MEDIA_TYPE,
-                        "html": HTML_MEDIA_TYPE,
-                    }.get(format_name)
-                    if isinstance(format_name, str)
-                    else None
-                )
-                if (
-                    expected_media_type != draft.media_type
-                    or output.data.get("filename") != draft.suggested_filename
-                    or output.data.get("evidence_call_ids")
-                    != draft.provenance.evidence_call_ids
-                ):
-                    raise ToolOutputValidationError(
-                        "model-authored table summary differs from its artifact"
-                    )
             return
-        if capability.id == ARTIFACT_CONVERT_CAPABILITY_ID:
-            valid = (
-                output.data.get("source_artifact_id")
-                == draft.provenance.derived_from_artifact_id
-                and output.data.get("format") == "csv"
-                and output.data.get("filename") == draft.suggested_filename
-                and output.data.get("row_count") == draft.provenance.row_count
-                and output.data.get("column_count") == len(draft.provenance.columns)
-            )
-        else:
-            raise ToolOutputValidationError(
-                "exact-source artifact came from a non-export capability"
-            )
-        if not valid:
-            raise ToolOutputValidationError(
-                "artifact summary differs from its execution provenance"
-            )
+        if draft.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA:
+            if capability.id == FILE_WRITE_CAPABILITY_ID and (
+                output.data.get("name") != draft.suggested_filename
+                or output.data.get("byte_size") != len(draft.content)
+                or draft.media_type
+                != (
+                    XLSX_MEDIA_TYPE
+                    if _workbook_name(draft.suggested_filename)
+                    else file_write_media_type(draft.suggested_filename)
+                )
+            ):
+                raise ToolOutputValidationError(
+                    "written file summary differs from its artifact"
+                )
+            return
+        raise ToolOutputValidationError(
+            "exact-source artifact came from a non-export capability"
+        )
 
     async def _bind_provenance(
         self,
@@ -3203,7 +2377,7 @@ class ArtifactCapabilityDomain:
                 or not isinstance(producer_provenance, Mapping)
                 or draft.content != canonical_json(result_data).encode("utf-8")
                 or draft.sensitivity is not binding.result_sensitivity
-                or binding.call_id != arguments.get("result_ref")
+                or binding.call_id != arguments.get("from_result")
                 or binding.capability_id != arguments.get("_producer_capability_id")
                 or binding.executor_id != arguments.get("_producer_executor_id")
                 or binding.capability_contract_digest
@@ -3222,19 +2396,20 @@ class ArtifactCapabilityDomain:
                 )
             return draft
         if provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA:
-            if capability.id == ARTIFACT_CONVERT_CAPABILITY_ID:
-                return await self._bind_conversion(run, arguments, draft)
+            if capability.id == FILE_WRITE_CAPABILITY_ID:
+                return await self._bind_conversion(arguments, draft)
             raise ToolOutputValidationError(
                 "exact-source artifact came from a non-export capability"
             )
         if provenance.authorship is not ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS:
             raise ToolOutputValidationError("artifact authorship is not supported")
         # Writing an output name again makes a new version of that output (D3).
-        derived_from = (
-            await self._previous_output(run, draft.suggested_filename)
+        previous = (
+            await self._artifacts.find_output(draft.suggested_filename, run)
             if capability.id == FILE_WRITE_CAPABILITY_ID
             else None
         )
+        derived_from = None if previous is None else previous.artifact_id
         if not provenance.evidence_call_ids:
             return replace(
                 draft,
@@ -3289,69 +2464,21 @@ class ArtifactCapabilityDomain:
             ),
         )
 
-    async def _bind_conversion(
-        self,
-        run: RunInput,
-        arguments: Mapping[str, object],
-        draft: ArtifactDraft,
-    ) -> ArtifactDraft:
-        artifact_id = arguments.get("artifact_id")
-        if not isinstance(artifact_id, str):
-            raise ToolOutputValidationError(
-                "artifact conversion input identity is unavailable"
-            )
-        source = await self._current_ref(run, artifact_id)
-        if source is None:
-            raise ArtifactError(
-                "artifact_missing",
-                "The requested artifact is not available in the current conversation.",
-                {"artifact_id": artifact_id},
-            )
-        await self._artifacts.read_ref(source)
-        provenance = draft.provenance
-        parent = source.provenance
-        if (
-            provenance.derived_from_artifact_id != source.artifact_id
-            or provenance.resource_bindings != parent.resource_bindings
-            or provenance.sql_fingerprint != parent.sql_fingerprint
-            or provenance.parameters_sha256 != parent.parameters_sha256
-            or provenance.columns != parent.columns
-            or provenance.row_count != parent.row_count
-            or draft.sensitivity is not source.sensitivity
-            or draft.media_type != "text/csv"
-        ):
-            raise ToolOutputValidationError(
-                "artifact conversion differs from its verified source snapshot"
-            )
-        return draft
 
-    async def _previous_output(self, run: RunInput, filename: str) -> str | None:
-        """The newest ready artifact named ``filename`` in the run's unit of work:
-        its conversation (a job's is its own), or a routine occurrence's run."""
+def _workbook_name(name: str) -> bool:
+    """A written output named .xlsx is a workbook made from CSV content."""
 
-        scope = run.execution_scope
-        # shortcut: an occurrence is matched by its run; if occurrences ever
-        # retry in new runs, list by occurrence instead.
-        refs = (
-            await self._artifacts.list_refs(run_id=run.id, newest_first=True)
-            if scope is not None and scope.occurrence_id
-            else await self._artifacts.list_refs(
-                conversation_id=run.conversation_id or run.id, newest_first=True
-            )
-        )
-        return next((ref.artifact_id for ref in refs if ref.filename == filename), None)
+    return name.lower().endswith(".xlsx")
 
-    async def _current_ref(self, run: RunInput, artifact_id: str) -> ArtifactRef | None:
-        return next(
-            (
-                item
-                for item in await self._artifacts.list_refs(
-                    conversation_id=run.conversation_id or run.id
-                )
-                if item.artifact_id == artifact_id
-            ),
-            None,
-        )
+
+def _exact_workbook(ref: ArtifactRef) -> bool:
+    """A Daita-made exact workbook export, the one kind from_output converts."""
+
+    return (
+        ref.media_type == XLSX_MEDIA_TYPE
+        and ref.capability_id == DATA_EXPORT_TABULAR_CAPABILITY_ID
+        and ref.provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA
+    )
 
 
 def _resolved_sensitivity(values: tuple[Sensitivity, ...]) -> Sensitivity:
@@ -3573,45 +2700,18 @@ def _destination_schema() -> dict[str, object]:
 
 
 __all__ = [
-    "ARTIFACT_CREATE_TABULAR_CAPABILITY_ID",
-    "ARTIFACT_CREATE_TABULAR_EXECUTOR_ID",
-    "ARTIFACT_CREATE_TABULAR_OUTPUT_KIND",
-    "ARTIFACT_CONVERT_CAPABILITY_ID",
-    "ARTIFACT_CONVERT_EXECUTOR_ID",
-    "ARTIFACT_CONVERT_OUTPUT_KIND",
     "ARTIFACT_DELIVERY_RECEIPT_OUTPUT_KIND",
     "ARTIFACT_DOMAIN_OWNER_ID",
-    "ARTIFACT_EXPORT_LOCATION_OUTPUT_KIND",
-    "ARTIFACT_CREATE_DESCRIPTION",
-    "ARTIFACT_CREATE_SOURCE_ARGUMENT",
-    "ARTIFACT_CREATE_TOOL_NAME",
-    "ARTIFACT_LIST_CAPABILITY_ID",
-    "ARTIFACT_LIST_EXECUTOR_ID",
-    "ARTIFACT_LIST_OUTPUT_KIND",
-    "ARTIFACT_LIST_TOOL_NAME",
-    "ARTIFACT_READ_CAPABILITY_ID",
-    "ARTIFACT_READ_EXECUTOR_ID",
     "ARTIFACT_READ_OUTPUT_KIND",
-    "ARTIFACT_READ_TOOL_NAME",
-    "ARTIFACT_SAVE_LOCAL_CAPABILITY_ID",
-    "ARTIFACT_SAVE_LOCAL_EXECUTOR_ID",
-    "ARTIFACT_SAVE_LOCAL_TOOL_NAME",
-    "ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID",
-    "ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID",
-    "ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME",
     "ArtifactCapabilityDomain",
     "ArtifactDomainCatalog",
     "DATA_EXPORT_TABULAR_EXECUTOR_ID",
     "DataExportTabularDeclarations",
     "DataExportTabularExecutor",
     "TABULAR_EXPORT_OUTPUT_KIND",
-    "DOCUMENT_CREATE_CAPABILITY_ID",
-    "DOCUMENT_CREATE_EXECUTOR_ID",
-    "DOCUMENT_CREATE_OUTPUT_KIND",
     "ExactTabularExportBackend",
     "ExactTabularProgress",
     "ExactTabularExportResult",
-    "ModelTabularArtifactExecutor",
     "RESULT_SNAPSHOT_CAPABILITY_ID",
     "RESULT_SNAPSHOT_EXECUTOR_ID",
     "RESULT_SNAPSHOT_OUTPUT_KIND",

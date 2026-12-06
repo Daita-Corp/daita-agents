@@ -13,24 +13,16 @@ from typing import cast
 import pytest
 
 import daita.domains.data.controller as data_controller
-from daita import Agent, ApprovalDecision, ApprovalRequest, ArtifactError
-from daita._json import FrozenJsonObject
+from daita import Agent
 from daita.artifacts.models import ArtifactRef
 from daita.capabilities import AccessMode, OperationalEffect
 from daita.context import AgentContextBuilder
 from daita.domains.data.export_capabilities import (
-    ARTIFACT_CONVERT_CAPABILITY_ID,
-    ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-    ARTIFACT_CREATE_TOOL_NAME,
-    ARTIFACT_LIST_CAPABILITY_ID,
-    ARTIFACT_LIST_TOOL_NAME,
-    ARTIFACT_READ_CAPABILITY_ID,
-    ARTIFACT_READ_TOOL_NAME,
-    ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-    ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
-    DOCUMENT_CREATE_CAPABILITY_ID,
     FILE_EDIT_TOOL_NAME,
+    FILE_WRITE_CAPABILITY_ID,
+    FILE_WRITE_DISK_CAPABILITY_ID,
+    FILE_WRITE_TOOL_NAME,
     RESULT_SNAPSHOT_CAPABILITY_ID,
     artifact_capability_declarations,
     exact_export_capability_declarations,
@@ -114,11 +106,9 @@ def _stop(text: str = "done") -> ModelResponse:
 def _document_call() -> ModelResponse:
     return _call(
         "create",
-        "artifact_create",
+        "file_write",
         {
-            "from": "document",
-            "format": "txt",
-            "filename": "result.txt",
+            "name": "result.txt",
             "content": "result\n",
         },
     )
@@ -143,47 +133,24 @@ def _tool_result(transcript: Transcript, call_id: str) -> ToolResultBlock:
     return matches[0]
 
 
-def test_artifact_intent_classifiers_are_removed_and_model_tools_stay_narrow() -> None:
+def test_artifact_intent_classifiers_are_removed_and_file_write_routes_by_argument() -> (
+    None
+):
     assert not hasattr(data_controller, "_explicit_artifact_request")
     assert not hasattr(data_controller, "_explicit_default_location_request")
     declarations = artifact_capability_declarations()
-    by_id = {item.id: item for item in declarations.capabilities}
-    schemas = {
-        name: by_id[capability_id].input_schema
-        for name, capability_id in (
-            (ARTIFACT_LIST_TOOL_NAME, ARTIFACT_LIST_CAPABILITY_ID),
-            (ARTIFACT_READ_TOOL_NAME, ARTIFACT_READ_CAPABILITY_ID),
-            (ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_CONVERT_CAPABILITY_ID),
-        )
+    assert {view.name for view in declarations.tool_views} == {
+        FILE_WRITE_TOOL_NAME,
+        FILE_EDIT_TOOL_NAME,
     }
-    properties = {name: schema.get("properties") for name, schema in schemas.items()}
-    assert all(isinstance(value, Mapping) for value in properties.values())
-    list_properties = cast(Mapping[str, object], properties[ARTIFACT_LIST_TOOL_NAME])
-    read_properties = cast(Mapping[str, object], properties[ARTIFACT_READ_TOOL_NAME])
-    convert_properties = cast(
-        Mapping[str, object], properties[ARTIFACT_CREATE_TOOL_NAME]
+    (write_view,) = (
+        view for view in declarations.tool_views if view.name == FILE_WRITE_TOOL_NAME
     )
-    assert set(list_properties) == set()
-    assert set(read_properties) == {"artifact_id"}
-    assert set(convert_properties) == {
-        "artifact_id",
-        "format",
-        "filename",
+    assert dict(write_view.mode_capability_ids) == {
+        "outputs": FILE_WRITE_CAPABILITY_ID,
+        "from_result": RESULT_SNAPSHOT_CAPABILITY_ID,
+        "path": FILE_WRITE_DISK_CAPABILITY_ID,
     }
-    (create_view,) = (
-        view
-        for view in declarations.tool_views
-        if view.name == ARTIFACT_CREATE_TOOL_NAME
-    )
-    assert create_view.mode_argument == "from"
-    assert create_view.mode_capability_ids == (
-        ("table", ARTIFACT_CREATE_TABULAR_CAPABILITY_ID),
-        ("document", DOCUMENT_CREATE_CAPABILITY_ID),
-        ("tool_result", RESULT_SNAPSHOT_CAPABILITY_ID),
-        ("artifact", ARTIFACT_CONVERT_CAPABILITY_ID),
-    )
-    for schema in schemas.values():
-        assert schema["additionalProperties"] is False
 
 
 def test_artifact_and_export_capabilities_declare_their_access_and_no_effect() -> None:
@@ -195,13 +162,12 @@ def test_artifact_and_export_capabilities_declare_their_access_and_no_effect() -
     by_id = {capability.id: capability for capability in capabilities}
 
     assert by_id[DATA_EXPORT_TABULAR_CAPABILITY_ID].access_mode is AccessMode.READ
-    assert by_id[ARTIFACT_CREATE_TABULAR_CAPABILITY_ID].access_mode is AccessMode.NONE
-    assert by_id[DOCUMENT_CREATE_CAPABILITY_ID].access_mode is AccessMode.NONE
+    assert by_id[FILE_WRITE_CAPABILITY_ID].access_mode is AccessMode.NONE
     assert by_id[RESULT_SNAPSHOT_CAPABILITY_ID].access_mode is AccessMode.NONE
     assert all(
         by_id[capability_id].operational_effect is OperationalEffect.NONE
         for capability_id in (
-            DOCUMENT_CREATE_CAPABILITY_ID,
+            FILE_WRITE_CAPABILITY_ID,
             RESULT_SNAPSHOT_CAPABILITY_ID,
             DATA_EXPORT_TABULAR_CAPABILITY_ID,
         )
@@ -216,11 +182,10 @@ async def test_result_snapshot_commits_exact_current_run_result_with_lineage(
             _document_call(),
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
+                "file_write",
                 {
-                    "from": "tool_result",
-                    "result_ref": result_ref("create"),
-                    "filename": "result.json",
+                    "from_result": result_ref("create"),
+                    "name": "result.json",
                 },
             ),
             _stop(),
@@ -251,14 +216,14 @@ async def test_result_snapshot_commits_exact_current_run_result_with_lineage(
     finally:
         await reopened.close()
 
-    assert payload.content == b'{"character_count":7,"format":"txt"}'
+    assert b'"result.txt"' in payload.content
     assert snapshot_ref.capability_id == RESULT_SNAPSHOT_CAPABILITY_ID
     assert snapshot_ref.media_type == "application/json"
     binding = snapshot_ref.provenance.result_binding
     assert binding is not None
     assert binding.call_id == "create"
-    assert binding.capability_id == DOCUMENT_CREATE_CAPABILITY_ID
-    assert binding.executor_id == "artifact.create_document.executor"
+    assert binding.capability_id == FILE_WRITE_CAPABILITY_ID
+    assert binding.executor_id == "artifact.file_write.executor"
     assert binding.result_sha256 == snapshot_ref.sha256
     assert binding.producer_provenance["run_id"] == snapshot_ref.run_id
 
@@ -270,8 +235,8 @@ async def test_result_snapshot_rejects_cross_run_evidence(tmp_path: Path) -> Non
             _stop("first run complete"),
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "tool_result", "result_ref": result_ref("create")},
+                "file_write",
+                {"from_result": result_ref("create")},
             ),
             _stop("second run complete"),
         ),
@@ -322,8 +287,8 @@ async def test_result_snapshot_rejects_cross_agent_evidence(tmp_path: Path) -> N
         (
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "tool_result", "result_ref": result_ref("create")},
+                "file_write",
+                {"from_result": result_ref("create")},
             ),
             _stop(),
         ),
@@ -353,13 +318,13 @@ async def test_result_snapshot_rejects_failed_call_evidence(tmp_path: Path) -> N
         (
             _call(
                 "failed",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "document", "format": "pdf", "content": "not admitted"},
+                "file_write",
+                {"name": "../analysis.md", "content": "not admitted"},
             ),
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "tool_result", "result_ref": result_ref("failed")},
+                "file_write",
+                {"from_result": result_ref("failed")},
             ),
             _stop(),
         ),
@@ -398,8 +363,8 @@ class _TranscriptTamperingProvider(MockModelProvider):
                 _document_call(),
                 _call(
                     "snapshot",
-                    ARTIFACT_CREATE_TOOL_NAME,
-                    {"from": "tool_result", "result_ref": result_ref("create")},
+                    "file_write",
+                    {"from_result": result_ref("create")},
                 ),
                 _stop(),
             ),
@@ -529,8 +494,8 @@ async def test_result_snapshot_obeys_the_existing_artifact_quota(
             _document_call(),
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "tool_result", "result_ref": result_ref("create")},
+                "file_write",
+                {"from_result": result_ref("create")},
             ),
             _stop(),
         ),
@@ -564,8 +529,8 @@ async def test_result_snapshot_cancellation_cannot_publish_a_partial_artifact(
             _document_call(),
             _call(
                 "snapshot",
-                ARTIFACT_CREATE_TOOL_NAME,
-                {"from": "tool_result", "result_ref": result_ref("create")},
+                "file_write",
+                {"from_result": result_ref("create")},
             ),
             _stop(),
         ),
@@ -602,55 +567,11 @@ async def test_result_snapshot_cancellation_cannot_publish_a_partial_artifact(
             await run
         refs = await store.list_refs()
         assert len(refs) == 1
-        assert refs[0].capability_id == DOCUMENT_CREATE_CAPABILITY_ID
+        assert refs[0].capability_id == FILE_WRITE_CAPABILITY_ID
         assert not tuple(store.staging.iterdir())
     finally:
         release.set()
         await agent.close()
-
-
-def test_artifact_save_local_schema_rejects_bytes_paths_commands_and_overwrite() -> (
-    None
-):
-    extension = artifact_capability_declarations()
-    view = next(
-        item
-        for item in extension.tool_views
-        if item.name == ARTIFACT_SAVE_LOCAL_TOOL_NAME
-    )
-    capability = next(
-        item for item in extension.capabilities if item.id == view.capability_id
-    )
-    schema = FrozenJsonObject.from_mapping(capability.input_schema)
-    assert schema.to_dict() == {
-        "type": "object",
-        "properties": {
-            "artifact_id": {
-                "type": "string",
-                "pattern": "^artifact-[0-9a-f]{32}$",
-            },
-            "mode": {
-                "type": "string",
-                "enum": ["create_new", "replace_bound_file"],
-            },
-            "destination_id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64,
-            },
-            "filename": {"type": "string", "minLength": 1, "maxLength": 120},
-        },
-        "required": ["artifact_id", "mode"],
-        "additionalProperties": False,
-    }
-    properties = schema["properties"]
-    assert isinstance(properties, FrozenJsonObject)
-    assert set(properties) == {
-        "artifact_id",
-        "mode",
-        "destination_id",
-        "filename",
-    }
 
 
 def test_file_edit_names_its_read_instead_of_copying_a_binding() -> None:
@@ -666,288 +587,6 @@ def test_file_edit_names_its_read_instead_of_copying_a_binding() -> None:
     assert "binding" not in properties
     assert {"result_ref", "path"} <= set(properties)
     assert capability.result_ref_arguments == ("result_ref",)
-
-
-def test_artifact_set_export_location_schema_accepts_only_one_destination_id() -> None:
-    extension = artifact_capability_declarations()
-    view = next(
-        item
-        for item in extension.tool_views
-        if item.name == ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME
-    )
-    capability = next(
-        item for item in extension.capabilities if item.id == view.capability_id
-    )
-    assert FrozenJsonObject.from_mapping(capability.input_schema).to_dict() == {
-        "type": "object",
-        "properties": {
-            "destination_id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 64,
-            }
-        },
-        "required": ["destination_id"],
-        "additionalProperties": False,
-    }
-
-
-async def test_artifact_save_local_uses_only_committed_current_agent_artifact(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    first_provider = MockModelProvider(
-        (_document_call(), _stop()), provider_id="mock:artifact-owner-one"
-    )
-    first = await Agent.create(
-        "artifact-owner-one",
-        root=tmp_path,
-        model=first_provider,
-        model_profile=_profile(first_provider),
-        id_factory=_ids(),
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        foreign_id = (await first.run("Create a file.")).artifacts[0].artifact_id
-    finally:
-        await first.close()
-    second_downloads = tmp_path / "downloads-two"
-    second_downloads.mkdir()
-    second = await Agent.create(
-        "artifact-owner-two",
-        root=tmp_path,
-        downloads_directory=second_downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        with pytest.raises(ArtifactError) as failure:
-            await second.save_artifact(foreign_id)
-        assert failure.value.code == "artifact_missing"
-        assert not tuple(second_downloads.iterdir())
-    finally:
-        await second.close()
-
-
-async def test_system_and_persistent_save_preflight_are_preauthorized_for_explicit_file_request(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    persistent = tmp_path / "persistent"
-    downloads.mkdir()
-    persistent.mkdir()
-    artifact_id = "artifact-00000000000000000000000000000001"
-    destination_id = "destination-00000000000000000000000000000001"
-    provider = MockModelProvider(
-        (
-            _document_call(),
-            _call(
-                "save-system",
-                ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-                {
-                    "artifact_id": artifact_id,
-                    "mode": "create_new",
-                    "destination_id": "default",
-                },
-            ),
-            _stop("saved system"),
-            _call(
-                "save-persistent",
-                ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-                {
-                    "artifact_id": artifact_id,
-                    "mode": "create_new",
-                    "destination_id": destination_id,
-                },
-            ),
-            _stop("saved persistent"),
-        ),
-        provider_id="mock:artifact-preauthorized",
-    )
-    approvals: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        approvals.append(request)
-        return ApprovalDecision.APPROVE
-
-    agent = await Agent.create(
-        "artifact-preauthorized",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        id_factory=_ids(),
-        approval_handler=approve,
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        first = await agent.run("Create and download a file.")
-        selected = await agent.set_export_destination(persistent)
-        assert selected.destination_id == destination_id
-        second = await agent.run(
-            "Save the existing artifact to my persistent export location.",
-            conversation_id=first.conversation_id,
-        )
-        assert len(first.artifact_deliveries) == 1
-        assert len(second.artifact_deliveries) == 1
-        assert approvals == []
-    finally:
-        await agent.close()
-
-
-async def test_export_location_change_always_requires_exact_once_only_model_approval(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    provider = MockModelProvider(
-        (
-            _call(
-                "set-location",
-                ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-                {"destination_id": "destination-system-downloads"},
-            ),
-            _stop(),
-        ),
-        provider_id="mock:set-location-approval",
-    )
-    approvals: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        approvals.append(request)
-        return ApprovalDecision.APPROVE
-
-    agent = await Agent.create(
-        "set-location-approval",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        id_factory=_ids(),
-        approval_handler=approve,
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        result = await agent.run("Use Downloads for future exports.")
-        assert result.final_text == "done"
-        assert len(approvals) == 1
-        assert approvals[0].reason == (
-            "Make “Downloads” the default location for future exports?"
-        )
-        assert approvals[0].arguments["destination_id"] == (
-            "destination-system-downloads"
-        )
-        config_sha256 = approvals[0].arguments["delivery_config_sha256"]
-        assert isinstance(config_sha256, str)
-        assert config_sha256.startswith("sha256:")
-    finally:
-        await agent.close()
-
-
-async def test_export_location_rechecks_config_under_mutation_lock(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    persistent = tmp_path / "persistent"
-    for directory in (downloads, persistent):
-        directory.mkdir()
-    provider = MockModelProvider(
-        (
-            _call(
-                "set-system",
-                ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-                {"destination_id": "destination-system-downloads"},
-            ),
-            _stop(),
-        ),
-        provider_id="mock:set-location-state-change",
-    )
-    agent: Agent | None = None
-
-    async def change_then_approve(request: ApprovalRequest) -> ApprovalDecision:
-        del request
-        assert agent is not None
-        await agent.reset_export_destination()
-        return ApprovalDecision.APPROVE
-
-    agent = await Agent.create(
-        "set-location-state-change",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        id_factory=_ids(),
-        approval_handler=change_then_approve,
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        await agent.set_export_destination(persistent)
-        result = await agent.run("Change the future export location to Downloads.")
-        tool_results = tuple(
-            block
-            for message in (await agent.transcript(result.run_id)).messages
-            for block in message.content
-            if isinstance(block, ToolResultBlock)
-        )
-        assert _result_error_code(tool_results[-1]) == "state_changed"
-    finally:
-        await agent.close()
-
-
-async def test_context_requires_default_delivery_before_final_text_for_explicit_file_request(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    provider = MockModelProvider(
-        (
-            _call(
-                "load-artifact-procedures",
-                "toolbox_load",
-                {
-                    "tool_names": [
-                        ARTIFACT_CREATE_TOOL_NAME,
-                        ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-                    ]
-                },
-            ),
-            _stop(),
-        ),
-        provider_id="mock:artifact-context",
-    )
-    agent = await Agent.create(
-        "artifact-context",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        await agent.run("Create and download a Markdown file.")
-        system = "\n".join(
-            block.text
-            for message in provider.requests[1].messages
-            if message.role is MessageRole.SYSTEM
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert "artifact_create" in system
-        assert (
-            "artifact_save_local" in system
-            and 'mode="create_new" and destination_id="default"' in system
-            and "requested local delivery before normal text" in system
-        )
-        assert "Normal assistant text ends the run" in system
-        assert "Check categorical values with a quick DISTINCT query" in system
-        assert "A committed artifact reference proves only internal creation" in system
-        assert (
-            "Only a successful artifact delivery receipt proves a local file exists"
-            in system
-        )
-    finally:
-        await agent.close()
 
 
 async def test_context_does_not_create_artifacts_for_ordinary_analysis_or_reads(
@@ -991,65 +630,15 @@ async def test_model_artifact_tools_use_exact_pinned_surface_without_classificat
         result = await agent.run("Show my user profile.")
         assert result.artifacts == ()
         projected = {tool.name for tool in provider.requests[0].tools}
-        assert {
-            ARTIFACT_LIST_TOOL_NAME,
-            ARTIFACT_READ_TOOL_NAME,
-        } <= projected
         assert {"toolbox_search", "toolbox_load"} <= projected
         assert {
-            ARTIFACT_CREATE_TOOL_NAME,
-            ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-            ARTIFACT_CREATE_TOOL_NAME,
-            ARTIFACT_SAVE_LOCAL_TOOL_NAME,
+            "artifact_list",
+            "artifact_read",
+            "artifact_create",
+            "artifact_save_local",
+            "artifact_set_export_location",
         }.isdisjoint(projected)
         assert not tuple(downloads.iterdir())
-    finally:
-        await agent.close()
-
-
-async def test_default_location_request_leaves_operation_choice_to_the_model(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    provider = MockModelProvider(
-        (
-            _call(
-                "load-default-location",
-                "toolbox_load",
-                {"tool_names": [ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME]},
-            ),
-            _stop(),
-        ),
-        provider_id="mock:default-location-intent",
-    )
-    agent = await Agent.create(
-        "default-location-intent",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        await agent.run("Make Downloads my default export location.")
-        request = provider.requests[0]
-        projected = {tool.name for tool in request.tools}
-        assert {"toolbox_search", "toolbox_load"} <= projected
-        assert {
-            ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-            ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-            ARTIFACT_CREATE_TOOL_NAME,
-        }.isdisjoint(projected)
-        system = "\n".join(
-            block.text
-            for message in provider.requests[1].messages
-            if message.role is MessageRole.SYSTEM
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert "Call artifact_set_export_location only" in system
-        assert "call artifact_create and then call" not in system
     finally:
         await agent.close()
 

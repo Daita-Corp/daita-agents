@@ -355,13 +355,13 @@ async def test_live_mixed_file_source_comparison_uses_separate_queries(
     )
 
 
-async def test_live_markdown_report_is_created_then_saved_with_receipt(
+async def test_live_markdown_report_is_written_then_copied_to_downloads(
     tmp_path: Path,
 ) -> None:
     profile, provider = _live_provider()
     state_root = tmp_path / "report-state"
     workspace = workspace_for(state_root)
-    downloads = tmp_path / "Downloads"
+    downloads = workspace.root / "Downloads"
     downloads.mkdir()
     agent = await Agent.create(
         "live-phase5-report",
@@ -372,13 +372,15 @@ async def test_live_markdown_report_is_created_then_saved_with_receipt(
         model_profile=profile,
         limits=_limits(),
     )
+    target = downloads / "phase5-report.md"
     try:
         result = await agent.run(
             "This is an authorized Phase 5 artifact check. Create a Markdown report "
-            "named phase5-report.md containing the heading Phase 5 Report, the exact "
-            f"verification token {_REPORT_TOKEN}, north total 15, and south total 20. "
-            "Use the Artifacts toolbox and save the committed report locally to the "
-            "default destination. Claim it was saved only after a successful receipt."
+            "output named phase5-report.md containing the heading Phase 5 Report, the "
+            f"exact verification token {_REPORT_TOKEN}, north total 15, and south "
+            "total 20. Then copy that output to the new workspace file "
+            "Downloads/phase5-report.md. Claim it "
+            "was saved only after the copy succeeds."
         )
         transcript = await agent.transcript(result.run_id)
         evidence = await agent.tool_evidence(result.run_id)
@@ -390,24 +392,11 @@ async def test_live_markdown_report_is_created_then_saved_with_receipt(
 
     _assert_completed(result, transcript, provider, workspace.root)
     assert result.final_text is not None
-    exchanges = _exchanges(evidence)
-    names = tuple(call.name for call, _block in exchanges)
-    assert names.index("toolbox_load") < names.index("artifact_create")
-    assert names.index("artifact_create") < names.index("artifact_save_local")
-    initial = {tool.name for tool in provider.requests[0].tools}
-    assert "artifact_create" not in initial
-    assert "artifact_save_local" not in initial
+    writes = _successful(evidence, "file_write")
+    assert any(call.arguments.get("name") == "phase5-report.md" for call, _ in writes)
+    assert any(call.arguments.get("path") for call, _ in writes)
     assert len(result.artifacts) == 1
-    assert len(result.artifact_deliveries) == 1
-    artifact = result.artifacts[0]
-    receipt = result.artifact_deliveries[0]
-    assert receipt.artifact_id == artifact.artifact_id
-    saved = Path(receipt.saved_path)
-    assert saved.parent == downloads
-    assert saved.name == "phase5-report.md"
-    content = saved.read_text(encoding="utf-8")
+    content = target.read_text(encoding="utf-8")
     assert all(token in content for token in (_REPORT_TOKEN, "15", "20"))
-    save_result = _successful(evidence, "artifact_save_local")[-1][1]
-    save_data = _mapping(save_result.output.get("data"), "artifact save data")
-    assert save_data["outcome"] == "succeeded"
-    assert save_data["artifact_id"] == artifact.artifact_id
+    stored = result.artifacts[0]
+    assert stored.filename == "phase5-report.md"

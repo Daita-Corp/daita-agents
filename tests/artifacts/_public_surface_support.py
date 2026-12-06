@@ -93,11 +93,9 @@ async def _create_artifact_agent(
         (
             _tool(
                 "create",
-                "artifact_create",
+                "file_write",
                 {
-                    "from": "document",
-                    "format": "txt",
-                    "filename": "result.txt",
+                    "name": "result.txt",
                     "content": "surface payload\n",
                 },
             ),

@@ -187,8 +187,6 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         assert registry.tool_names
         expected_pinned = {
             "api_fetch",
-            "artifact_list",
-            "artifact_read",
             "catalog_describe",
             "catalog_search",
             "data_query",
@@ -223,18 +221,6 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         assert {
             name
             for name in registry.tool_names
-            if registry.resolve_tool(name)[0].presentation.toolbox_id
-            is ToolboxId.ARTIFACTS
-        } == {
-            "artifact_create",
-            "artifact_list",
-            "artifact_read",
-            "artifact_save_local",
-            "artifact_set_export_location",
-        }
-        assert {
-            name
-            for name in registry.tool_names
             if registry.resolve_tool(name)[0].presentation.toolbox_id is ToolboxId.FILES
         } == {"file_edit", "file_read", "file_search", "file_write"}
         # Profile graphs keep internal capabilities only; data_query profiles.
@@ -258,12 +244,6 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
         } == {
             # Without a source, one keyless URL; with one, that API source.
             "api_fetch": (("url", "data.fetch_url"), ("source", "data.fetch")),
-            "artifact_create": (
-                ("table", "artifact.create_tabular"),
-                ("document", "artifact.create_document"),
-                ("tool_result", "artifact.snapshot_result"),
-                ("artifact", "artifact.convert"),
-            ),
             "data_query": (
                 ("rows", "data.query"),
                 ("csv", "data.export_tabular"),
@@ -277,10 +257,18 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
                 ("inputs", "data.query_combined"),
                 ("path_pattern", "data.query_files"),
             ),
-            # Without a path, an output; with one, a file on the computer.
+            # With name, one of the agent's outputs; without, a folder source.
+            "file_read": (("source", "data.read_text"), ("output", "data.read_output")),
+            "file_search": (
+                ("source", "data.search_files"),
+                ("output", "data.search_outputs"),
+            ),
+            # An output by default; from_result snapshots a result; path is a
+            # file on the computer.
             "file_write": (
                 ("outputs", "artifact.file_write"),
-                ("disk", "artifact.file_write_disk"),
+                ("from_result", "artifact.snapshot_result"),
+                ("path", "artifact.file_write_disk"),
             ),
             "data_write": (
                 ("preview", "data.preview_write"),
@@ -322,10 +310,9 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
 @pytest.mark.parametrize(
     "first,second",
     [
-        ("artifact_create", "routine_save"),
-        ("routine_save", "artifact_create"),
-        ("skill_save", "artifact_create"),
-        ("memory_set", "artifact_save_local"),
+        ("skill_save", "routine_save"),
+        ("routine_save", "skill_save"),
+        ("memory_set", "routine_save"),
     ],
 )
 async def test_contract_schema_survives_replacement_in_real_request(
@@ -535,7 +522,7 @@ async def test_static_context_stays_frozen_while_provider_definitions_change(
             run,
             catalog,
             (start,),
-            ("artifact_create",),
+            ("memory_set",),
             call_id="context-load-a",
         )
         assert not result_a.is_error
@@ -555,17 +542,13 @@ async def test_static_context_stays_frozen_while_provider_definitions_change(
                 if isinstance(block, TextBlock)
             )
 
-        # This files-only prepared scope has no catalog tools. Artifact creation
-        # is loaded, while publication remains discoverable for a later step.
+        # This files-only prepared scope has no catalog tools.
         assert "catalog_describe detail=schema" not in system_text(request_initial)
-        assert "toolbox_load artifact_save_local" in system_text(request_a)
-        assert "then invoke it from the next step" in system_text(request_a)
-        assert "artifact_create from=artifact only converts" in system_text(request_a)
         replacement_name = next(
             entry.view.name
             for entry in catalog.entries
             if entry.load_mode is ToolLoadMode.ON_DEMAND
-            and entry.view.name != "artifact_create"
+            and entry.view.name != "memory_set"
         )
         result_b, messages_b, projection_b = await _load(
             runtime,
@@ -590,12 +573,9 @@ async def test_static_context_stays_frozen_while_provider_definitions_change(
         assert {item.name for item in request_initial.tools} != {
             item.name for item in request_a.tools
         }
-        assert "artifact_create" in {item.name for item in request_a.tools}
-        assert "artifact_create" not in {item.name for item in request_b.tools}
+        assert "memory_set" in {item.name for item in request_a.tools}
+        assert "memory_set" not in {item.name for item in request_b.tools}
         assert replacement_name in {item.name for item in request_b.tools}
-        assert "artifact_create from=document for Markdown/TXT" not in system_text(
-            request_b
-        )
         assert projection_a.catalog_digest == projection_b.catalog_digest
         assert projection_a.activation_digest != projection_b.activation_digest
 

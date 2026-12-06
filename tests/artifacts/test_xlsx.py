@@ -50,7 +50,6 @@ from daita.llm.models import (
     MessageRole,
     ModelProfile,
     ModelResponse,
-    TextBlock,
     ToolCall,
     ToolResultBlock,
 )
@@ -529,24 +528,13 @@ async def test_sqlite_public_xlsx_creation_delivery_restart_and_redelivery(
                     },
                 )
             ),
-            _tools(
-                ToolCall(
-                    id="save",
-                    name="artifact_save_local",
-                    arguments={
-                        "artifact_id": "artifact-00000000000000000000000000000001",
-                        "mode": "create_new",
-                        "destination_id": "default",
-                    },
-                )
-            ),
-            _stop("saved"),
+            _stop("exported"),
         )
     )
     try:
         result = await agent.run("Export every record as an exact XLSX workbook.")
         assert result.kind is LoopExitKind.COMPLETED
-        assert len(result.artifacts) == len(result.artifact_deliveries) == 1
+        assert len(result.artifacts) == 1
         ref = result.artifacts[0]
         assert ref.call_id == "export"
         assert ref.capability_id == DATA_EXPORT_TABULAR_CAPABILITY_ID
@@ -578,7 +566,7 @@ async def test_sqlite_public_xlsx_creation_delivery_restart_and_redelivery(
         assert provenance["Sensitivity"] == "internal"
         assert provenance["Row Count"] == 2
         assert provenance["Created At"] == "2026-08-01T12:30:45Z"
-        receipt = result.artifact_deliveries[0]
+        receipt = await agent.save_artifact(ref.artifact_id)
         assert Path(receipt.saved_path).read_bytes() == payload.content
 
         transcript = await agent.transcript(result.run_id)
@@ -593,14 +581,6 @@ async def test_sqlite_public_xlsx_creation_delivery_restart_and_redelivery(
         assert secret not in serialized
         assert secret not in repr(result)
         assert secret.encode() not in (agent.home / "state.db").read_bytes()
-        first_request = "\n".join(
-            block.text
-            for message in provider.logical_requests[0].messages
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert "data_query output=csv|xlsx for exact" in first_request
-        assert "Never put source rows or artifact bytes in arguments" in first_request
     finally:
         await agent.close()
 
@@ -838,33 +818,16 @@ async def test_delivery_failure_after_xlsx_commit_retains_verified_artifact(
                     },
                 )
             ),
-            _tools(
-                ToolCall(
-                    id="delivery",
-                    name="artifact_save_local",
-                    arguments={
-                        "artifact_id": "artifact-00000000000000000000000000000001",
-                        "mode": "create_new",
-                        "destination_id": "default",
-                    },
-                )
-            ),
-            _stop("delivery failed"),
+            _stop("exported"),
         )
     )
     downloads.rmdir()
     try:
         result = await agent.run("Export this XLSX workbook.")
         assert len(result.artifacts) == 1
-        assert result.artifact_deliveries == ()
-        transcript = await agent.transcript(result.run_id)
-        delivery = _result_for_call(transcript, "delivery")
-        assert _error_code(delivery) == "artifact_downloads_unavailable"
-        error = delivery.output["error"]
-        assert isinstance(error, Mapping)
-        details = error["details"]
-        assert isinstance(details, Mapping)
-        assert details["artifact_retained"] is True
+        with pytest.raises(ArtifactError) as failed:
+            await agent.save_artifact(result.artifacts[0].artifact_id)
+        assert failed.value.code == "artifact_downloads_unavailable"
         payload = await agent.read_artifact(result.artifacts[0].artifact_id)
         verify_exact_xlsx(payload.content)
     finally:

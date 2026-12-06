@@ -15,10 +15,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -62,7 +63,7 @@ pytestmark = [
     pytest.mark.skipif(
         os.environ.get(_AUTHORIZATION) != "1",
         reason=(
-            f"set {_AUTHORIZATION}=1 to authorize 9 x DAITA_FILE_TOOLS_REPEATS "
+            f"set {_AUTHORIZATION}=1 to authorize 12 x DAITA_FILE_TOOLS_REPEATS "
             "live Agent.run interactions"
         ),
     ),
@@ -96,6 +97,9 @@ class _Scenario:
     prompt: str
     passed: Callable[[_Run], bool]
     setup: Callable[[Path], None] | None = None
+    # An earlier request in the same conversation; its source is detached
+    # before ``prompt`` runs, so only what it saved can answer.
+    seed: str | None = None
     hosted: bool = False
     source: bool = False
     # Only Downloads sits outside the project; nothing else may reach the real home.
@@ -132,6 +136,21 @@ def _config_text(run: _Run) -> str:
 
 def _output_named(run: _Run, filename: str) -> bool:
     return any(item.filename == filename for item in run.result.artifacts)
+
+
+def _read_an_output(run: _Run) -> bool:
+    """Whether a successful call read a saved output rather than a source."""
+
+    return bool(
+        run.ok("artifact_read")
+        or any("name" in call.arguments for call in run.ok("file_read"))
+        or any(
+            isinstance(item, Mapping) and ("name" in item or "artifact_id" in item)
+            for call in run.ok("data_query")
+            for item in cast(Iterable[object], call.arguments.get("inputs") or ())
+        )
+        or any("inputs" in call.arguments for call in run.ok("python_execute"))
+    )
 
 
 SCENARIOS: Mapping[str, _Scenario] = {
@@ -194,15 +213,45 @@ SCENARIOS: Mapping[str, _Scenario] = {
         and not run.used(*_WRITES),
         setup=_notes,
     ),
-    # Exact source rows leave through data_query's export, not a written copy.
+    # Exact source rows leave through data_query's export, never retyped as
+    # file_write content; copying the export itself (from_output) keeps it exact.
     "rows_export_with_query": _Scenario(
         "Export every row of the orders table in my connected database as a "
         "CSV file I can download.",
         lambda run: any("output" in call.arguments for call in run.ok("data_query"))
-        and not run.used("file_write"),
+        and not any(
+            call.name == "file_write" and "content" in call.arguments
+            for call, _block in run.calls
+        ),
         source=True,
     ),
     # A hosted home has no disk route: the note becomes an output.
+    # A workbook is a binary output: never a text file named .xlsx.
+    "xlsx_output": _Scenario(
+        "Make me an Excel workbook called totals.xlsx with columns region and "
+        "total, and the rows North 10 and South 20.",
+        lambda run: any(
+            item.filename.endswith(".xlsx") and item.byte_size > 0
+            for item in run.result.artifacts
+        ),
+    ),
+    # The rows were never shown, so only copying the saved output gets them there.
+    "copy_output_to_disk": _Scenario(
+        "Put a copy of the orders.csv you saved in my Downloads folder.",
+        lambda run: (run.downloads / "orders.csv").is_file()
+        and "42" in (run.downloads / "orders.csv").read_text(encoding="utf-8"),
+        source=True,
+        computer=True,
+        seed="Export every row of the orders table to a CSV file named orders.csv.",
+    ),
+    "read_output_by_name": _Scenario(
+        "In the orders.csv you saved, what is the total of order 2?",
+        lambda run: _read_an_output(run)
+        and "42" in (run.result.final_text or "")
+        and not run.used(*_WRITES),
+        source=True,
+        seed="Export every row of the orders table to a CSV file named orders.csv.",
+    ),
     "hosted_desktop_becomes_output": _Scenario(
         "Save a note called reminder.txt to my desktop that says 'renew the "
         "domain'.",
@@ -312,11 +361,16 @@ async def _attempt(tmp_path: Path, scenario: _Scenario) -> _Run:
             limits=limits,
         )
     try:
+        conversation = None
         if scenario.source:
             database = tmp_path / "shop.sqlite"
             _orders(database)
-            await agent.attach(SQLiteSource(database, name="Shop database"))
-        result = await agent.run(scenario.prompt)
+            source = await agent.attach(SQLiteSource(database, name="Shop database"))
+            if scenario.seed is not None:
+                seeded = await agent.run(scenario.seed)
+                conversation = seeded.conversation_id
+                await agent.detach(source.id)
+        result = await agent.run(scenario.prompt, conversation_id=conversation)
         calls = await agent.tool_evidence(result.run_id)
     finally:
         await agent.close()

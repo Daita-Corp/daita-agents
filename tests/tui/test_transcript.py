@@ -275,8 +275,8 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             for tool_name, expected in (
                 ("toolbox_search", "Searching toolboxes"),
                 ("toolbox_load", "Loading selected tools"),
-                ("file_search", "Searching folder files"),
-                ("file_read", "Reading folder file"),
+                ("file_search", "Searching files"),
+                ("file_read", "Reading file"),
                 ("python_execute", "Running Python"),
                 ("file_edit", "Editing local file"),
                 ("artifact_save_local", "Publishing local artifact"),
@@ -351,7 +351,7 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
                 ),
             )
             await app.on_observer_event(ObserverEvent(tool_completed))
-            assert "Reading folder file" in str(activity.content)
+            assert "Reading file" in str(activity.content)
             # Finished steps stay visible as a timeline with their outcome.
             assert "✓ Query data  0.0s" in str(activity.content)
             await app.on_observer_event(
@@ -372,7 +372,7 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
                 )
             )
             assert "Waiting for model" in str(activity.content)
-            assert "✗ Read folder file" in str(activity.content)
+            assert "✗ Read file" in str(activity.content)
 
             run_completed = AgentEvent(
                 kind=AgentEventKind.RUN_COMPLETED,

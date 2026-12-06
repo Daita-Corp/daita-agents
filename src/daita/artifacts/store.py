@@ -13,13 +13,16 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import NoReturn, Protocol, cast
+from typing import TYPE_CHECKING, NoReturn, Protocol, cast
 from uuid import uuid4
 
 from .._json import canonical_json
 from ..capabilities import ArtifactPolicy
 from ..storage.errors import StorageError
 from .bytes import ArtifactByteStorage
+
+if TYPE_CHECKING:
+    from ..loop.models import RunInput
 from .models import (
     MAX_ARTIFACT_BYTES_PER_AGENT,
     MAX_ARTIFACT_BYTES_PER_RUN,
@@ -269,6 +272,27 @@ class AgentHomeArtifactStore:
                 offset=offset,
                 newest_first=newest_first,
             )
+
+    async def list_outputs(self, run: RunInput) -> tuple[ArtifactRef, ...]:
+        """The ready artifacts of the run's unit of work, newest first: its
+        conversation (a job's is its own), or a routine occurrence's run."""
+
+        scope = run.execution_scope
+        # shortcut: an occurrence is matched by its run; if occurrences ever
+        # retry in new runs, list by occurrence instead.
+        if scope is not None and scope.occurrence_id:
+            return await self.list_refs(run_id=run.id, newest_first=True)
+        return await self.list_refs(
+            conversation_id=run.conversation_id or run.id, newest_first=True
+        )
+
+    async def find_output(self, name: str, run: RunInput) -> ArtifactRef | None:
+        """The newest output named ``name`` (D2: names are flat; newest wins)."""
+
+        return next(
+            (ref for ref in await self.list_outputs(run) if ref.filename == name),
+            None,
+        )
 
     async def find_ref(self, artifact_id: str) -> ArtifactRef:
         async with self._lifecycle_lock:

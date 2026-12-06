@@ -9,6 +9,48 @@ to open: upgrade again rather than downgrading. The same holds for a home
 where `file_write` wrote one output name twice: 1.3.6 and earlier reject the
 second version's link to the first.
 
+- **Artifact tools folded into the file tools.** The model loses
+  `artifact_create`, `artifact_list`, `artifact_read`, `artifact_save_local`
+  and `artifact_set_export_location`; their jobs move to tools it already has.
+  Artifacts themselves are unchanged: the same store, history, `/artifacts`
+  screen, `daita artifacts` and `daita export-location`, host routes and
+  `Agent` artifact methods.
+  - Text, Markdown, CSV and HTML outputs: `file_write(name=…)`. An exact JSON
+    copy of one tool result: `file_write(from_result=r3, name?)`, with the
+    same result binding as before.
+  - XLSX outputs: `file_write(name="totals.xlsx", content=<CSV>)` makes a
+    model-authored workbook (Data and Provenance sheets) in every home, hosted
+    included, as `artifact_create` did; plain numbers become numbers and no
+    cell is a formula. A text write to an `.xlsx` path is refused: write the
+    output, then copy it with `from_output`. `python_execute` also saves
+    `.xlsx` files, validated read-only through defusedxml with bounded size,
+    rows and columns.
+  - `data_query` mentions `output=csv|xlsx|arrow` only in runs that admit
+    exports; a run with no exportable source no longer reads it and then
+    meets a refusal.
+  - Finding and reading outputs: `file_search(name="*.csv", query?)` and
+    `file_read(name=…)` cover the conversation's outputs (a routine
+    occurrence's, in a routine). A name means the newest output with that
+    filename. Hosted homes keep these two tools for their outputs only.
+  - Outputs as inputs: `data_query` inputs and `python_execute` inputs take
+    `{name}` as well as an artifact ID. A `data_query` input may now be an
+    XLSX output (`book.xlsx#Sheet`), so a workbook becomes a CSV with
+    `save_as` and a scratchpad export, without rerunning its source.
+  - Exact CSV from a workbook export: `file_write(name="x.csv",
+    from_output="x.xlsx")` converts a Daita workbook export to an exact CSV
+    output, as `artifact_convert` did. It works in every home, hosted
+    included, which has no scratchpad.
+  - Saving a copy: `file_write(path=…, from_output=<name>)` copies an output,
+    of any type, to a new file on the computer under `file_write`'s approval
+    rules. Only a text output may replace an existing file. A new file
+    directly in Downloads or a saved export folder is reachable by absolute
+    path in every access mode, workspace-only (the SDK default) included, and
+    the model is told those folders' paths each run.
+  - The export folder is set only by people, through the CLI and the TUI.
+  - Edit artifacts made by the retired `artifact_edit_text` can no longer
+    replace their file; they save as new files.
+  - A routine or job scope saved with a retired tool fails its run with a clear
+    `CapabilityInputError` instead of running with fewer tools.
 - **`file_write`.** One pinned tool writes a UTF-8 text file of any extension.
   `file_write(name=…)` writes to the agent's outputs: no approval, in every
   run and hosted homes, delivered like any artifact; writing a name again makes
@@ -28,14 +70,14 @@ second version's link to the first.
   `artifact_save_local` step: one call changes a local text file by exact
   replacements, after one approval whose card shows the old and new text. It
   is always offered with a session folder, with no `toolbox_load`, and accepts
-  a path without an earlier `file_read`. Edit artifacts made before this
-  release still publish with `artifact_save_local`.
+  a path without an earlier `file_read`.
 - **Scratchpad.** `data_query` can keep a complete result as a working DuckDB
   table with `save_as=<name>`: from one source's SQL, folder files
   (`path_pattern`), a join of several inputs, or other scratch tables.
   `source=scratchpad` queries, joins and exports those tables, and lists them
   with their sources and read times through `scratch_tables`. A join input can
-  now also be a CSV or Parquet artifact (`{alias, artifact_id}`), and one input
+  now also be a CSV, Parquet or XLSX output (`{alias, name}` or
+  `{alias, artifact_id}`), and one input
   is enough when the join reads scratch tables. Every result shows when each
   table's data was read. A conversation's tables last 7 days after its last
   run; a job's runs and sub-runs share one set, removed when the job ends; a

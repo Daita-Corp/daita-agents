@@ -19,10 +19,8 @@ from daita.artifacts.models import (
 )
 from daita.llm.models import (
     FinishReason,
-    MessageRole,
     ModelProfile,
     ModelResponse,
-    TextBlock,
     ToolCall,
 )
 from tests.support.toolbox_model import (
@@ -69,11 +67,9 @@ def _document_script(*, final: str = "created") -> tuple[ModelResponse, ...]:
             tool_calls=(
                 ToolCall(
                     id="create",
-                    name="artifact_create",
+                    name="file_write",
                     arguments={
-                        "from": "document",
-                        "format": "txt",
-                        "filename": "notes.txt",
+                        "name": "notes.txt",
                         "content": "artifact delivery payload\n",
                     },
                 ),
@@ -213,7 +209,7 @@ async def test_persistent_destination_survives_restart_and_conversation_clear(
         await reopened.close()
 
 
-async def test_destination_config_is_operational_state_not_memory_skill_or_model_context(
+async def test_destination_config_is_operational_state_not_transcript_or_memory(
     tmp_path: Path,
 ) -> None:
     downloads = tmp_path / "downloads"
@@ -242,14 +238,9 @@ async def test_destination_config_is_operational_state_not_memory_skill_or_model
                 for row in connection.execute(f"SELECT * FROM {table}")
                 for value in row
             )
+        # The model is shown the folder each run (so file_write can reach it),
+        # but the path is never stored in the transcript.
         assert str(persistent) not in database_text
-        request_text = "\n".join(
-            block.text
-            for message in provider.requests[-1].messages
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert str(persistent) not in request_text
     finally:
         await agent.close()
 
@@ -448,59 +439,5 @@ async def test_delivery_rejects_internal_digest_change_before_external_copy(
             await agent.save_artifact(artifact_id)
         assert failure.value.code == "artifact_corrupt"
         assert not tuple(downloads.iterdir())
-    finally:
-        await agent.close()
-
-
-async def test_verified_receipt_path_and_artifact_identity_are_not_projected_from_history(
-    tmp_path: Path,
-) -> None:
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    artifact_id = "artifact-00000000000000000000000000000001"
-    provider = MockModelProvider(
-        (
-            _document_script()[0],
-            ModelResponse(
-                finish_reason=FinishReason.TOOL_CALLS,
-                tool_calls=(
-                    ToolCall(
-                        id="save",
-                        name="artifact_save_local",
-                        arguments={
-                            "artifact_id": artifact_id,
-                            "mode": "create_new",
-                            "destination_id": "default",
-                        },
-                    ),
-                ),
-            ),
-            ModelResponse(finish_reason=FinishReason.STOP, text="saved"),
-            ModelResponse(finish_reason=FinishReason.STOP, text="continued"),
-        ),
-        provider_id="mock:receipt-history",
-    )
-    agent = await Agent.create(
-        "receipt-history",
-        root=tmp_path,
-        model=provider,
-        model_profile=_profile(provider),
-        id_factory=_ids(),
-        downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
-    )
-    try:
-        first = await agent.run("Create and save a TXT file.")
-        receipt = first.artifact_deliveries[0]
-        assert Path(receipt.saved_path).is_absolute()
-        await agent.run("Continue.", conversation_id=first.conversation_id)
-        historical = provider.requests[-1]
-        text = str(historical)
-        assert receipt.saved_path not in text
-        assert artifact_id not in text
-        assert all(
-            message.role is not MessageRole.SYSTEM or str(downloads) not in str(message)
-            for message in historical.messages
-        )
     finally:
         await agent.close()

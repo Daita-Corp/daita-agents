@@ -41,6 +41,7 @@ from ...capabilities import (
     ToolRecovery,
     ToolTextTrust,
     ToolView,
+    output_name_schema,
     recovery_details,
     resource_id_schema,
     source_id_schema,
@@ -79,7 +80,6 @@ from .sql import (
     MAX_SQL_PARAMETERS,
     SQL_READ_DIALECTS,
     CheckedRead,
-    DuckDBReadValidationError,
     WriteFacts,
     WritePreview,
     checked_reads,
@@ -169,22 +169,21 @@ _DATA_QUERY_SCRATCHPAD = (
     "To keep a set, select its rows, not a count. "
     "source=scratchpad runs DuckDB SQL over saved tables and scratch_tables "
     "(name, row_count, columns, read_at, sources); output exports them. inputs "
-    "also take {alias, artifact_id} for a CSV or Parquet artifact. Results show "
+    "also take {alias, name} for a CSV, Parquet or XLSX output (book.xlsx#Sheet "
+    "picks a sheet). Results show "
     "when each table's data was read. Stage, join and aggregate here in SQL; "
     "use Python only for what SQL cannot do. "
-    f"Limits: {scratch_sizes(RunMode.CHAT)}. Keep what matters as an artifact."
+    f"Limits: {scratch_sizes(RunMode.CHAT)}. Keep what matters as an output."
 )
 
 
-def _data_query_description(file_outputs: tuple[str, ...]) -> str:
-    file_output = (
+def _data_query_export_note(file_outputs: tuple[str, ...]) -> str:
+    # A route note, so a run that withholds exports is never told about them.
+    return (
         f" output={'|'.join(file_outputs)} exports one sql in full as a file "
         f"({MAX_CSV_ROWS:,} rows, {MAX_CSV_SECONDS:.0f}s), no rows; to save "
-        "rows already shown in full, use artifact_create from=table."
-        if file_outputs
-        else ""
+        "rows already shown in full, use file_write."
     )
-    return DATA_QUERY_DESCRIPTION + file_output + _DATA_QUERY_USAGE
 
 
 RELATIONAL_WRITE_DESCRIPTION = (
@@ -1171,6 +1170,9 @@ class DataQueryCombinedExecutor:
         except LocalFileQueryError as error:
             if error.code in _SCRATCH_ERRORS:
                 raise
+            if error.code.startswith(("sheet_", "workbook_")):
+                # A workbook input's own refusal names the sheet to pick.
+                raise DataQueryError(error.code, error.message) from error
             code, message = _ENGINE_ERRORS.get(
                 error.code,
                 (
@@ -1901,6 +1903,15 @@ def _query_declarations(
                                         "required": ["alias", "artifact_id"],
                                         "additionalProperties": False,
                                     },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "alias": alias_rule,
+                                            "name": output_name_schema(),
+                                        },
+                                        "required": ["alias", "name"],
+                                        "additionalProperties": False,
+                                    },
                                 )
                                 if scratchpad
                                 else ()
@@ -1914,7 +1925,8 @@ def _query_declarations(
                         "table with optional AND-combined filters "
                         "(eq, in, lt, lte, gt, gte)"
                         + (
-                            ", or one CSV or Parquet artifact by artifact_id."
+                            ", or one CSV, Parquet or XLSX output by name "
+                            "(book.xlsx#Sheet picks a sheet)."
                             if scratchpad
                             else "."
                         )
@@ -1946,7 +1958,8 @@ def _query_declarations(
     view = ToolView(
         name=DATA_QUERY_TOOL_NAME,
         capability_id=capability.id,
-        description=_data_query_description(file_outputs)
+        description=DATA_QUERY_DESCRIPTION
+        + _DATA_QUERY_USAGE
         + (_DATA_QUERY_SCRATCHPAD if scratchpad and not routed else ""),
         presentation=presentation,
         mode_capability_ids=routes if routed else (),
@@ -1954,6 +1967,16 @@ def _query_declarations(
         default_mode="rows" if routed else None,
         presence_modes=presence_modes,
         route_notes=(
+            *(
+                (
+                    (
+                        cast(str, file_capability_id),
+                        _data_query_export_note(file_outputs),
+                    ),
+                )
+                if file_outputs
+                else ()
+            ),
             # The scratchpad belongs to every route; its note rides the rows one.
             *(
                 ((capability.id, _DATA_QUERY_SCRATCHPAD),)

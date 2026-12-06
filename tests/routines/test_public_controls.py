@@ -301,10 +301,9 @@ async def test_public_source_free_once_routine_commits_its_document(tmp_path):
                 tool_calls=(
                     ToolCall(
                         "write-brief",
-                        "artifact_create",
+                        "file_write",
                         {
-                            "from": "document",
-                            "format": "markdown",
+                            "name": "analysis.md",
                             "content": "# Local briefing\nNo outside research was requested.",
                         },
                     ),

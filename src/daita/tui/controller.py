@@ -1145,7 +1145,7 @@ class PresentationController:
                 "run",
                 run_message=(
                     "Save your answer to the previous question in this conversation "
-                    "as a document artifact, keeping its content and tables as "
+                    "as a Markdown output with file_write, keeping its content and tables as "
                     "answered. Do not query sources again."
                 ),
                 conversation_id=conversation_id,

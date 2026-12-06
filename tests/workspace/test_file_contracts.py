@@ -21,9 +21,8 @@ from daita.domains.data import (
     SOURCE_FILE_CAPABILITY_IDS,
     TEXT_READ_EXECUTOR_ID,
 )
+from daita.domains.data.controller import OUTPUT_CAPABILITY_IDS
 from daita.domains.data.export_capabilities import (
-    ARTIFACT_SAVE_LOCAL_EXECUTOR_ID,
-    ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID,
     FILE_EDIT_TOOL_NAME,
     LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS,
     LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS,
@@ -371,10 +370,12 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
     )
     try:
         embedded = hosted._embedded
-        assert "file_search" not in embedded._capabilities.tool_names
-        assert "file_read" not in embedded._capabilities.tool_names
+        # file_search and file_read reach only the agent's own outputs here.
+        for name in ("file_search", "file_read"):
+            view, _ = embedded._capabilities.resolve_tool(name)
+            assert view.mode_capability_ids == ()
+            assert view.capability_id in OUTPUT_CAPABILITY_IDS
         assert FILE_EDIT_TOOL_NAME not in embedded._capabilities.tool_names
-        assert "artifact_save_local" not in embedded._capabilities.tool_names
         assert embedded._workspace_backend is None
         assert embedded._artifact_delivery is None
         assert hosted.session_source_id is None
@@ -392,10 +393,6 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
         assert not (
             set(embedded._capabilities._executors) & LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS
         )
-        assert {
-            ARTIFACT_SAVE_LOCAL_EXECUTOR_ID,
-            ARTIFACT_SET_EXPORT_LOCATION_EXECUTOR_ID,
-        }.isdisjoint(embedded._capabilities._executors)
         result = await hosted.run("Attempt a forged local file call")
         transcript = await hosted.transcript(result.run_id)
         rejected = {
@@ -409,9 +406,6 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
         assert set(rejected) == {"forged-file-read", "forged-file-edit"}
         for block in rejected.values():
             assert block.is_error
-            error = block.output["error"]
-            assert isinstance(error, Mapping)
-            assert error["code"] == "tool_not_available"
         with pytest.raises(ValueError, match="hosted"):
             await Agent.open(
                 "hosted",

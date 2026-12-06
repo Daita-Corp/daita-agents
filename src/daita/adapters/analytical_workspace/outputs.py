@@ -18,6 +18,7 @@ MEDIA_TYPES = {
     ".txt": "text/plain",
     ".py": "text/x-python",
     ".sql": "application/sql",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 INPUT_MEDIA_TYPES = {**MEDIA_TYPES, ".arrow": "application/vnd.apache.arrow.file"}
@@ -110,4 +111,21 @@ VALIDATION_CODE = {
     ".txt": "open('candidate.bin', encoding='utf-8').read()",
     ".py": "open('candidate.bin', encoding='utf-8').read()",
     ".sql": "open('candidate.bin', encoding='utf-8').read()",
+    # Every XML part goes through defusedxml; the unpacked size is checked first.
+    ".xlsx": (
+        "import os, zipfile\n"
+        "os.environ['OPENPYXL_DEFUSEDXML'] = 'True'\n"
+        "os.environ['OPENPYXL_LXML'] = 'False'\n"
+        "from openpyxl import load_workbook, xml\n"
+        "if not xml.DEFUSEDXML or xml.LXML: raise ValueError('safe XML parser unavailable')\n"
+        "with zipfile.ZipFile('candidate.bin') as archive:\n"
+        " if sum(item.file_size for item in archive.infolist()) > 134217728: raise ValueError('decoded table bound exceeded')\n"
+        # A file object: openpyxl refuses a path without an Excel extension.
+        "with open('candidate.bin', 'rb') as handle:\n"
+        " book = load_workbook(handle, read_only=True, data_only=True)\n"
+        " for sheet in book.worksheets:\n"
+        "  for index, row in enumerate(sheet.iter_rows(values_only=True)):\n"
+        "   if index >= 1000000 or len(row) > 256: raise ValueError('table bound exceeded')\n"
+        " book.close()"
+    ),
 }

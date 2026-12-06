@@ -2319,7 +2319,7 @@ class CapabilityRuntime:
             await cast("AnalysisCapabilityDomain", analysis).handoff_recovery()
 
     def _analysis_read_eligible(self, owner: str, capability: Capability) -> bool:
-        local_artifact_read = owner == "artifacts" and capability.id in getattr(
+        local_artifact_read = capability.id in getattr(
             self._domains[owner], "programmatic_read_capability_ids", frozenset()
         )
         return (

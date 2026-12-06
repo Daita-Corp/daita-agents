@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import csv
 import math
 import mimetypes
 import re
@@ -15,9 +16,8 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from functools import cache
 from hashlib import sha256
-from html import escape as html_escape
 from importlib import import_module
-from io import BytesIO
+from io import BytesIO, StringIO
 from typing import Any, NoReturn, cast
 from uuid import UUID
 from xml.etree import ElementTree
@@ -40,10 +40,6 @@ from .models import (
     canonical_artifact_filename,
 )
 
-DOCUMENT_ALLOWED_EXTENSIONS = (
-    ("text/markdown", (".md",)),
-    ("text/plain", (".txt",)),
-)
 CSV_ALLOWED_EXTENSIONS = (("text/csv", (".csv",)),)
 HTML_MEDIA_TYPE = "text/html"
 HTML_ALLOWED_EXTENSIONS = ((HTML_MEDIA_TYPE, (".html",)),)
@@ -103,11 +99,6 @@ MAX_CSV_ROWS = 100_000
 MAX_CSV_COLUMNS = 256
 MAX_CSV_BYTES = MAX_ARTIFACT_BYTES
 MAX_CSV_SECONDS = 60.0
-MAX_MODEL_TABULAR_ROWS = 1_000
-MAX_MODEL_TABULAR_COLUMNS = 64
-MAX_MODEL_TABULAR_CELL_CHARACTERS = 16_000
-MAX_MODEL_TABULAR_INPUT_BYTES = 2 * 1024 * 1024
-MAX_MODEL_TABULAR_BYTES = 16 * 1024 * 1024
 MAX_XLSX_ROWS = 100_000
 MAX_XLSX_COLUMNS = 256
 MAX_XLSX_BYTES = MAX_ARTIFACT_BYTES
@@ -522,207 +513,75 @@ def render_model_file(
     )
 
 
-def render_model_document(
+_CSV_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,14})")
+_CSV_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}")
+
+
+def render_model_workbook(
     *,
     content: str,
-    format: str,
-    filename: str | None,
-    evidence_call_ids: tuple[str, ...],
-) -> ArtifactDraft:
-    """Render one bounded UTF-8 narrative with normalized LF newlines."""
-
-    encoded = _model_text_bytes(content)
-    if format == "markdown":
-        media_type = "text/markdown"
-        requested_filename = filename or "analysis.md"
-    elif format == "txt":
-        media_type = "text/plain"
-        requested_filename = filename or "analysis.txt"
-    else:
-        raise ArtifactError(
-            "artifact_invalid_format",
-            "The requested document format is not supported.",
-            {
-                "media_type": str(format),
-                "allowed_extensions": (".md", ".txt"),
-            },
-        )
-    safe_filename = canonical_artifact_filename(
-        requested_filename,
-        media_type,
-        DOCUMENT_ALLOWED_EXTENSIONS,
-    )
-    return ArtifactDraft(
-        content=encoded,
-        suggested_filename=safe_filename,
-        media_type=media_type,
-        sensitivity=Sensitivity.INTERNAL,
-        provenance=ArtifactProvenance(
-            authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
-            evidence_call_ids=evidence_call_ids,
-        ),
-    )
-
-
-def render_model_tabular(
-    *,
-    columns: Sequence[str],
-    rows: Sequence[Sequence[object]],
-    format: str,
-    filename: str | None,
+    filename: str,
     evidence_call_ids: tuple[str, ...],
     created_at: datetime,
 ) -> ArtifactDraft:
-    """Render one bounded model-authored table without claiming exact-source data."""
+    """Render model-written CSV text as one workbook: a header row, then rows.
 
-    validated_columns = _validated_tabular_columns(
-        tuple(columns),
-        MAX_MODEL_TABULAR_COLUMNS,
-        format_name="model-authored table",
-    )
-    validated_rows = _validated_model_tabular_rows(validated_columns, rows)
-    attempted_input_bytes = len(
-        canonical_json({"columns": validated_columns, "rows": validated_rows}).encode(
-            "utf-8"
-        )
-    )
-    if attempted_input_bytes > MAX_MODEL_TABULAR_INPUT_BYTES:
-        raise ArtifactError(
-            "artifact_quota_exceeded",
-            "The model-authored table exceeds its input byte limit.",
-            {
-                "scope": "call",
-                "limit_kind": "input_bytes",
-                "limit": MAX_MODEL_TABULAR_INPUT_BYTES,
-                "attempted": attempted_input_bytes,
-            },
-        )
-    if format == "csv":
-        media_type = "text/csv"
-        requested_filename = filename or "findings.csv"
-        content = render_exact_csv(
-            validated_columns,
-            validated_rows,
-            max_rows=MAX_MODEL_TABULAR_ROWS,
-            max_columns=MAX_MODEL_TABULAR_COLUMNS,
-            max_bytes=MAX_MODEL_TABULAR_BYTES,
-        )
-    elif format == "xlsx":
-        media_type = XLSX_MEDIA_TYPE
-        requested_filename = filename or "findings.xlsx"
-        content = render_exact_xlsx(
-            validated_columns,
-            validated_rows,
-            provenance=_ModelXlsxProvenance(
-                evidence_call_ids=evidence_call_ids,
-                created_at=created_at,
-            ),
-            max_rows=MAX_MODEL_TABULAR_ROWS,
-            max_columns=MAX_MODEL_TABULAR_COLUMNS,
-            max_bytes=MAX_MODEL_TABULAR_BYTES,
-        )
-    elif format == "html":
-        media_type = HTML_MEDIA_TYPE
-        requested_filename = filename or "findings.html"
-        content = _render_model_tabular_html(validated_columns, validated_rows)
-    else:
-        raise ArtifactError(
-            "artifact_invalid_format",
-            "The requested model-authored tabular format is not supported.",
-            {"allowed_extensions": (".csv", ".xlsx", ".html")},
-        )
-    if len(content) > MAX_MODEL_TABULAR_BYTES:
-        raise ArtifactError(
-            "artifact_quota_exceeded",
-            "The model-authored table exceeds its artifact byte limit.",
-            {
-                "scope": "call",
-                "limit_kind": "bytes",
-                "limit": MAX_MODEL_TABULAR_BYTES,
-                "attempted": len(content),
-            },
-        )
-    safe_filename = canonical_artifact_filename(
-        requested_filename,
-        media_type,
-        CSV_ALLOWED_EXTENSIONS + XLSX_ALLOWED_EXTENSIONS + HTML_ALLOWED_EXTENSIONS,
-    )
-    return ArtifactDraft(
-        content=content,
-        suggested_filename=safe_filename,
-        media_type=media_type,
-        sensitivity=Sensitivity.INTERNAL,
-        provenance=ArtifactProvenance(
-            authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
-            evidence_call_ids=evidence_call_ids,
-        ),
-    )
+    Plain integers and decimals become numbers and empty cells blanks; every
+    other cell stays literal text, so nothing is evaluated as a formula.
+    """
 
-
-def _validated_model_tabular_rows(
-    columns: tuple[str, ...],
-    rows: Sequence[Sequence[object]],
-) -> tuple[tuple[object, ...], ...]:
-    if isinstance(rows, (str, bytes, bytearray, memoryview)) or not isinstance(
-        rows, Sequence
-    ):
+    table = list(csv.reader(StringIO(content)))
+    if not table:
         raise ArtifactError(
             "artifact_unsupported_value",
-            "The model-authored table rows must be a bounded array.",
-            {"reason": "not_rows"},
+            "A workbook needs CSV content with a header row.",
+            {"reason": "missing_columns"},
         )
-    if len(rows) > MAX_MODEL_TABULAR_ROWS:
-        raise ArtifactError(
-            "artifact_quota_exceeded",
-            "The model-authored table exceeds its row limit.",
-            {
-                "scope": "call",
-                "limit_kind": "rows",
-                "limit": MAX_MODEL_TABULAR_ROWS,
-                "attempted": len(rows),
-            },
-        )
-    validated: list[tuple[object, ...]] = []
-    for row_index, row in enumerate(rows):
-        if isinstance(row, (str, bytes, bytearray, memoryview)) or not isinstance(
-            row, Sequence
-        ):
+    columns = _validated_tabular_columns(
+        tuple(table[0]), MAX_XLSX_COLUMNS, format_name="workbook"
+    )
+    rows: list[tuple[object, ...]] = []
+    for row_index, row in enumerate(table[1:]):
+        if len(row) != len(columns):
             raise ArtifactError(
                 "artifact_unsupported_value",
-                "A model-authored table row is not an array.",
-                {"row_index": row_index, "reason": "not_row"},
-            )
-        values = tuple(row)
-        if len(values) != len(columns):
-            raise ArtifactError(
-                "artifact_unsupported_value",
-                "A model-authored table row has an invalid shape.",
+                "A CSV row has a different number of cells than the header.",
                 {
                     "row_index": row_index,
                     "reason": "row_shape",
                     "expected_columns": len(columns),
-                    "observed_columns": len(values),
+                    "observed_columns": len(row),
                 },
             )
-        for column_index, value in enumerate(values):
-            valid_type = value is None or type(value) in {str, bool, int, float}
-            valid_float = type(value) is not float or math.isfinite(value)
-            valid_text = type(value) is not str or (
-                len(value) <= MAX_MODEL_TABULAR_CELL_CHARACTERS and _valid_utf8(value)
-            )
-            if not valid_type or not valid_float or not valid_text:
-                raise ArtifactError(
-                    "artifact_unsupported_value",
-                    "A model-authored table contains an unsupported cell value.",
-                    {
-                        "row_index": row_index,
-                        "column_index": column_index,
-                        "column_name": columns[column_index],
-                        "runtime_type": _safe_runtime_type(value),
-                    },
-                )
-        validated.append(values)
-    return tuple(validated)
+        rows.append(tuple(_csv_cell(value) for value in row))
+    return ArtifactDraft(
+        content=render_exact_xlsx(
+            columns,
+            rows,
+            provenance=_ModelXlsxProvenance(
+                evidence_call_ids=evidence_call_ids, created_at=created_at
+            ),
+        ),
+        suggested_filename=canonical_artifact_filename(
+            filename, XLSX_MEDIA_TYPE, XLSX_ALLOWED_EXTENSIONS
+        ),
+        media_type=XLSX_MEDIA_TYPE,
+        sensitivity=Sensitivity.INTERNAL,
+        provenance=ArtifactProvenance(
+            authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+            evidence_call_ids=evidence_call_ids,
+        ),
+    )
+
+
+def _csv_cell(value: str) -> object:
+    if value == "":
+        return None
+    if _CSV_INTEGER.fullmatch(value):
+        return int(value)
+    if _CSV_DECIMAL.fullmatch(value):
+        return float(value)
+    return value
 
 
 def _valid_utf8(value: str) -> bool:
@@ -731,39 +590,6 @@ def _valid_utf8(value: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
-
-
-def _render_model_tabular_html(
-    columns: tuple[str, ...],
-    rows: tuple[tuple[object, ...], ...],
-) -> bytes:
-    lines = [
-        "<!doctype html>",
-        '<html lang="en">',
-        "<head>",
-        '<meta charset="utf-8">',
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">',
-        "<title>Daita findings</title>",
-        "</head>",
-        "<body>",
-        "<table>",
-        "<thead><tr>"
-        + "".join(f'<th scope="col">{html_escape(item)}</th>' for item in columns)
-        + "</tr></thead>",
-        "<tbody>",
-    ]
-    for row in rows:
-        cells: list[str] = []
-        for value in row:
-            if value is None:
-                cells.append('<td data-daita-null="true"></td>')
-            elif type(value) is bool:
-                cells.append(f"<td>{str(value).lower()}</td>")
-            else:
-                cells.append(f"<td>{html_escape(str(value))}</td>")
-        lines.append("<tr>" + "".join(cells) + "</tr>")
-    lines.extend(("</tbody>", "</table>", "</body>", "</html>", ""))
-    return "\n".join(lines).encode("utf-8")
 
 
 class ExactArrowRenderer:
@@ -1263,8 +1089,7 @@ class _ModelXlsxProvenance:
     def __post_init__(self) -> None:
         evidence = tuple(self.evidence_call_ids)
         if (
-            not evidence
-            or len(evidence) > 16
+            len(evidence) > 16
             or len(evidence) != len(set(evidence))
             or any(
                 not isinstance(item, str)
@@ -2310,7 +2135,6 @@ def _safe_runtime_type(value: object) -> str:
 
 __all__ = [
     "CSV_ALLOWED_EXTENSIONS",
-    "DOCUMENT_ALLOWED_EXTENSIONS",
     "ExactCsvRenderer",
     "ExactXlsxProvenance",
     "ExactXlsxRenderer",
@@ -2320,11 +2144,6 @@ __all__ = [
     "MAX_CSV_COLUMNS",
     "MAX_CSV_ROWS",
     "MAX_CSV_SECONDS",
-    "MAX_MODEL_TABULAR_BYTES",
-    "MAX_MODEL_TABULAR_CELL_CHARACTERS",
-    "MAX_MODEL_TABULAR_COLUMNS",
-    "MAX_MODEL_TABULAR_INPUT_BYTES",
-    "MAX_MODEL_TABULAR_ROWS",
     "MAX_XLSX_BYTES",
     "MAX_XLSX_COLUMNS",
     "MAX_XLSX_MEMBERS",
@@ -2336,7 +2155,6 @@ __all__ = [
     "XLSX_MEDIA_TYPE",
     "render_exact_csv",
     "render_exact_xlsx",
-    "render_model_document",
-    "render_model_tabular",
+    "render_model_workbook",
     "verify_exact_xlsx",
 ]

@@ -184,11 +184,9 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
                 ),
                 _call(
                     "note",
-                    "artifact_create",
+                    "file_write",
                     {
-                        "from": "document",
-                        "format": "txt",
-                        "filename": "orders.txt",
+                        "name": "orders.txt",
                         "content": "EMEA has the largest order.\n",
                     },
                 ),

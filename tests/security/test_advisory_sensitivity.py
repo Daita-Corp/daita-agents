@@ -146,10 +146,9 @@ async def test_model_document_and_later_artifact_read_keep_full_request_classifi
                 tool_calls=(
                     ToolCall(
                         "document",
-                        "artifact_create",
+                        "file_write",
                         {
-                            "from": "document",
-                            "format": "markdown",
+                            "name": "analysis.md",
                             "content": "Confidential analysis from the current request.",
                         },
                     ),
@@ -185,9 +184,7 @@ async def test_model_document_and_later_artifact_read_keep_full_request_classifi
                     finish_reason=FinishReason.TOOL_CALLS,
                     tool_calls=(
                         ToolCall(
-                            "read-stored",
-                            "artifact_read",
-                            {"artifact_id": artifact.artifact_id},
+                            "read-stored", "file_read", {"name": artifact.filename}
                         ),
                     ),
                 ),
@@ -197,7 +194,9 @@ async def test_model_document_and_later_artifact_read_keep_full_request_classifi
                 ),
             )
         )
-        read = await agent.run("Read this exact stored artifact in a new conversation.")
+        read = await agent.run(
+            "Read that document back.", conversation_id=created.conversation_id
+        )
         transcript = await agent.transcript(read.run_id)
         result = next(
             block

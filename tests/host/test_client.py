@@ -74,7 +74,6 @@ from tests.support.approval_learning import (
 from tests.support.host import (
     bounded,
     fake_openai_device_login,
-    finished_run,
     pending_interaction,
     remote_agent,
     remove_root,
@@ -246,11 +245,9 @@ async def _seed(root: Path) -> Seeded:
                 ),
                 _tool(
                     "note",
-                    "artifact_create",
+                    "file_write",
                     {
-                        "from": "document",
-                        "format": "txt",
-                        "filename": "orders.txt",
+                        "name": "orders.txt",
                         "content": "EMEA has the largest order.\n",
                     },
                 ),

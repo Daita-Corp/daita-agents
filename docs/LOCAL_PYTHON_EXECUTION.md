@@ -225,8 +225,9 @@ commits up to four selected candidates through that same boundary. All requested
 names must exist; a missing candidate publishes none. Publication is sequential,
 so a storage failure can leave a documented partial set rather than rolling back
 already published files.
-Supported outputs are CSV, Parquet, JSON, PNG,
-Markdown, UTF-8 text and Python/SQL source text. Source text is retained data.
+Supported outputs are CSV, Parquet, XLSX, JSON, PNG,
+Markdown, UTF-8 text and Python/SQL source text. An XLSX workbook is opened
+read-only through defusedxml, with its unpacked size, rows and columns bounded. Source text is retained data.
 Host capture requires a bounded regular file inside scratch, rejects symlinks and
 traversal, and hashes bytes while the worker is demonstrably stopped. A separate
 contained parser validates the format. JSON outputs reject `NaN`, `Infinity`, and

@@ -232,7 +232,8 @@ def test_presence_route_selects_by_its_argument_and_owns_it():
         "test_mode_rows", lane=CallTargetLane.FOREGROUND
     ).input_schema["properties"]
     assert isinstance(properties, Mapping)
-    assert tuple(properties["mode"]["enum"]) == ("preview",)
+    # Only the default is left to select, so there is no selector to show.
+    assert "mode" not in properties
     with pytest.raises(ValueError, match="only a presence route declares"):
         registry(_schema())
 

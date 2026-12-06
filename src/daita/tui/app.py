@@ -1681,8 +1681,8 @@ class DaitaApp(App[int]):
             activity = {
                 "toolbox_search": "Searching toolboxes",
                 "toolbox_load": "Loading selected tools",
-                "file_search": "Searching folder files",
-                "file_read": "Reading folder file",
+                "file_search": "Searching files",
+                "file_read": "Reading file",
                 "catalog_search": "Searching catalog",
                 "catalog_describe": "Describing catalog",
                 "data_query": "Querying data source",
@@ -1721,7 +1721,11 @@ class DaitaApp(App[int]):
             await self._refresh_status(running=True, state="working")
             return
         if event.kind is AgentEventKind.APPROVAL_REQUESTED:
-            editing = event.data.get("tool_name") == "artifact_save_local"
+            editing = event.data.get("tool_name") in {
+                "artifact_save_local",
+                "file_edit",
+                "file_write",
+            }
             screen.set_activity(
                 "Review local file change" if editing else "Waiting for approval"
             )

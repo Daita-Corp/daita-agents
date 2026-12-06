@@ -178,6 +178,7 @@ from ..domains.data.key_read import (
     compare_keys,
     read_keys,
 )
+from ..domains.data.outputs import output_executors
 from ..domains.data.scratch_query import ScratchQueries
 from ..domains.data.scratchpad import (
     Scratchpad,
@@ -1595,13 +1596,19 @@ class EmbeddedAgent:
             raise AgentHomeError("workspace composition is inconsistent")
         if hosted != (artifact_delivery is None):
             raise AgentHomeError("artifact delivery composition is inconsistent")
+        # file_read and file_search reach folder sources and the agent's own
+        # outputs (by name); a hosted home has only its outputs.
+        folder_files = bool(source_backends[SourceOperation.FILE_SEARCH]) and not hosted
         source_files = (
             source_file_declarations(
                 identity.id,
-                source_backends[SourceOperation.FILE_SEARCH],
-                source_backends[SourceOperation.TEXT_READ],
+                (source_backends[SourceOperation.FILE_SEARCH] if folder_files else {}),
+                (source_backends[SourceOperation.TEXT_READ] if folder_files else {}),
+                output_executors=(
+                    output_executors(artifact_store) if artifact_store.available else ()
+                ),
             )
-            if source_backends[SourceOperation.FILE_SEARCH]
+            if folder_files or artifact_store.available
             else None
         )
         api_fetch = (
@@ -1723,7 +1730,8 @@ class EmbeddedAgent:
             registry,
             relational_export_available=relational_export is not None,
             combined_query_available=combined_engine is not None,
-            source_files_available=source_files is not None,
+            source_files_available=folder_files,
+            outputs_available=artifact_store.available,
             path_query_available=any(
                 capability.id == PATH_QUERY_CAPABILITY_ID
                 for capability in relational_query.capabilities
@@ -2028,9 +2036,6 @@ class EmbeddedAgent:
                 memory=memory_store,
                 skills=skill_store,
                 semantics=store,
-                artifact_destinations=(
-                    artifact_delivery if artifacts is not None else None
-                ),
                 workspace_id=(
                     None
                     if workspace_backend is None
@@ -2048,6 +2053,11 @@ class EmbeddedAgent:
                             "source": session_source.display_name,
                         }
                     )
+                ),
+                save_folders=(
+                    None
+                    if artifact_delivery is None or workspace_backend is None
+                    else artifact_delivery.save_folders
                 ),
                 max_context_evidence_bytes=limits.max_context_evidence_bytes,
             )

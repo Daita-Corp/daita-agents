@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import NoReturn, Protocol, cast
+from typing import NoReturn, Protocol
 from uuid import uuid4
 
 from .._json import FrozenJsonObject, canonical_json
@@ -226,16 +226,6 @@ class LocalArtifactDelivery:
     async def close(self) -> None:
         return None
 
-    async def model_destinations(self) -> tuple[ArtifactDestination, ...]:
-        views: list[ArtifactDestination] = [self._system_view()]
-        for grant in sorted(
-            self._persistent.values(), key=lambda item: item.destination_id
-        ):
-            views.append(
-                self._view(grant, is_default=grant.destination_id == self._default_id)
-            )
-        return tuple(views)
-
     async def export_destination(self) -> ArtifactDestination:
         if self._default_id is not None:
             grant = self._persistent.get(self._default_id)
@@ -384,6 +374,16 @@ class LocalArtifactDelivery:
                 raise _retained_artifact_error(error, ref.artifact_id) from error
             payload = await self.artifacts.read_ref(ref)
             return await self._deliver(payload, grant, requested)
+
+    def save_folders(self) -> dict[str, Path]:
+        """Folders a new file may be written into with no approval, by label."""
+
+        folders = {} if self._system is None else {"Downloads": self._system.path}
+        for grant in self._persistent.values():
+            default = grant.destination_id == self._default_id
+            label = "Export folder" if default else f"Saved folder {grant.display_name}"
+            folders[label] = grant.path
+        return folders
 
     async def preflight_new_file(
         self, directory: Path, filename: str

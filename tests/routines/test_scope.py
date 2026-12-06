@@ -455,3 +455,39 @@ def test_scope_codec_rejects_missing_extra_and_malformed_execution_bindings() ->
         "resource-1": "sha256:" + "1" * 64
     }
     assert decode_execution_scope(stored).unrestricted_source_ids == ()
+
+
+async def test_a_scope_naming_a_removed_tool_fails_with_a_clear_error() -> None:
+    # A routine saved before a tool was retired (artifact_save_local) still
+    # names it; its runs must refuse cleanly, never crash.
+    from daita.capabilities import CapabilityInputError
+
+    capability = _capability("test.scheduled")
+    domain = StaticTestDomain(
+        (capability,),
+        (
+            ToolView(
+                name="read_exact",
+                capability_id=capability.id,
+                description=capability.description,
+                presentation=presentation_metadata(load_mode=ToolLoadMode.PINNED),
+            ),
+        ),
+    )
+    registry = static_registry(domain, (_Executor(capability.executor_id),))
+    current = _scheduled_scope((capability.id,), registry)
+    bindings = replace(
+        current.contract_bindings,
+        capability_contracts={
+            **current.contract_bindings.capability_contracts,
+            "artifact.save_local": "sha256:" + "e" * 64,
+        },
+    )
+    stale = replace(
+        current,
+        allowed_capability_ids=(capability.id, "artifact.save_local"),
+        contract_bindings=bindings,
+    )
+    runtime = CapabilityRuntime(registry, (domain,))
+    with pytest.raises(CapabilityInputError):
+        await runtime.prepare_run(_scheduled_run(stale))

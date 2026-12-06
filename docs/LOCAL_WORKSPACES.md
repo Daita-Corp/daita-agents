@@ -180,7 +180,8 @@ A disk write asks for approval. The card shows the target, whether it is new or
 an overwrite, the size, the sha-256, the sensitivity and the content (head and
 tail when it is over 64 KiB). The one exception is a new file in Downloads or in
 a folder saved with `daita export-location`: it is written without a card, so a
-routine can drop a file there, unless the content is restricted, which is
+routine can drop a file there (by absolute path, in every access mode; the
+model is shown both folders), unless the content is restricted, which is
 refused. An overwrite always asks, rechecks the file after approval, and keeps
 its mode; a new file gets the usual permissions (the umask). Runs that cannot
 ask a person (routines, sub-runs, one-shot runs) refuse any write that needs a

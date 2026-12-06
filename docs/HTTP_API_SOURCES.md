@@ -6,7 +6,7 @@ folder the agent manages for that source. You never pick it, and detaching the
 source deletes it. The agent queries the files with `data_query`, reads them
 with `file_read` and searches them with `file_search`, and the catalog lists
 them like the files of an attached folder. Nothing lands among your files or
-artifacts unless you or the agent saves it, for example with `artifact_create`
+artifacts unless you or the agent saves it, for example with `file_write`
 or a CSV export.
 
 You decide what the agent can reach. The agent chooses the path, query values
