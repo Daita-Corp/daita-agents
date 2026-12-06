@@ -42,9 +42,10 @@ second version's link to the first.
     included, which has no scratchpad.
   - Saving a copy: `file_write(path=…, from_output=<name>)` copies an output,
     of any type, to a new file on the computer under `file_write`'s approval
-    rules. Only a text output may replace an existing file. A session with
-    workspace-only file access (the SDK default) cannot reach Downloads this
-    way; the owner API's `save_artifact` still can.
+    rules. Only a text output may replace an existing file. A new file
+    directly in Downloads or a saved export folder is reachable by absolute
+    path in every access mode, workspace-only (the SDK default) included, and
+    the model is told those folders' paths each run.
   - The export folder is set only by people, through the CLI and the TUI.
   - Edit artifacts made by the retired `artifact_edit_text` can no longer
     replace their file; they save as new files.

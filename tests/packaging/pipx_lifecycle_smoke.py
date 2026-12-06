@@ -331,7 +331,8 @@ def ids():
 async def main():
     root = Path(sys.argv[1])
     workspace = LocalWorkspace(Path(sys.argv[2]))
-    export_directory = root / "upgrade-exports"
+    # Beside the Daita root: files inside it are private state.
+    export_directory = root.parent / "upgrade-exports"
     export_directory.mkdir()
     source_path = root / "upgrade-source.sqlite"
     with sqlite3.connect(source_path) as connection:
@@ -348,21 +349,10 @@ async def main():
                 finish_reason=FinishReason.TOOL_CALLS,
                 tool_calls=(
                     ToolCall(
-                        id="upgrade-artifact-create-load",
-                        name="toolbox_load",
-                        arguments={"tool_names": ["artifact_create"]},
-                    ),
-                ),
-            ),
-            ModelResponse(
-                finish_reason=FinishReason.TOOL_CALLS,
-                tool_calls=(
-                    ToolCall(
                         id="upgrade-artifact-create",
-                        name="artifact_create",
-                        arguments={"from": "document", 
-                            "format": "txt",
-                            "filename": "upgrade-notes.txt",
+                        name="file_write",
+                        arguments={
+                            "name": "upgrade-notes.txt",
                             "content": "Artifact created by the baseline package.\\n",
                         },
                     ),
@@ -372,24 +362,11 @@ async def main():
                 finish_reason=FinishReason.TOOL_CALLS,
                 tool_calls=(
                     ToolCall(
-                        id="upgrade-artifact-save-load",
-                        name="toolbox_load",
-                        arguments={"tool_names": ["artifact_save_local"]},
-                    ),
-                ),
-            ),
-            ModelResponse(
-                finish_reason=FinishReason.TOOL_CALLS,
-                tool_calls=(
-                    ToolCall(
                         id="upgrade-artifact-save",
-                        name="artifact_save_local",
+                        name="file_write",
                         arguments={
-                            "artifact_id": (
-                                "artifact-00000000000000000000000000000001"
-                            ),
-                            "mode": "create_new",
-                            "destination_id": "default",
+                            "path": str(export_directory / "upgrade-notes.txt"),
+                            "from_output": "upgrade-notes.txt",
                         },
                     ),
                 ),
@@ -560,13 +537,13 @@ asyncio.run(main())
             preserved_home / "USER.md",
             preserved_home / "artifacts" / "delivery-config.json",
             preserved_home / "skills" / "upgrade-check" / "SKILL.md",
-            separate_agent_home / "upgrade-exports" / "upgrade-notes.txt",
+            workspace / "upgrade-exports" / "upgrade-notes.txt",
         )
         if not all(path.is_file() for path in preserved_paths):
             raise AssertionError("installed daita did not create a real agent home")
         preserved_hashes = _home_hashes(preserved_home)
         preserved_export_hash = _sha256(
-            separate_agent_home / "upgrade-exports" / "upgrade-notes.txt"
+            workspace / "upgrade-exports" / "upgrade-notes.txt"
         )
         preserved_database_rows = _database_rows(preserved_home / "state.db")
         inspect_state = """

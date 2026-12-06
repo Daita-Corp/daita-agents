@@ -1430,6 +1430,26 @@ class LocalWorkspaceBackend:
         )
         return parent, target.name
 
+    def resolve_save_folder_target(
+        self, path: str, folders: Sequence[Path]
+    ) -> tuple[Path, str] | None:
+        """Return the folder and filename when ``path`` names a file directly in
+        one of ``folders`` (Downloads, the saved export folder), in any access
+        mode; otherwise None. Restricted names and private state stay refused."""
+
+        if not (path.startswith("/") or path.startswith("~/")):
+            return None
+        candidate = _computer_path(path, working=self._root.path, home=self._user_home)
+        try:
+            parent = candidate.parent.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if parent not in folders:
+            return None
+        _deny_restricted_component(candidate.name)
+        self._deny_protected_path(parent / candidate.name)
+        return parent, candidate.name
+
     def _resolve_location(self, value: str, *, allow_root: bool) -> _ResolvedLocation:
         if self.access is LocalFileAccess.WORKSPACE:
             relative = _logical_path(value, allow_root=allow_root)

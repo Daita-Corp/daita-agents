@@ -82,7 +82,9 @@ always means the newest output with that filename. `data_query` and
 `python_execute` take outputs as inputs by name too.
 `file_write(path=…, from_output=…)` copies an output, of any type, to a new
 file on the computer, under the same approval rules as any `file_write` to
-disk. The export folder is set from the CLI (`daita export-location`) or the
+disk. A new file directly in Downloads or the saved export folder is reachable
+by absolute path even with workspace-only access, and the model is shown both
+paths. The export folder is set from the CLI (`daita export-location`) or the
 TUI; the model cannot change it.
 
 An edit artifact retains the exact physical anchor, anchor-relative path,

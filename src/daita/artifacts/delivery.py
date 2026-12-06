@@ -375,6 +375,16 @@ class LocalArtifactDelivery:
             payload = await self.artifacts.read_ref(ref)
             return await self._deliver(payload, grant, requested)
 
+    def save_folders(self) -> dict[str, Path]:
+        """Folders a new file may be written into with no approval, by label."""
+
+        folders = {} if self._system is None else {"Downloads": self._system.path}
+        for grant in self._persistent.values():
+            default = grant.destination_id == self._default_id
+            label = "Export folder" if default else f"Saved folder {grant.display_name}"
+            folders[label] = grant.path
+        return folders
+
     async def preflight_new_file(
         self, directory: Path, filename: str
     ) -> FrozenJsonObject:

@@ -688,9 +688,16 @@ class FileWriteDiskExecutor:
     ) -> tuple[str, Path, ArtifactDraft, ArtifactRef | None]:
         path = request.arguments["path"]
         assert isinstance(path, str)
-        parent, filename = await asyncio.to_thread(
-            self._workspace.resolve_write_target, path
+        # Downloads and saved export folders are reachable in every access mode.
+        folders = tuple(self._delivery.save_folders().values())
+        target = await asyncio.to_thread(
+            self._workspace.resolve_save_folder_target, path, folders
         )
+        if target is None:
+            target = await asyncio.to_thread(
+                self._workspace.resolve_write_target, path
+            )
+        parent, filename = target
         # The text is the model's own, so it is as sensitive as what it has seen.
         floor = [Sensitivity(request.request_sensitivity.value)]
         source = None

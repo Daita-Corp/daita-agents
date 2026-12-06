@@ -2054,6 +2054,11 @@ class EmbeddedAgent:
                         }
                     )
                 ),
+                save_folders=(
+                    None
+                    if artifact_delivery is None or workspace_backend is None
+                    else artifact_delivery.save_folders
+                ),
                 max_context_evidence_bytes=limits.max_context_evidence_bytes,
             )
             resolved_tools = capability_runtime

@@ -21,7 +21,6 @@ from daita.llm.models import (
     FinishReason,
     ModelProfile,
     ModelResponse,
-    TextBlock,
     ToolCall,
 )
 from tests.support.toolbox_model import (
@@ -210,7 +209,7 @@ async def test_persistent_destination_survives_restart_and_conversation_clear(
         await reopened.close()
 
 
-async def test_destination_config_is_operational_state_not_memory_skill_or_model_context(
+async def test_destination_config_is_operational_state_not_transcript_or_memory(
     tmp_path: Path,
 ) -> None:
     downloads = tmp_path / "downloads"
@@ -239,14 +238,9 @@ async def test_destination_config_is_operational_state_not_memory_skill_or_model
                 for row in connection.execute(f"SELECT * FROM {table}")
                 for value in row
             )
+        # The model is shown the folder each run (so file_write can reach it),
+        # but the path is never stored in the transcript.
         assert str(persistent) not in database_text
-        request_text = "\n".join(
-            block.text
-            for message in provider.requests[-1].messages
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert str(persistent) not in request_text
     finally:
         await agent.close()
 

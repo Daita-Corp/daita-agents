@@ -380,3 +380,49 @@ async def test_data_query_offers_file_exports_only_when_the_run_has_them(
         assert exports_offered(model)
     finally:
         await agent.close()
+
+
+async def test_a_workspace_only_agent_saves_an_output_to_its_export_folder(
+    tmp_path: Path,
+) -> None:
+    working, exports = tmp_path / "project", tmp_path / "exports"
+    working.mkdir()
+    exports.mkdir()
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool("write", "file_write", {"name": "notes.txt", "content": "hi\n"}),
+            _tool(
+                "save",
+                "file_write",
+                {"path": str(exports / "notes.txt"), "from_output": "notes.txt"},
+            ),
+            _tool(
+                "secret",
+                "file_write",
+                {"path": str(exports / ".env"), "content": "KEY=1\n"},
+            ),
+            _stop("saved"),
+        ),
+        provider_id="mock:export-folder",
+    )
+    agent = await Agent.create(
+        "export-folder",
+        root=tmp_path / "state",
+        model=model,
+        model_profile=_profile(model),
+        downloads_directory=tmp_path,
+        workspace=LocalWorkspace(working),
+    )
+    try:
+        await agent.set_export_destination(exports)
+        result = await agent.run("Write notes and save them to my export folder.")
+        assert (exports / "notes.txt").read_text() == "hi\n"
+        assert len(result.artifact_deliveries) == 1
+        assert _error_code(await _result(agent, result.run_id, "secret")) == (
+            "path_restricted"
+        )
+        assert not (exports / ".env").exists()
+        # The model is told where it may save, since it cannot list the folder.
+        assert str(exports.resolve()) in str(model.requests[0])
+    finally:
+        await agent.close()

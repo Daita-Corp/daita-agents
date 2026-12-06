@@ -678,8 +678,12 @@ content for an `.xlsx` path. With `path`,
 workspace, so never hosted) takes `content` or `from_output`, the name of an
 output to copy byte for byte with its own sensitivity and provenance (only a
 text output may replace an existing file), and resolves the target through
-`LocalWorkspaceBackend.resolve_write_target`, which applies the read checks
-again after the folder's links resolve. Like `file_edit`, its executor commits
+`LocalWorkspaceBackend.resolve_save_folder_target` when the path names a file
+directly in one of `LocalArtifactDelivery.save_folders()` (Downloads and saved
+export folders, in every access mode; restricted names and private Daita state
+still refused), else through `resolve_write_target`, which applies the read
+checks again after the folder's links resolve. The context builder reads
+`save_folders()` each run and shows them to the model as `save_folders`. Like `file_edit`, its executor commits
 its own artifact after approval: a new file goes through
 `LocalArtifactDelivery.save_new_file` (exact name, no ` (1)` suffix, umask
 mode, the reviewed folder identity), an overwrite through the bound
