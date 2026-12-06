@@ -25,7 +25,9 @@ release-reviewed model matrix. Supply credentials through the generic
 `test_file_tool_selection.py` measures how often a real model picks the right
 file tool from plain words: an output by default, a Downloads write, a new
 project file, a small edit, a whole-file replacement, a read, a search, a
-database export, and a hosted home. A wrong pick is scored, not failed; the
+database export, a hosted home, an XLSX output, copying an output to disk, and
+reading an output by name. The last two start from an export made in an
+earlier turn of the same conversation. A wrong pick is scored, not failed; the
 module fails only when the harness breaks. It is not part of the live smoke.
 
 ```bash
@@ -34,7 +36,7 @@ pytest tests/live/benchmarks/test_file_tool_selection.py -o addopts="-q --strict
 ```
 
 `DAITA_FILE_TOOLS_REPEATS` (default 3) runs each scenario that many times, so
-one measurement is 9 x repeats `Agent.run` calls, each capped at `$0.50`. Pick
+one measurement is 12 x repeats scenarios (two runs each for the seeded ones), each capped at `$0.50`. Pick
 the model with `DAITA_FILE_TOOLS_LIVE_MODEL_ID` and, under API billing, its key
 with `DAITA_FILE_TOOLS_LIVE_LLM_API_KEY`; `DAITA_LIVE_BILLING=subscription` works
 as for the other suites. Pass rates go to `pass-rates.json` and each attempt's

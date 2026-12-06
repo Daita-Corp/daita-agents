@@ -143,11 +143,15 @@ class QueryRelation:
 
 @dataclass(frozen=True, slots=True)
 class QueryFile:
-    """One named input relation read by DuckDB from file bytes (csv or parquet)."""
+    """One named input relation read from file bytes: csv or parquet by DuckDB,
+    or one sheet of an xlsx workbook (the only sheet when ``sheet`` is None)."""
 
     name: str
     format: str
     content: bytes
+    sheet: str | None = None
+    # How a workbook's errors name it, like report.xlsx; the alias otherwise.
+    display: str | None = None
 
 
 # The database file inside one scratchpad area directory.
@@ -950,7 +954,7 @@ _RELATION_TYPES = frozenset({"NULL", "BOOLEAN", "BIGINT", "DOUBLE", "VARCHAR", "
 _DECIMAL_TYPE = re.compile(r"DECIMAL\(38,([0-9]|[12][0-9]|3[0-7])\)")
 _MAX_RELATIONS = 16
 _MAX_RELATION_COLUMNS = 512
-_FILE_RELATION_FORMATS = frozenset({"csv", "parquet"})
+_FILE_RELATION_FORMATS = frozenset({"csv", "parquet", "xlsx"})
 # Files the worker parses itself, in Python, rather than through DuckDB.
 _DOCUMENT_FORMATS = frozenset({"xlsx", "pdf"})
 # CPU the worker may spend parsing them, on top of the query's own.
@@ -980,7 +984,18 @@ def _relations_request_mapping(
             path = scratch / f"input-{index}.{relation.format}"
             with path.open("xb") as binary:
                 binary.write(relation.content)
-            described.append({"name": relation.name, "format": relation.format})
+            described.append(
+                {
+                    "name": relation.name,
+                    "format": relation.format,
+                    **({} if relation.sheet is None else {"sheet": relation.sheet}),
+                    **(
+                        {}
+                        if relation.display is None
+                        else {"display": relation.display}
+                    ),
+                }
+            )
             continue
         types = tuple(
             _relation_column_type(tuple(row.get(column) for row in relation.rows))
@@ -1098,11 +1113,17 @@ def _validate_relations(value: object, *, in_area: bool = False) -> None:
     for relation in value:
         if (
             isinstance(relation, dict)
-            and set(relation) == {"name", "format"}
+            and set(relation) - {"sheet", "display"} == {"name", "format"}
             and isinstance(relation["name"], str)
             and _RELATION_NAME.fullmatch(relation["name"]) is not None
             and relation["name"] not in names
             and relation["format"] in _FILE_RELATION_FORMATS
+            and (relation["format"] == "xlsx" or "sheet" not in relation)
+            and all(
+                isinstance(relation[key], str)
+                for key in ("sheet", "display")
+                if key in relation
+            )
         ):
             names.add(relation["name"])
             continue
@@ -1140,20 +1161,48 @@ def _validate_relations(value: object, *, in_area: bool = False) -> None:
             columns.add(column["name"])
 
 
+def _bind_workbook_relation(
+    source: Path, relation: dict[str, Any], rows: Path
+) -> tuple[str, str]:
+    """Write one workbook sheet as typed NDJSON; return its path and reader."""
+
+    from .local_documents import load_sheets
+
+    columns = load_sheets(
+        (os.fspath(source),),
+        (str(relation.get("display", relation["name"])),),
+        relation.get("sheet"),
+        rows,
+    )
+    types = ",".join(
+        f"{_sql_string(key)}:{_sql_string(kind)}" for key, _, kind in columns
+    )
+    names = ", ".join(
+        '"{}" AS "{}"'.format(key, name.replace('"', '""')) for key, name, _ in columns
+    )
+    path = _sql_string(os.fspath(rows))
+    return path, (
+        f"(SELECT {names} FROM read_json({path}, format='newline_delimited', "
+        f"columns={{{types}}}))"
+    )
+
+
 def _bind_relations(
     connection: Any, relations: list[dict[str, Any]], scratch: Path
 ) -> tuple[dict[str, str], ...]:
     schema: list[dict[str, str]] = []
     for index, relation in enumerate(relations):
         if "format" in relation:
-            path = _sql_string(
-                os.fspath(scratch / f"input-{index}.{relation['format']}")
-            )
-            reader = (
-                f"read_csv({path}, header=true)"
-                if relation["format"] == "csv"
-                else f"read_parquet({path})"
-            )
+            source = scratch / f"input-{index}.{relation['format']}"
+            path = _sql_string(os.fspath(source))
+            if relation["format"] == "xlsx":
+                path, reader = _bind_workbook_relation(
+                    source, relation, scratch / f"input-{index}.ndjson"
+                )
+            elif relation["format"] == "csv":
+                reader = f"read_csv({path}, header=true)"
+            else:
+                reader = f"read_parquet({path})"
             try:
                 connection.execute(
                     f'CREATE TEMP VIEW "{relation["name"]}" AS SELECT * FROM {reader}'

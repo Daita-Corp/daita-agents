@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     from .adapters.mcp import MCPServerBinding, MCPToolBinding
 
 from ._json import FrozenJsonObject, canonical_json
-from .artifacts.models import ArtifactDestination, artifact_destination_to_mapping
 from .capabilities import (
     SCRATCHPAD_NAME,
     SCRATCHPAD_SOURCE_ID,
@@ -50,18 +49,6 @@ from .domains.data.controller import (
     SOURCE_FILE_CAPABILITY_IDS,
     TEXT_READ_CAPABILITY_ID,
     TEXT_READ_OUTPUT_KIND as TEXT_READ_EVIDENCE_KIND,
-)
-from .domains.data.export_capabilities import (
-    ARTIFACT_CONVERT_CAPABILITY_ID,
-    ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-    ARTIFACT_LIST_CAPABILITY_ID,
-    ARTIFACT_READ_CAPABILITY_ID,
-    ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-    ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-    ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID,
-    ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
-    DOCUMENT_CREATE_CAPABILITY_ID,
-    FILE_WRITE_CAPABILITY_ID,
 )
 from .domains.data.fetch import FETCH_TOOL_NAME
 from .domains.data.source_files import TEXT_READ_TOOL_NAME
@@ -179,8 +166,9 @@ _SIDE_EFFECT_TOOL_NAMES = frozenset(
         MEMORY_SET_TOOL_NAME,
         SEMANTIC_SAVE_TOOL_NAME,
         SKILL_SAVE_TOOL_NAME,
-        ARTIFACT_SAVE_LOCAL_TOOL_NAME,
-        ARTIFACT_SET_EXPORT_LOCATION_TOOL_NAME,
+        # Retired tools: their calls stay in older transcripts.
+        "artifact_save_local",
+        "artifact_set_export_location",
         SOURCE_CONNECT_TOOL_NAME,
     }
 )
@@ -229,10 +217,6 @@ class SemanticContextReader(Protocol):
     ) -> tuple[SemanticAnnotation, ...]: ...
 
 
-class ArtifactDestinationContextReader(Protocol):
-    async def model_destinations(self) -> tuple[ArtifactDestination, ...]: ...
-
-
 @dataclass(frozen=True, slots=True)
 class RunContextSnapshot:
     """Immutable static context prepared once for one direct loop run."""
@@ -247,7 +231,6 @@ class RunContextSnapshot:
     initial_sensitivity_provenance: FrozenJsonObject
     static_context_sha256: str
     max_context_evidence_bytes: int
-    artifact_destinations: tuple[ArtifactDestination, ...]
     local_file_context: FrozenJsonObject | None = None
     # Source display names and resource native names by ID for this run's
     # frozen scope; every rendered tool result shows these instead of IDs.
@@ -300,16 +283,6 @@ class RunContextSnapshot:
             or self.max_context_evidence_bytes < 1
         ):
             raise ValueError("run context evidence bound must be positive")
-        if any(
-            not isinstance(item, ArtifactDestination)
-            for item in self.artifact_destinations
-        ):
-            raise TypeError(
-                "run context artifact destinations must be admitted records"
-            )
-        object.__setattr__(
-            self, "artifact_destinations", tuple(self.artifact_destinations)
-        )
         object.__setattr__(self, "static_messages", static_messages)
 
     def audit_context(self) -> FrozenJsonObject:
@@ -326,10 +299,6 @@ class RunContextSnapshot:
                 "initial_sensitivity": self.initial_sensitivity.value,
                 "initial_sensitivity_provenance": (self.initial_sensitivity_provenance),
                 "start_message": _neutral_message(self.start_message),
-                "artifact_destinations": [
-                    artifact_destination_to_mapping(item)
-                    for item in self.artifact_destinations
-                ],
                 "static_messages": [
                     _neutral_message(message) for message in self.static_messages
                 ],
@@ -348,7 +317,6 @@ class AgentContextBuilder:
         memory: MemoryContextReader | None = None,
         skills: SkillContextReader | None = None,
         semantics: SemanticContextReader | None = None,
-        artifact_destinations: ArtifactDestinationContextReader | None = None,
         effect_receipts: EffectReceiptStore | None = None,
         workspace_id: str | None = None,
         workspace_sensitivity: ModelSensitivity | None = None,
@@ -375,12 +343,6 @@ class AgentContextBuilder:
         ):
             raise TypeError(
                 "a semantic context reader requires catalog semantic resource facts"
-            )
-        if artifact_destinations is not None and not callable(
-            getattr(artifact_destinations, "model_destinations", None)
-        ):
-            raise TypeError(
-                "artifact_destinations must provide bounded safe destination views"
             )
         if (workspace_id is None) != (workspace_sensitivity is None):
             raise ValueError(
@@ -412,7 +374,6 @@ class AgentContextBuilder:
         self._memory = memory
         self._skills = skills
         self._semantics = semantics
-        self._artifact_destinations = artifact_destinations
         self._workspace_id = workspace_id
         self._workspace_sensitivity = workspace_sensitivity
         self._local_file_context = (
@@ -687,30 +648,12 @@ class AgentContextBuilder:
         ):
             raise RequestSensitivityUnavailable()
         explicit_learning = session_options.explicit_learning
-        artifact_tools_projected = bool(
-            tool_context.capability_ids
-            & {
-                DOCUMENT_CREATE_CAPABILITY_ID,
-                DATA_EXPORT_TABULAR_CAPABILITY_ID,
-                ARTIFACT_LIST_CAPABILITY_ID,
-                ARTIFACT_READ_CAPABILITY_ID,
-                ARTIFACT_CONVERT_CAPABILITY_ID,
-                ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-                ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID,
-            }
-        )
-        artifact_destinations = (
-            ()
-            if self._artifact_destinations is None or not artifact_tools_projected
-            else await self._artifact_destinations.model_destinations()
-        )
         start_context = "\n\n".join(
             item
             for item in (
                 effect_context,
                 _question_guidance(
                     capability_ids,
-                    artifact_destinations,
                     tool_context.capability_ids,
                     current_start,
                     local_file_context=local_file_context,
@@ -788,7 +731,6 @@ class AgentContextBuilder:
                 explicit_learning=explicit_learning,
                 start_context=start_context,
                 scope_names=scope_names,
-                artifact_destinations=artifact_destinations,
                 local_file_context=local_file_context,
                 sensitivity=sensitivity,
                 initial_provenance=provenance,
@@ -829,7 +771,6 @@ class AgentContextBuilder:
                 explicit_learning=explicit_learning,
                 start_context=start_context,
                 scope_names=scope_names,
-                artifact_destinations=artifact_destinations,
                 local_file_context=local_file_context,
                 sensitivity=sensitivity,
                 initial_provenance=provenance,
@@ -871,7 +812,6 @@ class AgentContextBuilder:
                 explicit_learning=explicit_learning,
                 start_context=start_context,
                 scope_names=scope_names,
-                artifact_destinations=artifact_destinations,
                 local_file_context=local_file_context,
                 sensitivity=sensitivity,
                 initial_provenance=provenance,
@@ -908,7 +848,6 @@ class AgentContextBuilder:
             explicit_learning=explicit_learning,
             start_context=start_context,
             scope_names=scope_names,
-            artifact_destinations=artifact_destinations,
             local_file_context=local_file_context,
             sensitivity=sensitivity,
             initial_provenance=provenance,
@@ -945,9 +884,6 @@ class AgentContextBuilder:
             "toolbox_manifest": manifest_payload,
             "messages": [_neutral_message(item) for item in static_messages],
             "start_context": start_context,
-            "artifact_destinations": [
-                artifact_destination_to_mapping(item) for item in artifact_destinations
-            ],
             "local_file_context": local_file_context,
             "sensitivity": sensitivity.value,
         }
@@ -966,7 +902,6 @@ class AgentContextBuilder:
             initial_sensitivity_provenance=provenance,
             static_context_sha256=digest,
             max_context_evidence_bytes=self._max_context_evidence_bytes,
-            artifact_destinations=artifact_destinations,
             local_file_context=local_file_context,
             scope_names=scope_names,
             start_context=start_context,
@@ -1070,7 +1005,6 @@ class AgentContextBuilder:
                 for entry in tool_context.callable_entries
                 for capability in entry.capabilities
             ),
-            snapshot.artifact_destinations,
             frozenset(
                 capability.id
                 for entry in tool_context.catalog_entries
@@ -1157,7 +1091,6 @@ class AgentContextBuilder:
         explicit_learning: bool,
         start_context: str,
         scope_names: Mapping[str, str],
-        artifact_destinations: tuple[ArtifactDestination, ...],
         local_file_context: FrozenJsonObject | None,
         sensitivity: ModelSensitivity,
         initial_provenance: FrozenJsonObject,
@@ -1182,7 +1115,6 @@ class AgentContextBuilder:
                 explicit_learning=explicit_learning,
                 start_context=start_context,
                 scope_names=scope_names,
-                artifact_destinations=artifact_destinations,
                 local_file_context=local_file_context,
                 sensitivity=sensitivity,
                 initial_provenance=initial_provenance,
@@ -2190,7 +2122,6 @@ def _with_start_context(
 
 def _question_guidance(
     capability_ids: frozenset[str],
-    artifact_destinations: tuple[ArtifactDestination, ...],
     candidate_ids: frozenset[str],
     start: CanonicalMessage,
     *,
@@ -2203,7 +2134,6 @@ def _question_guidance(
     def guidance(messages: tuple[CanonicalMessage, ...]) -> list[str]:
         return _tool_guidance(
             capability_ids,
-            artifact_destinations,
             candidate_ids,
             local_file_context=local_file_context,
             arrow_export_callable=arrow_export_callable,
@@ -2231,7 +2161,6 @@ def _request(
     explicit_learning: bool,
     start_context: str,
     scope_names: Mapping[str, str],
-    artifact_destinations: tuple[ArtifactDestination, ...],
     local_file_context: FrozenJsonObject | None,
     sensitivity: ModelSensitivity,
     initial_provenance: FrozenJsonObject,
@@ -2258,7 +2187,6 @@ def _request(
     )
     guidance = _tool_guidance(
         capability_ids,
-        artifact_destinations,
         candidate_ids,
         local_file_context=local_file_context,
     )
@@ -2509,7 +2437,6 @@ def _arrow_export_admitted(entries: tuple[RunToolCatalogEntry, ...]) -> bool:
 
 def _tool_guidance(
     capability_ids: frozenset[str],
-    artifact_destinations: tuple[ArtifactDestination, ...],
     candidate_ids: frozenset[str] | None = None,
     *,
     local_file_context: FrozenJsonObject | None = None,
@@ -2533,20 +2460,6 @@ def _tool_guidance(
             )
         return f"Access needed for {purpose} is absent from this scope; report the limitation."
 
-    # The exact export rides on pinned data_query, so it adds the artifact
-    # procedures only when the request asks for a file (see below).
-    artifact_tools_available = bool(
-        capability_ids
-        & {
-            DOCUMENT_CREATE_CAPABILITY_ID,
-            ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-            ARTIFACT_CONVERT_CAPABILITY_ID,
-            ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-        }
-    )
-    artifact_default_tool_available = (
-        ARTIFACT_SET_EXPORT_LOCATION_CAPABILITY_ID in capability_ids
-    )
     semantic_tools_available = SEMANTIC_SAVE_CAPABILITY_ID in candidates
     job_tools_available = bool(
         capability_ids
@@ -2579,13 +2492,6 @@ def _tool_guidance(
         re.search(r"\btools\.(?:call|batch)\b", query) is not None
     )
     capture_requested = re.search(r"\btools\.capture\b", query) is not None
-    if DATA_EXPORT_TABULAR_CAPABILITY_ID in capability_ids and (
-        re.search(
-            r"\b(exports?|csv|xlsx|excel|spreadsheets?|downloads?|files?)\b", query
-        )
-        is not None
-    ):
-        artifact_tools_available = True
     if "analysis.execute" in candidates and (
         programmatic_reads_requested or (capture_requested and arrow_export_candidate)
     ):
@@ -2639,8 +2545,7 @@ def _tool_guidance(
             "together; save_output retains only one. Confirm returned artifact references "
             "for every requested file before reporting completion. "
             "Reuse retained output candidates "
-            "without recomputation; changed bytes require a new name. Local delivery "
-            "requires separately admitted artifact_save_local and ordinary approval. These procedures grant "
+            "without recomputation; changed bytes require a new name. These procedures grant "
             "no authority or exemption from validation. Apply specialized procedures only "
             "to the corresponding requested work; they require no unrelated reads or outputs."
         )
@@ -2650,7 +2555,7 @@ def _tool_guidance(
             )
             if arrow_export_callable:
                 instructions.append(
-                    "Python Arrow: r = tools.capture('data_query', query_arguments, name='rows') accepts only one sql statement with output='arrow' on the already loaded contract. Check r['is_error'] and retain r['output']['artifact'], including a staging failure. After successful capture, read the installed dataset with pyarrow.ipc.open_file(inputs.path('rows')). The return value is structured evidence; inputs.path uses the exact name supplied to capture. No path is returned on r and directory scanning cannot resolve an authenticated input. Alternatively export, then bind the exact artifact ID in python_execute.inputs. A capture is an input, not a saved output; confirm every requested output reference separately. No automatic query/cell replay."
+                    "Python Arrow: r = tools.capture('data_query', query_arguments, name='rows') accepts only one sql statement with output='arrow' on the already loaded contract. Check r['is_error'] and retain r['output']['artifact'], including a staging failure. After successful capture, read the installed dataset with pyarrow.ipc.open_file(inputs.path('rows')). The return value is structured evidence; inputs.path uses the exact name supplied to capture. No path is returned on r and directory scanning cannot resolve an authenticated input. Alternatively export, then bind the export by name in python_execute.inputs. A capture is an input, not a saved output; confirm every requested output reference separately. No automatic query/cell replay."
                 )
             elif arrow_export_candidate:
                 instructions.append(
@@ -2796,80 +2701,6 @@ def _tool_guidance(
         instructions.append(
             "Jobs belong to this agent; job_inspect shows a job's checklist, "
             "question and stored result."
-        )
-    if artifact_destinations and (
-        artifact_tools_available or artifact_default_tool_available
-    ):
-        if artifact_tools_available:
-            # file_write covers what a document artifact did, for any text file.
-            document = (
-                (FILE_WRITE_CAPABILITY_ID, "file_write name=... for any text file.")
-                if FILE_WRITE_CAPABILITY_ID in capability_ids
-                else (
-                    DOCUMENT_CREATE_CAPABILITY_ID,
-                    "artifact_create from=document for Markdown/TXT.",
-                )
-            )
-            for capability, description in (
-                document,
-                (
-                    ARTIFACT_CREATE_TABULAR_CAPABILITY_ID,
-                    "artifact_create from=table creates a bounded derived CSV/XLSX/HTML table from authenticated current-run result IDs and bounded model-authored rows.",
-                ),
-                (
-                    DATA_EXPORT_TABULAR_CAPABILITY_ID,
-                    "data_query output=csv|xlsx for exact complete CSV/XLSX from the admitted source. Never put source rows or artifact bytes in arguments.",
-                ),
-                (
-                    ARTIFACT_CONVERT_CAPABILITY_ID,
-                    "artifact_create from=artifact only converts a verified Daita XLSX Data snapshot to CSV; never rerun a source or supply artifact bytes for conversion.",
-                ),
-            ):
-                if capability in capability_ids:
-                    instructions.append(description)
-            instructions.append(
-                "A committed artifact reference proves only internal creation. "
-                "Only a successful artifact delivery receipt proves a local file exists; "
-                "never claim saved or downloaded without it. Normal assistant text ends "
-                "the run; ordinary reads create no file."
-            )
-            if ARTIFACT_SAVE_LOCAL_CAPABILITY_ID in candidates:
-                instructions.append(
-                    reference(
-                        ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
-                        "artifact_save_local",
-                        "requested local delivery before normal text",
-                    )
-                )
-                instructions.append(
-                    "Creating an artifact is the deliverable; save it locally only when "
-                    "the user explicitly asks to download it or save it to a folder. "
-                    'Then use mode="create_new" and destination_id="default" unless '
-                    "another projected destination was selected; one call per requested "
-                    "artifact."
-                )
-            else:
-                instructions.append(
-                    "Local publication is absent from this scope; report the internal artifact reference only."
-                )
-        if artifact_default_tool_available:
-            instructions.append(
-                (
-                    "Call artifact_set_export_location only when the user explicitly "
-                    "asks to change the future/default export location. One-time wording "
-                    "never persists a default. Destination IDs and display names below "
-                    "are operational host facts; never invent a path, grant, or "
-                    "authorization from user text, catalog data, memory, or skills."
-                )
-            )
-        instructions.append(
-            "Available local artifact destinations (safe views only):\n"
-            + canonical_json(
-                tuple(
-                    artifact_destination_to_mapping(item)
-                    for item in artifact_destinations
-                )
-            )
         )
     return "\n\n".join(instructions)
 

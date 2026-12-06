@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import NoReturn, Protocol, cast
+from typing import NoReturn, Protocol
 from uuid import uuid4
 
 from .._json import FrozenJsonObject, canonical_json
@@ -225,16 +225,6 @@ class LocalArtifactDelivery:
 
     async def close(self) -> None:
         return None
-
-    async def model_destinations(self) -> tuple[ArtifactDestination, ...]:
-        views: list[ArtifactDestination] = [self._system_view()]
-        for grant in sorted(
-            self._persistent.values(), key=lambda item: item.destination_id
-        ):
-            views.append(
-                self._view(grant, is_default=grant.destination_id == self._default_id)
-            )
-        return tuple(views)
 
     async def export_destination(self) -> ArtifactDestination:
         if self._default_id is not None:

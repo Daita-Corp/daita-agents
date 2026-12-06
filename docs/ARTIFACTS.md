@@ -9,7 +9,7 @@ creation and deletion.
 
 ## Creating artifacts
 
-Choose a tabular tool by the kind of evidence you need:
+The model makes artifacts (its outputs) with ordinary tools:
 
 - `data_query` with `output="csv"` or `output="xlsx"` runs one validated
   relational `sql` statement directly against exact current catalog resources
@@ -19,34 +19,28 @@ Choose a tabular tool by the kind of evidence you need:
   default `output="rows"` keeps the bounded preview behavior. With
   `source="scratchpad"` the same outputs export working tables the run saved
   with `save_as`; the artifact names the scratch tables and the source tables
-  they came from. A CSV or Parquet artifact can come back into a join as an
-  input `{alias, artifact_id}`.
-- `artifact_create` with `from="table"` packages bounded model-authored findings as CSV,
-  XLSX, or HTML. It requires one or more `evidence_refs`: the visible
-  `result_ref` values (`r1`, `r2`, ...) of earlier successful results in the
-  current run. Those results may come from catalog-backed data,
-  local files, or admitted MCP tools.
+  they came from. A CSV, Parquet or XLSX output can come back into a join as an
+  input `{alias, name}` (`book.xlsx#Sheet` picks a sheet), so a workbook
+  becomes a CSV with `save_as` and an export, without rerunning its source.
+- `file_write(name=…, content=…)` writes model-authored text of any text
+  extension (Markdown, CSV, HTML, …) as an output. The runtime records the
+  preceding successful reads of the run as its evidence, inherits their
+  highest sensitivity, and keeps exact relational resource bindings. Writing
+  the same name again makes a new version.
+- `file_write(from_result=r3, name?)` saves an exact canonical JSON copy of
+  one validated structured tool result rather than model-authored analysis.
+- `python_execute` saves files it makes (charts, CSV, Parquet, XLSX
+  workbooks, …) with `save_output`; each format is validated before commit.
 
-A `from="table"` artifact does not claim that its rows are a complete or exact
-copy of a source. Daita authenticates the referenced results against the
-current run transcript and immutable capability registry, inherits their
-highest sensitivity, and records their call IDs. Relational evidence also
-retains exact current catalog resource revisions.
-
-Use `artifact_create` with `from="document"` for bounded Markdown or plain-text narrative.
-It takes no evidence argument: the runtime records the preceding successful
-reads of the run as its evidence, with the same authentication, sensitivity,
-and provenance treatment. Use `from="tool_result"` with one `result_ref`
-when the requirement is an exact canonical JSON copy of one validated
-structured tool result rather than model-authored analysis.
+A model-authored output does not claim that its rows are a complete or exact
+copy of a source; only `data_query` exports carry exact-source provenance.
 
 ## Formats and safety
 
 Formats are arguments to stable semantic tools rather than separate tools.
-CSV values receive spreadsheet-formula protection, XLSX workbooks are
-literal-only fixed packages without formulas or external relationships, and
-HTML tables escape all model-authored values and prohibit external content.
-Rows, columns, cell text, input bytes, output bytes, execution time, and
+Exact CSV exports receive spreadsheet-formula protection and exact XLSX
+workbooks are literal-only fixed packages without formulas or external
+relationships. Rows, columns, input bytes, output bytes, execution time, and
 per-run artifact totals remain bounded.
 
 ## Reading and saving artifacts
@@ -72,10 +66,16 @@ recent = await agent.list_artifacts(limit=20, newest_first=True)
 Hosted listings filter by authenticated `caller_principal_id`. Only ready
 artifacts appear; clearing conversation history does not remove them.
 
-`artifact_list` lists metadata for the current conversation. `artifact_read`
-previews an exact artifact ID. `artifact_create` with `from="artifact"` converts a verified exact
-Daita XLSX snapshot to CSV without rerunning its source. `artifact_save_local`
-saves a copy to an approved local destination.
+The model finds its outputs by name. `file_search(name="*.csv")` lists the
+current conversation's outputs (a routine occurrence's, in a routine), newest
+first, and `query` keeps those whose text contains it. `file_read(name=…)`
+previews one: text up to 16 KB, or the Data sheet of a Daita workbook. A name
+always means the newest output with that filename. `data_query` and
+`python_execute` take outputs as inputs by name too.
+`file_write(path=…, from_output=…)` copies an output, of any type, to a new
+file on the computer, under the same approval rules as any `file_write` to
+disk. The export folder is set from the CLI (`daita export-location`) or the
+TUI; the model cannot change it.
 
 An edit artifact retains the exact physical anchor, anchor-relative path,
 revision, and original content hash authenticated by a session folder

@@ -82,6 +82,12 @@ RELATIONAL_WRITE_EVIDENCE_KIND = "data.write_result"
 FILE_SEARCH_CAPABILITY_ID = "data.search_files"
 FILE_SEARCH_OUTPUT_KIND = "data.search_files_result"
 TEXT_READ_CAPABILITY_ID = "data.read_text"
+# file_read and file_search with name: the agent's own outputs (outputs.py).
+OUTPUT_READ_CAPABILITY_ID = "data.read_output"
+OUTPUT_SEARCH_CAPABILITY_ID = "data.search_outputs"
+OUTPUT_CAPABILITY_IDS = frozenset(
+    {OUTPUT_READ_CAPABILITY_ID, OUTPUT_SEARCH_CAPABILITY_ID}
+)
 TEXT_READ_OUTPUT_KIND = "data.read_text_result"
 PATH_QUERY_CAPABILITY_ID = "data.query_files"
 PATH_QUERY_OUTPUT_KIND = "data.query_files_result"
@@ -285,6 +291,10 @@ class DataDomainCatalog(ReadScopedCatalogReader, RelationalWriteScopeReader, Pro
 class ArtifactReader(Protocol):
     async def find_ref(self, artifact_id: str) -> ArtifactRef: ...
 
+    async def find_output(self, name: str, run: RunInput) -> ArtifactRef | None: ...
+
+    async def list_outputs(self, run: RunInput) -> tuple[ArtifactRef, ...]: ...
+
 
 class WriteDescriber(Protocol):
     """A source's parse of one write, before any source I/O."""
@@ -304,6 +314,9 @@ class DataCapabilityDomain:
     """Own native catalog, SQL, update, and folder-file call semantics."""
 
     domain_owner_id = DATA_DOMAIN_OWNER_ID
+    # Reading the agent's own outputs is an effect-free read without source
+    # access (AccessMode.NONE); analysis code may call it.
+    programmatic_read_capability_ids = OUTPUT_CAPABILITY_IDS
 
     def __init__(
         self,
@@ -320,9 +333,12 @@ class DataCapabilityDomain:
         write_backends: Mapping[str, WriteDescriber] | None = None,
         scratchpad: Scratchpad | None = None,
         artifacts: ArtifactReader | None = None,
+        outputs_available: bool = False,
     ) -> None:
         if declarations.domain_owner_id != self.domain_owner_id:
             raise ValueError("data declarations have the wrong domain owner")
+        if outputs_available and artifacts is None:
+            raise ValueError("reading outputs needs the artifact store")
         declared_ids = {item.id for item in declarations.capabilities}
         expected_ids = _SOURCE_CAPABILITIES
         if not relational_export_available:
@@ -333,6 +349,8 @@ class DataCapabilityDomain:
             expected_ids -= {FILE_SEARCH_CAPABILITY_ID, TEXT_READ_CAPABILITY_ID}
         if not path_query_available:
             expected_ids -= {PATH_QUERY_CAPABILITY_ID}
+        if outputs_available:
+            expected_ids |= OUTPUT_CAPABILITY_IDS
         if not fetch_available:
             expected_ids -= {FETCH_CAPABILITY_ID, FETCH_URL_CAPABILITY_ID}
         elif approved_hosts is None:
@@ -444,6 +462,14 @@ class DataCapabilityDomain:
             }:
                 names.append(name)
                 continue
+            if OUTPUT_CAPABILITY_IDS & {
+                capability.id,
+                *(item for _, item in view.mode_capability_ids),
+            }:
+                # Outputs are always readable; a folder route is withheld below
+                # when no folder source serves it.
+                names.append(name)
+                continue
             if capability.id in _CATALOG_CAPABILITIES:
                 # The live session folder source has no catalog to discover.
                 if any(
@@ -497,6 +523,17 @@ class DataCapabilityDomain:
         request_sensitivity: ModelSensitivity,
         session: RunSession | None = None,
     ) -> FrozenJsonObject:
+        if capability.id in OUTPUT_CAPABILITY_IDS:
+            from .outputs import prepare_output_call
+
+            return FrozenJsonObject.from_mapping(
+                await prepare_output_call(
+                    self._artifacts,
+                    run,
+                    capability.id,
+                    arguments.to_dict(),
+                )
+            )
         scope = await resolve_effective_source_scope(run, self._catalog)
         run = replace(run, resolved_source_scope=scope)
         if arguments.get("source_id") == SCRATCHPAD_SOURCE_ID and capability.id in (
@@ -1459,7 +1496,7 @@ class DataCapabilityDomain:
         prepared: list[dict[str, object]] = []
         artifacts: list[ModelSensitivity] = []
         for alias, item in zip(aliases, inputs, strict=True):
-            if "artifact_id" in item:
+            if "artifact_id" in item or "name" in item:
                 prepared.append(await self._prepare_artifact_input(run, alias, item))
                 artifacts.append(
                     ModelSensitivity(cast(str, prepared[-1]["_sensitivity"]))
@@ -1571,33 +1608,49 @@ class DataCapabilityDomain:
     async def _prepare_artifact_input(
         self, run: RunInput, alias: str, item: Mapping[str, object]
     ) -> dict[str, object]:
-        """Check one CSV or Parquet artifact input; DuckDB reads it when the query runs.
+        """Check one CSV, Parquet or XLSX artifact input, named by ID or by its
+        output name; DuckDB reads it when the query runs.
 
         An artifact made from sources outside this run's scope is refused
         (invariant 6); one made from none is read like any file.
         """
 
+        from ...adapters.local_documents import split_sheet
         from .scratch_query import artifact_lineage
 
-        artifact_id = cast(str, item["artifact_id"])
         if self._artifacts is None:
             raise CapabilityInputError(
                 "artifact_missing",
                 "Artifacts are unavailable to this agent.",
                 {"input_alias": alias},
             )
+        sheet: str | None = None
         try:
-            ref = await self._artifacts.find_ref(artifact_id)
+            if "name" in item:
+                # A workbook's sheet follows its name: book.xlsx#Sheet.
+                name, sheet = split_sheet(cast(str, item["name"]))
+                found = await self._artifacts.find_output(name, run)
+                if found is None:
+                    raise CapabilityInputError(
+                        "artifact_missing",
+                        f"No output named {name} in this conversation.",
+                        {"input_alias": alias, "name": name},
+                    )
+                ref = found
+            else:
+                ref = await self._artifacts.find_ref(cast(str, item["artifact_id"]))
         except ArtifactError as error:
             raise CapabilityInputError(
                 error.code, error.message, {"input_alias": alias}
             ) from error
         suffix = ref.filename.rsplit(".", 1)[-1].casefold()
-        if suffix not in {"csv", "parquet"}:
+        if suffix not in {"csv", "parquet", "xlsx"} or (
+            sheet is not None and suffix != "xlsx"
+        ):
             raise CapabilityInputError(
                 "combined_query_invalid",
-                f"Input {alias} is a .{suffix} artifact; inputs read CSV or "
-                "Parquet artifacts.",
+                f"Input {alias} is a .{suffix} artifact; inputs read CSV, "
+                "Parquet or XLSX artifacts.",
                 {"input_alias": alias},
                 recovery=_CORRECT_SQL,
             )
@@ -1626,7 +1679,8 @@ class DataCapabilityDomain:
         )
         return {
             "alias": alias,
-            "artifact_id": artifact_id,
+            "artifact_id": ref.artifact_id,
+            **({} if sheet is None else {"_sheet": sheet}),
             "_format": suffix,
             "_sensitivity": sensitivity.value,
             "_created_at": ref.created_at.isoformat(),

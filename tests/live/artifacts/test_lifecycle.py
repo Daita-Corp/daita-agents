@@ -23,6 +23,7 @@ from daita import (
     LoopLimits,
 )
 from daita.artifacts.models import ArtifactError
+from daita.domains.data.export_capabilities import FILE_WRITE_CAPABILITY_ID
 from daita.llm.models import ModelProfile, ToolCall, ToolResultBlock
 from daita.llm.protocols import ManagedModelProvider
 from daita.loop.models import (
@@ -147,17 +148,15 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
     cost_limit = _cost_limit()
     limits = LoopLimits(max_estimated_cost_usd=cost_cap(cost_limit))
     root = tmp_path / "artifact-lifecycle-state"
-    downloads = tmp_path / "exports"
-    downloads.mkdir()
     workspace = workspace_for(root)
+    downloads = workspace.root / "exports"
+    downloads.mkdir()
     approvals: list[ApprovalRequest] = []
 
     async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        # Approve only delivery of this scenario's artifact to its private export.
-        assert request.capability_id == "artifact.save_local"
-        assert request.arguments["artifact_id"] == ref.artifact_id
-        assert request.arguments["mode"] == "create_new"
-        assert request.arguments["destination_id"] == destination.destination_id
+        # Approve only the copy of this scenario's output into its private export.
+        assert request.capability_id == FILE_WRITE_CAPABILITY_ID
+        assert request.arguments.get("from_output") == "lifecycle-proof.txt"
         approvals.append(request)
         return ApprovalDecision.APPROVE
 
@@ -174,9 +173,8 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
             approval_handler=approve,
         )
         resources.push_async_callback(agent.close)
-        await agent.set_export_destination(downloads)
         created = await agent.run(
-            "Create two plain-text artifacts using artifact_create with from=document and format txt. "
+            "Create two plain-text outputs using file_write with a name. "
             "The first is named lifecycle-proof.txt. "
             f"Its entire content must be exactly this string: {_CONTENT!r}. "
             "The second is named retained-control.txt. Its entire content must be "
@@ -195,7 +193,7 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
                 [
                     block
                     for _, block in _exchanges(
-                        await agent.tool_evidence(created.run_id), "artifact_create"
+                        await agent.tool_evidence(created.run_id), "file_write"
                     )
                     if not block.is_error
                 ]
@@ -225,27 +223,25 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
         )
         resources.push_async_callback(agent.close)
         assert (await agent.read_artifact(ref.artifact_id)).content == expected
-        destination = await agent.export_destination()
+        saved_path = downloads / "lifecycle-proof.txt"
         used = await agent.run(
-            f"Read artifact {ref.artifact_id} using artifact_read, then save that "
-            "same artifact using artifact_save_local in create_new mode to "
-            f"destination {destination.destination_id}. Do not create another artifact. "
-            "After saving, report its verification marker and amount from the read result.",
+            "Read the output lifecycle-proof.txt using file_read, then copy that "
+            "same output to the new workspace file exports/lifecycle-proof.txt "
+            "using file_write with "
+            "from_output. Do not create another output. After copying, report its "
+            "verification marker and amount from the read result.",
             conversation_id=created.conversation_id,
         )
         used_transcript = await agent.transcript(used.run_id)
         _completed(used, used_transcript, record_property, "reuse", cost_limit)
-        reads = _exchanges(await agent.tool_evidence(used.run_id), "artifact_read")
+        reads = _exchanges(await agent.tool_evidence(used.run_id), "file_read")
         assert any(
-            call.arguments.get("artifact_id") == ref.artifact_id
+            call.arguments.get("name") == "lifecycle-proof.txt"
             and not block.is_error
             and _data(block)["text"] == _CONTENT
             for call, block in reads
         )
         assert not used.artifacts
-        (delivery,) = used.artifact_deliveries
-        saved_path = Path(delivery.saved_path)
-        assert saved_path.parent == downloads
         assert saved_path.read_bytes() == expected
         assert used.final_text is not None and "ARTIFACT_LIVE_8C23A1" in used.final_text
         assert "73" in used.final_text
@@ -278,9 +274,9 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
             await agent.save_artifact(ref.artifact_id)
         assert missing_save.value.code == "artifact_missing"
         unavailable = await agent.run(
-            f"Check whether artifact {ref.artifact_id} is available now. Call "
-            "artifact_list, then try artifact_read with that exact ID even if "
-            "it is absent from the list. Treat a missing-artifact error as the "
+            "Check whether the output lifecycle-proof.txt is available now. Call "
+            "file_search for outputs, then try file_read with that exact name even "
+            "if it is absent from the list. Treat a missing-output error as the "
             "answer and clearly report that it is unavailable. Do not recreate "
             "it, create new artifacts, or save anything.",
             conversation_id=created.conversation_id,
@@ -288,20 +284,31 @@ async def test_live_model_artifact_creation_reuse_and_deletion_survive_reopen(
         last = await agent.transcript(unavailable.run_id)
         _completed(unavailable, last, record_property, "after_deletion", cost_limit)
         evidence = await agent.tool_evidence(unavailable.run_id)
-        lists = _exchanges(evidence, "artifact_list")
-        assert lists and all(not block.is_error for _, block in lists)
-        for _, block in lists:
-            summaries = _data(block)["artifacts"]
-            assert isinstance(summaries, tuple)
-            assert len(summaries) == 1 and isinstance(summaries[0], Mapping)
-            assert summaries[0]["artifact_id"] == control.artifact_id
-        reads = _exchanges(evidence, "artifact_read")
-        assert reads and all(
-            call.arguments.get("artifact_id") == ref.artifact_id
-            and block.is_error
+        lists = [
+            block
+            for _, block in _exchanges(evidence, "file_search")
+            if not block.is_error and "outputs" in _data(block)
+        ]
+        assert lists
+        for block in lists:
+            found = _data(block)["outputs"]
+            assert isinstance(found, tuple)
+            assert all(
+                isinstance(item, Mapping)
+                and isinstance(item["artifact"], Mapping)
+                and item["artifact"]["artifact_id"] != ref.artifact_id
+                for item in found
+            )
+        absent = [
+            (call, block)
+            for call, block in _exchanges(evidence, "file_read")
+            if call.arguments.get("name") == "lifecycle-proof.txt"
+        ]
+        assert absent and all(
+            block.is_error
             and isinstance(error := block.output.get("error"), Mapping)
             and error.get("code") == "artifact_missing"
-            for call, block in reads
+            for _, block in absent
         )
         assert unavailable.final_text is not None
         assert "unavailable" in unavailable.final_text.lower()

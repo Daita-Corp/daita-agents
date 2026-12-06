@@ -540,8 +540,6 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
         await agent.run("What can you do?")
         assert tuple(tool.name for tool in provider.requests[0].tools) == (
             "api_fetch",
-            "artifact_list",
-            "artifact_read",
             # The live session folder source answers SQL over local files.
             "data_query",
             "delivery_list",
@@ -780,8 +778,6 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
         transcript = await agent.transcript(result.run_id)
         assert tuple(tool.name for tool in provider.requests[0].tools) == (
             "api_fetch",
-            "artifact_list",
-            "artifact_read",
             # The live session folder source answers SQL over local files.
             "data_query",
             "delivery_list",

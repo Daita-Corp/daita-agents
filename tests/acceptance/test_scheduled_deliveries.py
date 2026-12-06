@@ -55,9 +55,6 @@ from daita.catalog.models import (
     catalog_resource_id,
 )
 from daita.distribution import OutcomeState
-from daita.domains.data.export_capabilities import (
-    ARTIFACT_CREATE_TOOL_NAME,
-)
 from daita.llm.models import (
     FinishReason,
     ModelProfile,
@@ -799,11 +796,10 @@ async def test_scheduled_mcp_result_snapshot_uses_the_same_inbox_path(
                 _tools(
                     ToolCall(
                         id="mcp-snapshot",
-                        name=ARTIFACT_CREATE_TOOL_NAME,
+                        name="file_write",
                         arguments={
-                            "from": "tool_result",
-                            "result_ref": result_ref("mcp-result"),
-                            "filename": "mcp-result.json",
+                            "from_result": result_ref("mcp-result"),
+                            "name": "mcp-result.json",
                         },
                     )
                 ),
@@ -886,10 +882,9 @@ async def test_schema_less_mcp_result_cannot_be_snapshotted(
             _tools(
                 ToolCall(
                     id="schema-less-snapshot",
-                    name=ARTIFACT_CREATE_TOOL_NAME,
+                    name="file_write",
                     arguments={
-                        "from": "tool_result",
-                        "result_ref": result_ref("schema-less-result"),
+                        "from_result": result_ref("schema-less-result"),
                     },
                 )
             ),
@@ -965,10 +960,9 @@ async def test_corrupt_committed_artifact_is_one_failed_delivery(
                 _tools(
                     ToolCall(
                         id="corrupt-document",
-                        name=ARTIFACT_CREATE_TOOL_NAME,
+                        name="file_write",
                         arguments={
-                            "from": "document",
-                            "format": "txt",
+                            "name": "analysis.txt",
                             "content": "committed",
                         },
                     )

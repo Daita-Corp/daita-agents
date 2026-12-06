@@ -24,7 +24,7 @@ from daita.artifacts.models import (
     artifact_ref_from_mapping,
     artifact_ref_to_mapping,
 )
-from daita.artifacts.renderers import DOCUMENT_ALLOWED_EXTENSIONS, render_model_document
+from daita.artifacts.renderers import render_model_file
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capabilities import ArtifactPolicy, Capability, ToolOutput
 from daita.capability_runtime import CapabilityRuntime
@@ -182,7 +182,10 @@ def _policy(*, maximum: int = 256 * 1024) -> ArtifactPolicy:
     return ArtifactPolicy(
         allowed_media_types=frozenset({"text/markdown", "text/plain"}),
         allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
-        allowed_extensions=DOCUMENT_ALLOWED_EXTENSIONS,
+        allowed_extensions=(
+            ("text/markdown", (".md",)),
+            ("text/plain", (".txt",)),
+        ),
         artifact_required=True,
         max_artifact_count=1,
         max_bytes_per_artifact=maximum,
@@ -382,17 +385,9 @@ def test_artifact_policy_rejects_media_extension_count_and_byte_violations() -> 
             max_bytes_per_artifact=1,
             max_total_bytes_per_call=1,
         )
-    with pytest.raises(ArtifactError, match="extension"):
-        render_model_document(
-            content="text",
-            format="markdown",
-            filename="report.txt",
-            evidence_call_ids=(),
-        )
     with pytest.raises(ArtifactError) as too_large:
-        render_model_document(
+        render_model_file(
             content="é" * 140_000,
-            format="txt",
             filename="report.txt",
             evidence_call_ids=(),
         )
@@ -624,11 +619,9 @@ def _document_script() -> tuple[ModelResponse, ...]:
             tool_calls=(
                 ToolCall(
                     id="create",
-                    name="artifact_create",
+                    name="file_write",
                     arguments={
-                        "from": "document",
-                        "format": "txt",
-                        "filename": "notes.txt",
+                        "name": "notes.txt",
                         "content": "retained notes",
                     },
                 ),

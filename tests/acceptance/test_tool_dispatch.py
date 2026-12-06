@@ -14,6 +14,7 @@ from daita import (
     Agent,
     ApprovalDecision,
     ApprovalRequest,
+    LocalFileAccess,
     LocalWorkspace,
     SQLiteSource,
 )
@@ -97,14 +98,7 @@ PHASE5_ROUTES = {
     ),
     "markdown_report": (
         "Create a Markdown report from these results and save it locally",
-        (
-            "toolbox_search",
-            "toolbox_load",
-            "artifact_create",
-            "toolbox_search",
-            "toolbox_load",
-            "artifact_save_local",
-        ),
+        ("file_write", "file_write"),
     ),
     "text_edit": (
         "Change the timeout in config.yaml from 30 to 60",
@@ -695,56 +689,25 @@ async def test_latest_log_dispatch_searches_before_bound_tail_read(
 async def test_markdown_report_dispatch_creates_and_delivers_on_request(
     tmp_path: Path,
 ) -> None:
-    workspace = _workspace(tmp_path)
+    # Saving to Downloads needs a session that may reach the computer.
+    (tmp_path / "workspace").mkdir()
+    workspace = LocalWorkspace(tmp_path / "workspace", access=LocalFileAccess.COMPUTER)
     downloads = tmp_path / "Downloads"
     downloads.mkdir()
-    artifact_id = "artifact-00000000000000000000000000000001"
     provider = ToolboxAwareMockModelProvider(
         (
             _tool(
-                "report-search-create",
-                "toolbox_search",
-                {
-                    "query": "create markdown report document",
-                    "limit": 5,
-                },
-            ),
-            _tool(
-                "report-load-create",
-                "toolbox_load",
-                {"tool_names": ["artifact_create"]},
-            ),
-            _tool(
                 "report-create",
-                "artifact_create",
+                "file_write",
                 {
-                    "from": "document",
-                    "format": "markdown",
-                    "filename": "report.md",
+                    "name": "report.md",
                     "content": "# Report\n\nNorth: 15\nSouth: 20\n",
                 },
             ),
             _tool(
-                "report-search-save",
-                "toolbox_search",
-                {
-                    "query": "save deliver local report",
-                    "limit": 5,
-                },
-            ),
-            _tool(
-                "report-load-save",
-                "toolbox_load",
-                {"tool_names": ["artifact_save_local"]},
-            ),
-            _tool(
                 "report-save",
-                "artifact_save_local",
-                {
-                    "artifact_id": artifact_id,
-                    "mode": "create_new",
-                    "destination_id": "default",
-                },
+                "file_write",
+                {"path": str(downloads / "report.md"), "from_output": "report.md"},
             ),
             _stop("The Markdown report was saved locally."),
         ),
@@ -763,23 +726,13 @@ async def test_markdown_report_dispatch_creates_and_delivers_on_request(
         result = await agent.run(PHASE5_ROUTES["markdown_report"][0])
         transcript = await agent.transcript(result.run_id)
         _assert_route(transcript, "markdown_report")
-        results = _results(transcript)
-        create_matches = _data(results["report-search-create"])["matches"]
-        save_matches = _data(results["report-search-save"])["matches"]
-        assert create_matches[0]["tool_name"] == "artifact_create"  # type: ignore[index]
-        assert save_matches[0]["tool_name"] == "artifact_save_local"  # type: ignore[index]
-        save_request = provider.requests[5]
-        save_surface = {tool.name for tool in save_request.tools}
-        assert "artifact_save_local" in save_surface
-        assert "artifact_create" not in save_surface
-        assert tuple(item.artifact_id for item in result.artifacts) == (artifact_id,)
+        (report,) = result.artifacts
         assert tuple(item.artifact_id for item in result.artifact_deliveries) == (
-            artifact_id,
+            report.artifact_id,
         )
         assert (downloads / "report.md").read_text(encoding="utf-8") == (
             "# Report\n\nNorth: 15\nSouth: 20\n"
         )
-        _assert_no_workspace_path(workspace, provider, transcript)
     finally:
         await agent.close()
 

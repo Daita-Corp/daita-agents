@@ -383,7 +383,7 @@ analysis domain gathers `lineage` from each child read and tool-result input,
 and the bindings of each artifact input, for the whole Python run, and every
 artifact the run saves carries them (at most 64, the same bound as a scratch
 table's lineage). An artifact with no bindings is read like any file.
-`artifact_read` previews any artifact the agent owns without this check.
+`file_read(name=…)` previews the agent's own outputs without this check.
 
 PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 `pg_attribute` list everything, so discovery, the schema probe and live lookups all build on
@@ -646,11 +646,14 @@ publishes it. That executor is the one artifact commit caller besides the
 runtime: an effect cannot return an artifact draft. Drift requires a fresh read
 and edit. Attached folders are read-only sources: their reads carry no edit
 binding. Artifacts committed by the retired `artifact_edit_text`
-(`artifact.edit_text`) still publish through `artifact_save_local` in
-`replace_bound_file` mode.
+(`artifact.edit_text`) can no longer replace their file: the model tool that
+did so is gone, and the owner API saves them as new files.
 
-`file_write` is one pinned view with two routes in the artifact domain, chosen
-by whether the call names `path` (`mode_by_presence`). Without it,
+`file_write` is one pinned view in the artifact domain with routes chosen by
+argument presence (`presence_modes`, default `outputs`). `from_result` routes
+to `artifact.snapshot_result`, which commits an exact canonical JSON copy of
+one validated structured result with its full result binding. Otherwise,
+without `path`,
 `artifact.file_write` returns an ordinary model-authored draft that the runtime
 commits, so it reaches `LoopExit.artifacts`, routine outcomes and the Inbox like
 any artifact; evidence and the request set its sensitivity, and the domain sets
@@ -661,7 +664,9 @@ they still cannot claim exact-export facts. Any extension is admitted
 (`ANY_EXTENSION` in the policy); the domain checks the media type is the one
 `file_write_media_type` gives the name. With `path`,
 `artifact.file_write_disk` (`CHANGE_INFRASTRUCTURE`, declared only with a
-workspace, so never hosted) resolves the target through
+workspace, so never hosted) takes `content` or `from_output`, the name of an
+output to copy byte for byte with its own sensitivity and provenance (only a
+text output may replace an existing file), and resolves the target through
 `LocalWorkspaceBackend.resolve_write_target`, which applies the read checks
 again after the folder's links resolve. Like `file_edit`, its executor commits
 its own artifact after approval: a new file goes through
@@ -687,27 +692,25 @@ creation and deletion; there is no separate cleanup queue or permanent tombstone
 Clearing transcripts preserves registered artifacts and their ownership.
 Active job artifact reservations block deletion until their attempt finishes.
 Job recovery can publish only under a currently active reservation.
-`artifact_list` returns bounded safe metadata only for the
-current conversation. `artifact_read` returns a bounded preview for an exact
-known artifact ID owned by the current agent home. `artifact_create` with
-`from="artifact"` supports only a verified Daita-generated XLSX `Data` snapshot converted to CSV and
-records the parent artifact. The typed owner API `Agent.list_artifacts` supplies
-bounded pages across conversations for human management in the TUI's `/artifacts`
-screen; hosted listings retain caller isolation. Model inventory remains
-conversation-scoped. There is no hidden current-file pointer, raw byte
-interface, or alternate artifact execution path; the only model path to disk is
-`file_write` and `file_edit`, through delivery.
+The model reaches outputs by name, never by ID. The data domain owns the
+`name` routes of `file_search` and `file_read` (`data.search_outputs`,
+`data.read_output`, in `domains/data/outputs.py`), since one tool's routes
+share one domain; the host builds their executors so the folder read path
+never imports the artifact store. `AgentHomeArtifactStore.find_output` resolves
+a name to the newest ready artifact with that filename in the run's
+conversation (a routine occurrence: its own run) before dispatch, and
+`data_query` and `python_execute` inputs resolve `{name}` the same way. A
+`data_query` input may be a CSV, Parquet or XLSX output; a workbook sheet is
+read through the same defused loader as folder workbooks. The typed owner API
+`Agent.list_artifacts` supplies bounded pages across conversations for human
+management in the TUI's `/artifacts` screen; hosted listings retain caller
+isolation. Model inventory remains conversation-scoped. There is no hidden
+current-file pointer, raw byte interface, or alternate artifact execution path;
+the only model path to disk is `file_write` and `file_edit`, through delivery.
 
-`artifact_create` routes by `from` to four unchanged capabilities: `table`,
-`document`, `tool_result` (canonical JSON snapshot) and `artifact` (XLSX to CSV
-conversion). Arguments that belong to another route are rejected before
-dispatch. `from="table"` creates one bounded model-authored CSV, XLSX, or
-HTML table from earlier successful results in the current run, cited by their
-visible `result_ref` values in `evidence_refs`. The runtime resolves each ref to
-its call, and the artifact domain authenticates each result against the immutable registry and
-persisted transcript, rejects failed, stale, reordered, cross-run, or tampered
-lineage, inherits the highest result sensitivity, and records
-the relational tables each result read, per input for a combined query. The artifact remains explicitly
-derived analysis rather than exact or complete source data. Exact complete
-relational export remains the separate `data.export_tabular` capability, reached
-through `data_query` with `output="csv"`, `"xlsx"` or `"arrow"`.
+Model-authored outputs come from `file_write(name=…)`; the runtime records the
+run's preceding successful reads as evidence, inherits the highest result
+sensitivity, and records the relational tables each read. They remain derived
+analysis rather than exact or complete source data. Exact complete relational
+export remains the separate `data.export_tabular` capability, reached through
+`data_query` with `output="csv"`, `"xlsx"` or `"arrow"`.

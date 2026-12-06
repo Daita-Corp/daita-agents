@@ -47,6 +47,7 @@ from ...capabilities import (
     ToolPresentation,
     ToolTextTrust,
     ToolView,
+    output_name_schema,
 )
 from ...capability_runtime import CapabilityFailure
 from ...catalog.models import Sensitivity
@@ -154,9 +155,9 @@ class AnalysisCapabilityDomain:
             "state_reset=true means they were lost. r=tools.call(name, args): "
             "r['is_error'], r['output']['data'], r['evidence_id']. outputs.add('name',"
             "'f.png') registers a temporary file (letter, then letters, digits, _ or "
-            "-); save_outputs=[...] keeps it; check returned refs. Print bounded "
-            "previews. NumPy, pandas, SciPy, PyArrow, Matplotlib, NetworkX, DuckDB "
-            "installed."
+            "-), such as .csv, .parquet, .xlsx or .png; save_outputs=[...] keeps it; "
+            "check returned refs. Print bounded previews. NumPy, pandas, SciPy, "
+            "PyArrow, Matplotlib, NetworkX, DuckDB, openpyxl installed."
         )
         capability = Capability(
             id=CAPABILITY,
@@ -235,6 +236,11 @@ class AnalysisCapabilityDomain:
                         "an earlier python_execute child_calls list.",
                     },
                     "artifact_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "name": {
+                        **output_name_schema(),
+                        "description": "For artifact: an output's filename, like "
+                        "sales.csv, instead of artifact_id.",
+                    },
                 },
                 "required": ["kind"],
                 "additionalProperties": False,
@@ -412,6 +418,29 @@ class AnalysisCapabilityDomain:
     ) -> Mapping[str, object]:
         return arguments
 
+    async def _named_inputs(
+        self, run: RunInput, inputs: Mapping[str, object]
+    ) -> dict[str, object]:
+        """Resolve each output named by filename to its newest artifact (D2)."""
+
+        resolved: dict[str, object] = {}
+        for key, value in inputs.items():
+            if isinstance(value, Mapping) and "name" in value:
+                ref = (
+                    None
+                    if self._artifacts is None or set(value) != {"kind", "name"}
+                    else await self._artifacts.find_output(str(value["name"]), run)
+                )
+                if ref is None:
+                    raise CapabilityInputError(
+                        "artifact_missing",
+                        f"No output named {value.get('name')} in this conversation.",
+                        {"input": key},
+                    )
+                value = {"kind": "artifact", "artifact_id": ref.artifact_id}
+            resolved[key] = value
+        return resolved
+
     async def prepare_call(
         self,
         run: RunInput,
@@ -446,6 +475,13 @@ class AnalysisCapabilityDomain:
                 "Analysis requires an admitted local run session.",
             )
         inputs: object = arguments.get("inputs", {})
+        if isinstance(inputs, Mapping) and any(
+            isinstance(value, Mapping) and "name" in value for value in inputs.values()
+        ):
+            inputs = await self._named_inputs(run, inputs)
+            arguments = FrozenJsonObject.from_mapping(
+                {**arguments.to_dict(), "inputs": inputs}
+            )
         if run.origin not in USER_ORIGINS and isinstance(inputs, Mapping):
             for value in inputs.values():
                 if (

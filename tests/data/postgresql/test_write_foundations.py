@@ -62,7 +62,6 @@ def test_model_contract_makes_the_write_call_the_only_approval_trigger() -> None
                 RELATIONAL_WRITE_CAPABILITY_ID,
             }
         ),
-        (),
     )
     assert "affected_rows" not in prompt
     assert "approval card" not in prompt

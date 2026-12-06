@@ -1148,20 +1148,6 @@ async def test_raw_edit_and_replacement_targets_fail_before_workspace_or_artifac
                     ],
                 },
             ),
-            _call(
-                "load-save",
-                "toolbox_load",
-                {"tool_names": ["artifact_save_local"]},
-            ),
-            _call(
-                "forged-save",
-                "artifact_save_local",
-                {
-                    "artifact_id": "artifact-" + "0" * 32,
-                    "mode": "replace_bound_file",
-                    "path": "redirected.yaml",
-                },
-            ),
             _stop("forged calls rejected"),
         ),
         provider_id="mock:forged-local-text-edit",
@@ -1194,15 +1180,11 @@ async def test_raw_edit_and_replacement_targets_fail_before_workspace_or_artifac
             block.call_id: block
             for message in transcript.messages
             for block in message.content
-            if isinstance(block, ToolResultBlock)
-            and block.call_id in {"forged-edit", "forged-save"}
+            if isinstance(block, ToolResultBlock) and block.call_id == "forged-edit"
         }
-        assert set(errors) == {"forged-edit", "forged-save"}
+        assert set(errors) == {"forged-edit"}
         assert all(block.is_error for block in errors.values())
         assert errors["forged-edit"].output["error"]["code"] == (  # type: ignore[index]
-            "invalid_arguments"
-        )
-        assert errors["forged-save"].output["error"]["code"] == (  # type: ignore[index]
             "invalid_arguments"
         )
         # Every forged field is reported at once, each as unexpected.
@@ -1233,7 +1215,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
     resource = (await agent.list_catalog_resources(source_id=source.id))[0]
     contracts = await embedded._execution_contract_reader(
         agent_id=agent.id,
-        capability_ids=("artifact.file_edit", "artifact.save_local"),
+        capability_ids=("artifact.file_edit",),
         connector_binding_ids=(),
         model_route_ids=(provider.provider_id,),
     )
@@ -1263,7 +1245,7 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
         # A frozen session folder identity still grants a machine run nothing.
         allowed_source_ids=(source.id, cast(str, agent.session_source_id)),
         allowed_resource_ids=(resource.id,),
-        allowed_capability_ids=("artifact.file_edit", "artifact.save_local"),
+        allowed_capability_ids=("artifact.file_edit",),
         allowed_access_modes=frozenset({AccessMode.NONE, AccessMode.READ}),
         allowed_operational_effects=frozenset(
             {OperationalEffect.NONE, OperationalEffect.CHANGE_INFRASTRUCTURE}
@@ -1325,20 +1307,12 @@ async def test_machine_origin_cannot_project_or_forge_ambient_workspace_edit_aut
                         ),
                     },
                 ),
-                ToolCall(
-                    id="machine-forged-save",
-                    name="artifact_save_local",
-                    arguments={
-                        "artifact_id": "artifact-" + "0" * 32,
-                        "mode": "replace_bound_file",
-                    },
-                ),
             ),
             projection=projection,
             messages=messages,
             sensitivity=ModelSensitivity.INTERNAL,
         )
-        assert len(outcome) == 2
+        assert len(outcome) == 1
         assert all(item.is_error for item in outcome)
         for item in outcome:
             error = item.output.get("error")

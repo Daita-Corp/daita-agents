@@ -19,7 +19,7 @@ from daita.llm.models import (
     ToolCall,
     ToolResultBlock,
 )
-from tests.support.toolbox_model import ToolboxAwareMockModelProvider, result_ref
+from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 from tests.support.workspace import workspace_for
 
 pytestmark = pytest.mark.acceptance
@@ -100,14 +100,10 @@ async def test_revenue_by_region_joins_two_sources_and_backs_a_table_artifact(
                 ),
                 _call(
                     "table",
-                    "artifact_create",
+                    "file_write",
                     {
-                        "from": "table",
-                        "columns": ["region", "revenue"],
-                        "rows": [["north", 140], ["south", 40]],
-                        "format": "csv",
-                        "filename": "revenue.csv",
-                        "evidence_refs": [result_ref("revenue")],
+                        "name": "revenue.csv",
+                        "content": "region,revenue\nnorth,140\nsouth,40\n",
                     },
                 ),
                 ModelResponse(
@@ -144,7 +140,7 @@ async def test_revenue_by_region_joins_two_sources_and_backs_a_table_artifact(
         (binding.source_id, binding.resource_id)
         for binding in artifact.provenance.resource_bindings
     } == {(orders_source.id, orders.id), (customers_source.id, customers.id)}
-    assert content == b'"region","revenue"\r\n"north",140\r\n"south",40\r\n'
+    assert content == b"region,revenue\nnorth,140\nsouth,40\n"
 
 
 async def test_sixteen_inputs_over_shared_sources_report_how_the_planted_join_matched(

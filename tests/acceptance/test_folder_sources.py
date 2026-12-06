@@ -13,6 +13,7 @@ from daita import Agent, FolderSource, SQLiteSource
 from daita.adapters.registry import UnknownSourceTypeError
 from daita.catalog import CatalogTraversalRequest
 from daita.catalog.models import ResourceKind
+from daita.domains.data.controller import SOURCE_FILE_CAPABILITY_IDS
 from daita.llm.models import (
     FinishReason,
     MessageRole,
@@ -225,9 +226,9 @@ async def test_hosted_composition_has_no_folder_type_or_session_source(
     try:
         assert agent.session_source_id is None
         assert agent._embedded._source_types.get("folder") is None
-        assert not {"file_search", "file_read"} & set(
-            agent._embedded._capabilities.tool_names
-        )
+        # file_search and file_read stay, but reach only the agent's outputs.
+        registry = agent._embedded._capabilities
+        assert not SOURCE_FILE_CAPABILITY_IDS & set(registry.capability_ids)
         folder = tmp_path.parent / f"{tmp_path.name}-files"
         folder.mkdir()
         with pytest.raises(UnknownSourceTypeError):

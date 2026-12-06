@@ -184,7 +184,7 @@ class ScratchQueries:
         )
 
     async def artifact_file(self, alias: str, item: Mapping[str, object]) -> QueryFile:
-        """One CSV or Parquet artifact input, as a file DuckDB reads by alias."""
+        """One CSV, Parquet or XLSX artifact input, as a relation named by alias."""
 
         if self._artifacts is None:
             raise ArtifactError(
@@ -192,7 +192,13 @@ class ScratchQueries:
             )
         ref = await self._artifacts.find_ref(cast(str, item["artifact_id"]))
         payload = await self._artifacts.read_ref(ref)
-        return QueryFile(alias, cast(str, item["_format"]), payload.content)
+        return QueryFile(
+            alias,
+            cast(str, item["_format"]),
+            payload.content,
+            cast(str | None, item.get("_sheet")),
+            ref.filename,
+        )
 
     def result_facts(
         self, request: ToolExecution, payload: Mapping[str, object]

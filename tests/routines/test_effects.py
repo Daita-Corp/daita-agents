@@ -184,21 +184,19 @@ async def _assignment(
     domain = _ActionDomain((capability,), (view,))
     executor = _RoutineExecutor(store=store, mode=mode, basis=basis)
     from daita.domains.data.export_capabilities import (
-        DOCUMENT_CREATE_CAPABILITY_ID,
-        DocumentArtifactExecutor,
+        FILE_WRITE_CAPABILITY_ID,
+        FileWriteExecutor,
         artifact_capability_declarations,
     )
 
-    declarations = artifact_capability_declarations(
-        include_local_delivery=False, include_local_edit=False
-    )
+    declarations = artifact_capability_declarations(include_local_edit=False)
     document_capability = next(
         item
         for item in declarations.capabilities
-        if item.id == DOCUMENT_CREATE_CAPABILITY_ID
+        if item.id == FILE_WRITE_CAPABILITY_ID
     )
-    # A document-only projection of artifact_create keeps this domain to the
-    # one executor these assignments use.
+    # An outputs-only projection of file_write keeps this domain to the one
+    # executor these assignments use.
     create_view = next(
         item
         for item in declarations.tool_views
@@ -269,7 +267,7 @@ async def _assignment(
                         "partial-report",
                         document_view.name,
                         {
-                            "format": "markdown",
+                            "name": "report.md",
                             "content": "Research completed; pending action evidence.",
                         },
                     ),
@@ -322,7 +320,7 @@ async def _assignment(
             routine_domain.declarations,
             document_domain.declarations,
         ),
-        executors=(executor, *lifecycle.executors, DocumentArtifactExecutor()),
+        executors=(executor, *lifecycle.executors, FileWriteExecutor()),
     )
 
     async def approve(request):

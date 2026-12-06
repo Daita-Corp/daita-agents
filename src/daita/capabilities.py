@@ -1308,6 +1308,18 @@ def source_id_schema() -> dict[str, object]:
     return {"type": "string", "pattern": SOURCE_ID_PATTERN}
 
 
+def output_name_schema() -> dict[str, object]:
+    """One output named by its filename: the newest with that name in the
+    conversation (a job's is its own; a routine occurrence's is its run)."""
+
+    return {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160,
+        "description": "An output's filename, like report.csv.",
+    }
+
+
 def resource_id_schema() -> dict[str, object]:
     """One canonical resource ID argument; the model passes the native name."""
 
@@ -3249,15 +3261,16 @@ def _mode_input_schema(
     selector = view.mode_argument
     properties: dict[str, object] = {}
     selectable = [mode for mode, _ in routes if mode not in view.presence_modes]
-    # Routes narrowed to presence modes alone leave nothing to select.
-    if not view.mode_by_presence and selectable:
+    # Routes narrowed to presence modes alone leave nothing to select, and a
+    # lone default selects itself.
+    if not view.mode_by_presence and selectable and selectable != [view.default_mode]:
         selector_schema: dict[str, object] = {"type": "string", "enum": selectable}
         if view.default_mode is not None:
             # An omitted selector takes this route; the model must see that.
             selector_schema["default"] = view.default_mode
         properties[selector] = selector_schema
     required: set[str] | None = None
-    for index, (_mode, schema) in enumerate(routes):
+    for mode, schema in routes:
         if (
             schema.get("type") != "object"
             or schema.get("additionalProperties") is not False
@@ -3269,7 +3282,9 @@ def _mode_input_schema(
             route_required, (tuple, list)
         ):
             raise ValueError("mode route schema is malformed")
-        if view.mode_by_presence and (selector in route_properties) != (index == 1):
+        # Routes narrowed to the second presence route alone keep its selector.
+        second = mode == view.mode_capability_ids[1][0]
+        if view.mode_by_presence and (selector in route_properties) != second:
             raise ValueError("only the second presence route declares its selector")
         for name, rule in route_properties.items():
             if name == selector and not view.mode_by_presence:

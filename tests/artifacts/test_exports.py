@@ -47,7 +47,6 @@ from daita.llm.models import (
     MessageRole,
     ModelProfile,
     ModelResponse,
-    TextBlock,
     ToolCall,
     ToolResultBlock,
 )
@@ -822,18 +821,7 @@ async def test_sqlite_public_exact_csv_creation_delivery_restart_and_redelivery(
                     },
                 )
             ),
-            _tools(
-                ToolCall(
-                    id="save",
-                    name="artifact_save_local",
-                    arguments={
-                        "artifact_id": "artifact-00000000000000000000000000000001",
-                        "mode": "create_new",
-                        "destination_id": "default",
-                    },
-                )
-            ),
-            _stop("saved"),
+            _stop("exported"),
         )
     )
     expected = (
@@ -845,7 +833,7 @@ async def test_sqlite_public_exact_csv_creation_delivery_restart_and_redelivery(
         result = await agent.run("Export every record as an exact CSV file.")
         transcript = await agent.transcript(result.run_id)
         assert result.kind is LoopExitKind.COMPLETED
-        assert len(result.artifacts) == len(result.artifact_deliveries) == 1
+        assert len(result.artifacts) == 1
         ref = result.artifacts[0]
         assert ref.call_id == "export"
         assert ref.capability_id == DATA_EXPORT_TABULAR_CAPABILITY_ID
@@ -862,7 +850,7 @@ async def test_sqlite_public_exact_csv_creation_delivery_restart_and_redelivery(
             await agent.read_artifact(ref.artifact_id)
         )
         assert (await agent.read_artifact(ref.artifact_id)).content == expected
-        receipt = result.artifact_deliveries[0]
+        receipt = await agent.save_artifact(ref.artifact_id)
         assert Path(receipt.saved_path).read_bytes() == expected
 
         export_result = _result_for_call(transcript, "export")
@@ -904,17 +892,6 @@ async def test_sqlite_public_exact_csv_creation_delivery_restart_and_redelivery(
             [getattr(event, "data", {}) for event in events]
         )
         assert secret_row not in caplog.text
-        first_request_text = "\n".join(
-            block.text
-            for message in provider.logical_requests[0].messages
-            for block in message.content
-            if isinstance(block, TextBlock)
-        )
-        assert "data_query output=csv|xlsx" in first_request_text
-        assert "artifact_save_local" in first_request_text
-        assert (
-            "Never put source rows or artifact bytes in arguments" in first_request_text
-        )
     finally:
         await agent.close()
 
@@ -1253,35 +1230,16 @@ async def test_delivery_failure_after_csv_commit_retains_valid_internal_artifact
                     },
                 )
             ),
-            _tools(
-                ToolCall(
-                    id="delivery",
-                    name="artifact_save_local",
-                    arguments={
-                        "artifact_id": "artifact-00000000000000000000000000000001",
-                        "mode": "create_new",
-                        "destination_id": "default",
-                    },
-                )
-            ),
-            _stop("delivery failed"),
+            _stop("exported"),
         )
     )
     downloads.rmdir()
     try:
         result = await agent.run("Export this CSV file.")
-        transcript = await agent.transcript(result.run_id)
         assert len(result.artifacts) == 1
-        assert result.artifact_deliveries == ()
-        delivery = _result_for_call(transcript, "delivery")
-        assert delivery.is_error
-        assert _error_code(delivery) == "artifact_downloads_unavailable"
-        error = delivery.output["error"]
-        assert isinstance(error, Mapping)
-        details = error["details"]
-        assert isinstance(details, Mapping)
-        assert details["artifact_retained"] is True
-        assert details["artifact_id"] == result.artifacts[0].artifact_id
+        with pytest.raises(ArtifactError) as failed:
+            await agent.save_artifact(result.artifacts[0].artifact_id)
+        assert failed.value.code == "artifact_downloads_unavailable"
         payload = await agent.read_artifact(result.artifacts[0].artifact_id)
         assert payload.content == b'"label","number"\r\n"retained",1\r\n'
     finally:

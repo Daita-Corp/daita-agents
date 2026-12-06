@@ -356,7 +356,6 @@ def test_local_workspace_backend_is_explicit_and_conditionally_composed():
 
 def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     from daita.domains.data.export_capabilities import (
-        ARTIFACT_SAVE_LOCAL_CAPABILITY_ID,
         FILE_EDIT_CAPABILITY_ID,
         artifact_capability_declarations,
     )
@@ -364,25 +363,13 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     declarations = artifact_capability_declarations()
     capabilities = {item.id: item for item in declarations.capabilities}
     edit_schema = capabilities[FILE_EDIT_CAPABILITY_ID].input_schema
-    save_schema = capabilities[ARTIFACT_SAVE_LOCAL_CAPABILITY_ID].input_schema
     edit_properties = edit_schema.get("properties")
     edit_required = edit_schema.get("required")
-    save_properties = save_schema.get("properties")
-    save_required = save_schema.get("required")
     assert isinstance(edit_properties, Mapping)
     assert isinstance(edit_required, (tuple, list))
-    assert isinstance(save_properties, Mapping)
-    assert isinstance(save_required, (tuple, list))
     # The edit names its file_read; the binding never passes through the model.
     assert set(edit_properties) == {"result_ref", "path", "replacements"}
     assert set(edit_required) == {"replacements"}
-    assert set(save_properties) == {
-        "artifact_id",
-        "mode",
-        "destination_id",
-        "filename",
-    }
-    assert set(save_required) == {"artifact_id", "mode"}
     # An edit names a file; its revision and bytes never pass through the model.
     assert not {
         "relative_path",
@@ -391,14 +378,6 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
         "content",
         "bytes",
     } & set(edit_properties)
-    assert not {
-        "path",
-        "relative_path",
-        "revision",
-        "physical_revision",
-        "content",
-        "bytes",
-    } & set(save_properties)
 
     workspace = (PACKAGE / "adapters" / "local_workspace.py").read_text(
         encoding="utf-8"
@@ -592,8 +571,7 @@ async def test_registry_assigns_every_native_tool_to_one_static_owner(
         assert resolved["memory_set"] == "memory"
         assert resolved["skill_view"] == "skills"
         assert resolved["semantic_view"] == "semantics"
-        assert resolved["artifact_create"] == "artifacts"
-        assert resolved["artifact_create"] == "artifacts"
+        assert resolved["file_write"] == "artifacts"
         assert resolved["job_list"] == "jobs"
         assert resolved["checklist_write"] == "job_runs"
         assert resolved["routine_list"] == "routines"
@@ -1364,8 +1342,6 @@ async def test_every_composed_builtin_effect_uses_preflight_and_one_runtime_bran
             _, executor = registry.resolve_execution(capability.id)
             assert callable(getattr(executor, "preflight", None))
         assert effect_tools == {
-            "artifact_save_local",
-            "artifact_set_export_location",
             "data_write",
             "file_edit",
             "job_cancel",
@@ -1533,9 +1509,6 @@ def test_artifact_continuity_uses_current_context_and_export_owners():
         encoding="utf-8"
     )
     context = (PACKAGE / "context.py").read_text(encoding="utf-8")
-    exports = (PACKAGE / "domains" / "data" / "export_capabilities.py").read_text(
-        encoding="utf-8"
-    )
     for obsolete in (
         "_explicit_artifact_request",
         "_explicit_default_location_request",
@@ -1551,9 +1524,6 @@ def test_artifact_continuity_uses_current_context_and_export_owners():
         "LOCAL_FILE_COPY_OUTPUT_KIND",
     ):
         assert obsolete_history_owner not in context
-    assert 'ARTIFACT_LIST_TOOL_NAME = "artifact_list"' in exports
-    assert 'ARTIFACT_READ_TOOL_NAME = "artifact_read"' in exports
-    assert 'ARTIFACT_CREATE_TOOL_NAME = "artifact_create"' in exports
     assert "artifact_list" not in (PACKAGE / "agent.py").read_text(encoding="utf-8")
     assert "artifact_list" not in (PACKAGE / "hosting" / "embedded.py").read_text(
         encoding="utf-8"
@@ -1584,22 +1554,6 @@ def test_job_scope_has_one_agent_owner_and_no_conversation_gate():
     assert "ToolLoadMode.PINNED" in capabilities
     assert "ToolLoadMode.ON_DEMAND" in capabilities
     assert "capability.operational_effect is OperationalEffect.NONE" in capabilities
-
-
-def test_exact_artifact_read_is_agent_owned_while_list_and_convert_stay_conversation_scoped():
-    exports = (PACKAGE / "domains" / "data" / "export_capabilities.py").read_text(
-        encoding="utf-8"
-    )
-    assert "payload = await self._artifacts.read(artifact_id)" in exports
-    assert "exact known artifact owned by" in exports
-    conversation_capabilities = exports.split(
-        "_CONVERSATION_ARTIFACT_CAPABILITIES =", 1
-    )[1].split("_ARTIFACT_PRODUCER_CAPABILITIES", 1)[0]
-    assert "ARTIFACT_LIST_CAPABILITY_ID" in conversation_capabilities
-    assert "ARTIFACT_CONVERT_CAPABILITY_ID" in conversation_capabilities
-    assert "ARTIFACT_READ_CAPABILITY_ID" not in conversation_capabilities
-    assert "await self._artifacts.find_ref(artifact_id)" in exports
-    assert "else await self._current_ref(run, artifact_id)" in exports
 
 
 def test_observation_owners_keep_tool_events_out_of_loop_and_storage():

@@ -165,10 +165,9 @@ def test_terminal_renders_authoritative_saved_path_and_truthful_delivery_failure
                 tool_calls=(
                     ToolCall(
                         id="create",
-                        name="artifact_create",
+                        name="file_write",
                         arguments={
-                            "from": "document",
-                            "format": "txt",
+                            "name": "analysis.txt",
                             "content": "report",
                         },
                     ),

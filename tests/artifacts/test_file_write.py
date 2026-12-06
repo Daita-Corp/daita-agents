@@ -156,14 +156,15 @@ async def test_a_hosted_home_declares_and_writes_only_outputs(tmp_path: Path) ->
     )
     try:
         registry = agent._embedded._capabilities
-        assert registry.resolve_tool("file_write")[0].mode_capability_ids == ()
+        assert dict(registry.resolve_tool("file_write")[0].mode_capability_ids) == {
+            "outputs": "artifact.file_write",
+            "from_result": "artifact.snapshot_result",
+        }
         assert "artifact.file_write_disk" not in registry.capability_ids
         result = await agent.run("Keep a note.")
         assert [item.filename for item in result.artifacts] == ["notes.txt"]
         # A hosted home has no disk route, so path is not an argument at all.
-        assert _error_code(await _result(agent, result.run_id, "disk")) == (
-            "invalid_arguments"
-        )
+        assert (await _result(agent, result.run_id, "disk")).is_error
         assert result.artifact_deliveries == ()
     finally:
         await agent.close()

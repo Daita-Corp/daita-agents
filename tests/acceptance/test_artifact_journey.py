@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from daita import LocalFileAccess, LocalWorkspace
 from tests.artifacts._public_surface_support import (
     Agent,
     FinishReason,
@@ -11,7 +12,6 @@ from tests.artifacts._public_surface_support import (
     _ids,
     _profile,
     _tool,
-    workspace_for,
 )
 
 
@@ -20,27 +20,23 @@ async def test_fake_provider_markdown_vertical_slice_commits_delivers_restarts_a
 ) -> None:
     downloads = tmp_path / "Downloads"
     downloads.mkdir()
+    (tmp_path / "project").mkdir()
+    workspace = LocalWorkspace(tmp_path / "project", access=LocalFileAccess.COMPUTER)
     artifact_id = "artifact-00000000000000000000000000000001"
     provider = MockModelProvider(
         (
             _tool(
                 "create-report",
-                "artifact_create",
+                "file_write",
                 {
-                    "from": "document",
-                    "format": "markdown",
-                    "filename": "report.md",
+                    "name": "report.md",
                     "content": "# Report\r\n\r\nVerified content.\r\n",
                 },
             ),
             _tool(
                 "save-report",
-                "artifact_save_local",
-                {
-                    "artifact_id": artifact_id,
-                    "mode": "create_new",
-                    "destination_id": "default",
-                },
+                "file_write",
+                {"path": str(downloads / "report.md"), "from_output": "report.md"},
             ),
             ModelResponse(
                 finish_reason=FinishReason.STOP, text="Your report is ready."
@@ -48,14 +44,15 @@ async def test_fake_provider_markdown_vertical_slice_commits_delivers_restarts_a
         ),
         provider_id="mock:artifact-vertical",
     )
+    # The agent's own state stays out of the folders file_write may reach.
     agent = await Agent.create(
         "artifact-vertical",
-        root=tmp_path,
+        root=tmp_path / "state",
         model=provider,
         model_profile=_profile(provider),
         id_factory=_ids(),
         downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
+        workspace=workspace,
     )
     try:
         result = await agent.run("Create and download a Markdown report.")
@@ -78,9 +75,9 @@ async def test_fake_provider_markdown_vertical_slice_commits_delivers_restarts_a
 
     reopened = await Agent.open(
         "artifact-vertical",
-        root=tmp_path,
+        root=tmp_path / "state",
         downloads_directory=downloads,
-        workspace=workspace_for(tmp_path),
+        workspace=workspace,
     )
     try:
         assert (await reopened.read_artifact(artifact_id)).content == (

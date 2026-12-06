@@ -65,9 +65,6 @@ USER_MESSAGE = "How many orders are in the shop database? Count them exactly."
 # Every on-demand tool applicable to this fixture's foreground run; loading
 # them renders their code-owned procedure guidance into the next request.
 ON_DEMAND_LOAD = (
-    "artifact_create",
-    "artifact_save_local",
-    "artifact_set_export_location",
     "delivery_inspect",
     "memory_set",
     "python_execute",

@@ -42,6 +42,12 @@ from .controller import (
     TEXT_READ_CAPABILITY_ID,
     TEXT_READ_OUTPUT_KIND,
 )
+from .outputs import (
+    OUTPUT_READ_NOTE,
+    OUTPUT_SEARCH_NOTE,
+    output_read_capability,
+    output_search_capability,
+)
 from .scratch_query import SAVE_AS_RULE, SCRATCH_RESULT_KEYS, ScratchQueries
 from .sql import MAX_SQL_CHARACTERS
 
@@ -277,19 +283,39 @@ def source_file_declarations(
     agent_id: str,
     search_backends: Mapping[str, FileSearchBackend],
     read_backends: Mapping[str, TextReadBackend],
+    *,
+    output_executors: tuple[Executor, ...] = (),
 ) -> SourceFileDeclarations:
-    declarations = source_file_capability_declarations()
+    """Declare file_search and file_read: over folder sources when a backend
+    serves them, and over the agent's own outputs (``name``) when the host
+    passes their executors (outputs.output_executors)."""
+
+    folders = bool(search_backends)
+    declarations = source_file_capability_declarations(
+        folders=folders, outputs=bool(output_executors)
+    )
     return SourceFileDeclarations(
         capabilities=declarations.capabilities,
         executors=(
-            FileSearchExecutor(agent_id, search_backends),
-            TextReadExecutor(agent_id, read_backends),
+            *(
+                (
+                    FileSearchExecutor(agent_id, search_backends),
+                    TextReadExecutor(agent_id, read_backends),
+                )
+                if folders
+                else ()
+            ),
+            *output_executors,
         ),
         tool_views=declarations.tool_views,
     )
 
 
-def source_file_capability_declarations() -> CapabilityDeclarations:
+def source_file_capability_declarations(
+    *, folders: bool = True, outputs: bool = False
+) -> CapabilityDeclarations:
+    if not folders and not outputs:
+        raise ValueError("file tools need folders or outputs")
     search = Capability(
         id=FILE_SEARCH_CAPABILITY_ID,
         description=(
@@ -362,52 +388,112 @@ def source_file_capability_declarations() -> CapabilityDeclarations:
         executor_id=TEXT_READ_EXECUTOR_ID,
         access_mode=AccessMode.READ,
     )
-    views = (
-        ToolView(
-            name=FILE_SEARCH_TOOL_NAME,
-            capability_id=search.id,
-            description=search.description,
-            presentation=ToolPresentation(
-                toolbox_id=ToolboxId.FILES,
-                load_mode=ToolLoadMode.PINNED,
-                text_trust=ToolTextTrust.CODE,
-                summary="Find files in a folder source by path or literal content.",
-                when_to_use=(
-                    "Use to locate a file, search text, or identify the latest match."
-                ),
-                keywords=(
-                    "file",
-                    "find",
-                    "search",
-                    "content",
-                    "latest",
-                    "folder",
-                    "downloads",
-                    "documents",
-                    "desktop",
-                    "project",
-                ),
-            ),
+    search_presentation = ToolPresentation(
+        toolbox_id=ToolboxId.FILES,
+        load_mode=ToolLoadMode.PINNED,
+        text_trust=ToolTextTrust.CODE,
+        summary=(
+            "Find files in a folder source by path or literal content, or your "
+            "saved outputs by name."
+            if folders and outputs
+            else (
+                "Find files in a folder source by path or literal content."
+                if folders
+                else "Find your saved outputs by name or content."
+            )
         ),
-        ToolView(
-            name=TEXT_READ_TOOL_NAME,
-            capability_id=read.id,
-            description=read.description,
-            presentation=ToolPresentation(
-                toolbox_id=ToolboxId.FILES,
-                load_mode=ToolLoadMode.PINNED,
-                text_trust=ToolTextTrust.CODE,
-                summary="Read one bounded chunk from an exact file in a folder source.",
-                when_to_use="Use for file contents, head/tail reads, and chunk continuation.",
-                keywords=("file", "read", "chunk", "head", "tail", "folder"),
-            ),
+        when_to_use=(
+            "Use to locate a file, search text, or identify the latest match."
         ),
+        keywords=(
+            "file",
+            "find",
+            "search",
+            "content",
+            "latest",
+            "folder",
+            "downloads",
+            "documents",
+            "desktop",
+            "project",
+            *(("output", "saved") if outputs else ()),
+        ),
+    )
+    read_presentation = ToolPresentation(
+        toolbox_id=ToolboxId.FILES,
+        load_mode=ToolLoadMode.PINNED,
+        text_trust=ToolTextTrust.CODE,
+        summary=(
+            "Read one bounded chunk from an exact file in a folder source, or one "
+            "of your outputs by name."
+            if folders and outputs
+            else (
+                "Read one bounded chunk from an exact file in a folder source."
+                if folders
+                else "Read one of your saved outputs by name."
+            )
+        ),
+        when_to_use="Use for file contents, head/tail reads, and chunk continuation.",
+        keywords=(
+            "file",
+            "read",
+            "chunk",
+            "head",
+            "tail",
+            "folder",
+            *(("output", "saved") if outputs else ()),
+        ),
+    )
+    output_search = output_search_capability()
+    output_read = output_read_capability()
+
+    def view(
+        name: str,
+        folder: Capability,
+        output: Capability,
+        note: str,
+        presentation: ToolPresentation,
+    ) -> ToolView:
+        if not outputs:
+            return ToolView(name, folder.id, folder.description, presentation)
+        if not folders:
+            return ToolView(name, output.id, output.description, presentation)
+        # A call with name reaches the outputs; without it, a folder source.
+        return ToolView(
+            name=name,
+            capability_id=folder.id,
+            description=folder.description,
+            presentation=presentation,
+            mode_capability_ids=(("source", folder.id), ("output", output.id)),
+            mode_argument="name",
+            mode_by_presence=True,
+            route_notes=((output.id, note),),
+        )
+
+    capabilities = (
+        *((search, read) if folders else ()),
+        *((output_search, output_read) if outputs else ()),
     )
     return CapabilityDeclarations(
         domain_owner_id="data",
-        capabilities=(search, read),
-        executor_ids=(FILE_SEARCH_EXECUTOR_ID, TEXT_READ_EXECUTOR_ID),
-        tool_views=views,
+        capabilities=capabilities,
+        executor_ids=tuple(item.executor_id for item in capabilities),
+        tool_views=(
+            view(
+                FILE_SEARCH_TOOL_NAME,
+                search,
+                output_search,
+                OUTPUT_SEARCH_NOTE,
+                search_presentation,
+            ),
+            view(
+                TEXT_READ_TOOL_NAME,
+                read,
+                output_read,
+                OUTPUT_READ_NOTE,
+                read_presentation,
+            ),
+        ),
     )
 
 
