@@ -27,9 +27,11 @@ second version's link to the first.
   - Outputs as inputs: `data_query` inputs and `python_execute` inputs take
     `{name}` as well as an artifact ID. A `data_query` input may now be an
     XLSX output (`book.xlsx#Sheet`), so a workbook becomes a CSV with
-    `save_as` and a scratchpad export, without rerunning its source. Hosted
-    homes have no scratchpad, so their model can no longer convert a workbook
-    to CSV.
+    `save_as` and a scratchpad export, without rerunning its source.
+  - Exact CSV from a workbook export: `file_write(name="x.csv",
+    from_output="x.xlsx")` converts a Daita workbook export to an exact CSV
+    output, as `artifact_convert` did. It works in every home, hosted
+    included, which has no scratchpad.
   - Saving a copy: `file_write(path=…, from_output=<name>)` copies an output,
     of any type, to a new file on the computer under `file_write`'s approval
     rules. Only a text output may replace an existing file. A session with

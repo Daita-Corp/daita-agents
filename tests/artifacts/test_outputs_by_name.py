@@ -239,3 +239,57 @@ async def test_python_saves_a_workbook_output_and_reads_an_output_by_name(
         assert "42" in str(loaded.output)
     finally:
         await agent.close()
+
+
+async def test_a_hosted_home_turns_a_workbook_export_into_an_exact_csv(
+    tmp_path: Path,
+) -> None:
+    database = _records(tmp_path)
+    model = ToolboxAwareMockModelProvider((), provider_id="mock:hosted-convert")
+    agent = await Agent.create(
+        "hosted-convert",
+        root=tmp_path / "state",
+        hosted=True,
+        model=model,
+        model_profile=_profile(model),
+    )
+    try:
+        source = await agent.attach(SQLiteSource(database))
+        (resource,) = await agent.list_catalog_resources(source_id=source.id)
+        model.replace_script(
+            (
+                _tool(
+                    "export",
+                    "data_query",
+                    {
+                        "source_id": source.id,
+                        "resource_ids": [resource.id],
+                        "sql": "SELECT label, number FROM records ORDER BY number",
+                        "output": "xlsx",
+                        "filename": "records.xlsx",
+                    },
+                ),
+                _tool(
+                    "convert",
+                    "file_write",
+                    {"name": "records.csv", "from_output": "records.xlsx"},
+                ),
+                _tool(
+                    "not-a-csv",
+                    "file_write",
+                    {"name": "records.md", "from_output": "records.xlsx"},
+                ),
+                _stop("converted"),
+            )
+        )
+        result = await agent.run("Export the records as a workbook, then as CSV.")
+        workbook, csv = result.artifacts
+        assert csv.filename == "records.csv"
+        assert csv.provenance.derived_from_artifact_id == workbook.artifact_id
+        content = (await agent.read_artifact(csv.artifact_id)).content
+        assert b"alpha" in content and b"beta" in content
+        assert _error_code(await _result(agent, result.run_id, "not-a-csv")) == (
+            "artifact_invalid_format"
+        )
+    finally:
+        await agent.close()

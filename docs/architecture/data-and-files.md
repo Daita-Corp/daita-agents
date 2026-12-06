@@ -660,7 +660,11 @@ any artifact; evidence and the request set its sensitivity, and the domain sets
 `derived_from_artifact_id` to the newest ready artifact with the same filename
 in the run's conversation (a routine occurrence: its own run), so a name
 written again is a new version. Model-authored artifacts may carry that link;
-they still cannot claim exact-export facts. Any extension is admitted
+they still cannot claim exact-export facts, except one case: with
+`from_output` and a `.csv` name, `artifact.file_write` converts a Daita
+workbook export (`data_query` XLSX, exact source data) to an exact CSV whose
+provenance the domain checks against that workbook before commit. It needs no
+scratchpad, so hosted homes keep the conversion. Any extension is admitted
 (`ANY_EXTENSION` in the policy); the domain checks the media type is the one
 `file_write_media_type` gives the name. With `path`,
 `artifact.file_write_disk` (`CHANGE_INFRASTRUCTURE`, declared only with a

@@ -45,12 +45,15 @@ from ...artifacts.renderers import (
     MAX_TEXT_EDIT_OCCURRENCES,
     MAX_TEXT_EDIT_REPLACEMENT_BYTES,
     MAX_XLSX_BYTES,
+    MAX_XLSX_SECONDS,
     TEXT_EDIT_ALLOWED_EXTENSIONS,
     TEXT_EDIT_MEDIA_TYPES,
     XLSX_ALLOWED_EXTENSIONS,
     XLSX_MEDIA_TYPE,
     apply_bounded_text_edits,
     file_write_media_type,
+    read_exact_xlsx_data,
+    render_exact_csv,
     render_model_file,
     text_edit_media_type,
 )
@@ -149,7 +152,8 @@ FILE_WRITE_DESCRIPTION = (
     "Write a UTF-8 text file of any text extension. With name, a flat filename "
     "like report.md, it is one of your outputs: no approval, delivered with your "
     "answer, and writing the same name again in this conversation makes a new "
-    "version."
+    "version. With from_output (a workbook export like rows.xlsx) instead of "
+    "content and a .csv name, it saves that workbook's rows as an exact CSV."
 )
 _FILE_WRITE_DISK_NOTE = (
     " With path instead of name, it writes that file on the person's computer: "
@@ -558,24 +562,36 @@ class DataExportTabularExecutor:
 
 FILE_WRITE_ARTIFACT_POLICY = ArtifactPolicy(
     allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
-    allowed_authorships=frozenset({ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS}),
+    allowed_authorships=frozenset(
+        {
+            ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+            ArtifactAuthorship.EXACT_SOURCE_DATA,
+        }
+    ),
     allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS,
     artifact_required=True,
     max_artifact_count=1,
-    max_bytes_per_artifact=MAX_DOCUMENT_BYTES,
-    max_total_bytes_per_call=MAX_DOCUMENT_BYTES,
+    # Model text stays bounded by its schema; a converted workbook may be larger.
+    max_bytes_per_artifact=MAX_CSV_BYTES,
+    max_total_bytes_per_call=MAX_CSV_BYTES,
 )
 
 
 class FileWriteExecutor:
-    """Write one text file to the outputs area: an ordinary artifact draft."""
+    """Write one text file to the outputs area: an ordinary artifact draft, or
+    an exact CSV of a Daita workbook export (``from_output``)."""
 
     executor_id = FILE_WRITE_EXECUTOR_ID
 
+    def __init__(self, artifacts: AgentHomeArtifactStore | None = None) -> None:
+        self._artifacts = artifacts
+
     async def execute(self, request: ToolExecution) -> ToolOutput:
         name = request.arguments["name"]
-        content = request.arguments["content"]
         assert isinstance(name, str)
+        if "_artifact_id" in request.arguments:
+            return await self._convert(request, name)
+        content = request.arguments["content"]
         assert isinstance(content, str)
         draft = render_model_file(
             content=content,
@@ -585,6 +601,47 @@ class FileWriteExecutor:
         return ToolOutput(
             kind=FILE_WRITE_OUTPUT_KIND,
             data={"name": draft.suggested_filename, "byte_size": len(draft.content)},
+            artifact=draft,
+        )
+
+    async def _convert(self, request: ToolExecution, name: str) -> ToolOutput:
+        artifact_id = request.arguments["_artifact_id"]
+        assert isinstance(artifact_id, str) and self._artifacts is not None
+        source = await self._artifacts.find_ref(artifact_id)
+        payload = await self._artifacts.read_ref(source)
+        try:
+            async with asyncio.timeout(MAX_XLSX_SECONDS):
+                data = await asyncio.to_thread(read_exact_xlsx_data, payload.content)
+                content = await asyncio.to_thread(
+                    render_exact_csv, data.columns, data.rows
+                )
+        except TimeoutError as error:
+            raise ArtifactError(
+                "artifact_incomplete_export",
+                "The workbook conversion exceeded its execution-time limit.",
+                {"reason": "time_limit"},
+            ) from error
+        parent = source.provenance
+        draft = ArtifactDraft(
+            content=content,
+            suggested_filename=canonical_artifact_filename(
+                name, "text/csv", CSV_ALLOWED_EXTENSIONS
+            ),
+            media_type="text/csv",
+            sensitivity=source.sensitivity,
+            provenance=ArtifactProvenance(
+                authorship=ArtifactAuthorship.EXACT_SOURCE_DATA,
+                derived_from_artifact_id=source.artifact_id,
+                resource_bindings=parent.resource_bindings,
+                sql_fingerprint=parent.sql_fingerprint,
+                parameters_sha256=parent.parameters_sha256,
+                columns=data.columns,
+                row_count=len(data.rows),
+            ),
+        )
+        return ToolOutput(
+            kind=FILE_WRITE_OUTPUT_KIND,
+            data={"name": draft.suggested_filename, "byte_size": len(content)},
             artifact=draft,
         )
 
@@ -994,7 +1051,7 @@ def artifact_declarations(
         capabilities=declarations.capabilities,
         executors=(
             ResultSnapshotExecutor(),
-            FileWriteExecutor(),
+            FileWriteExecutor(artifacts),
             *(
                 (
                     FileEditExecutor(workspace, artifacts, delivery),
@@ -1165,6 +1222,12 @@ def artifact_capability_declarations(
         "maxLength": MAX_DOCUMENT_CHARACTERS,
         "description": "The whole file, as UTF-8 text.",
     }
+    # One schema for both routes: with path it copies, with name it converts.
+    from_output_schema = {
+        **output_name_schema(),
+        "description": "Instead of content: with path, an output to copy there; "
+        "with name, a workbook export like rows.xlsx to save as an exact CSV.",
+    }
     file_write = Capability(
         id=FILE_WRITE_CAPABILITY_ID,
         description=FILE_WRITE_DESCRIPTION,
@@ -1173,8 +1236,9 @@ def artifact_capability_declarations(
             "properties": {
                 "name": name_schema,
                 "content": content_schema,
+                "from_output": from_output_schema,
             },
-            "required": ["name", "content"],
+            "required": ["name"],
             "additionalProperties": False,
         },
         output_kind=FILE_WRITE_OUTPUT_KIND,
@@ -1210,11 +1274,7 @@ def artifact_capability_declarations(
                     ),
                 },
                 "content": content_schema,
-                "from_output": {
-                    **output_name_schema(),
-                    "description": "Instead of content: copy this output, like "
-                    "report.xlsx, to path.",
-                },
+                "from_output": from_output_schema,
                 "overwrite": {
                     "type": "boolean",
                     "description": "Replace an existing file at path.",
@@ -1495,6 +1555,34 @@ class ArtifactCapabilityDomain:
                 request_sensitivity=request_sensitivity,
             )
         del request_sensitivity
+        if capability.id == FILE_WRITE_CAPABILITY_ID:
+            if ("content" in arguments) == ("from_output" in arguments):
+                raise CapabilityInputError(
+                    "invalid_argument_value",
+                    "Give either content or from_output.",
+                )
+            if "from_output" not in arguments:
+                return arguments
+            source_name = cast(str, arguments["from_output"])
+            source = await self._artifacts.find_output(source_name, run)
+            if source is None:
+                raise CapabilityInputError(
+                    "artifact_missing",
+                    f"No output named {source_name} in this conversation.",
+                    {"name": source_name},
+                )
+            if not _exact_workbook(source) or not cast(
+                str, arguments["name"]
+            ).lower().endswith(".csv"):
+                raise CapabilityInputError(
+                    "artifact_invalid_format",
+                    "from_output turns a workbook export from data_query into a "
+                    ".csv output; write other files with content.",
+                    {"media_type": source.media_type},
+                )
+            return FrozenJsonObject.from_mapping(
+                {**arguments.to_dict(), "_artifact_id": source.artifact_id}
+            )
         if capability.id == FILE_WRITE_DISK_CAPABILITY_ID:
             # Every local run may write; approval follows the run's own rule, so
             # only a new file in Downloads or an export folder runs unattended.
@@ -1603,6 +1691,32 @@ class ArtifactCapabilityDomain:
                         "Permission to read an input table was revoked.",
                     )
         return validated
+
+    async def _bind_conversion(
+        self, arguments: Mapping[str, object], draft: ArtifactDraft
+    ) -> ArtifactDraft:
+        """Check a converted CSV against the exact workbook it came from."""
+
+        artifact_id = arguments.get("_artifact_id")
+        if not isinstance(artifact_id, str):
+            raise ToolOutputValidationError("workbook conversion source is unavailable")
+        source = await self._artifacts.find_ref(artifact_id)
+        provenance, parent = draft.provenance, source.provenance
+        if (
+            not _exact_workbook(source)
+            or provenance.derived_from_artifact_id != source.artifact_id
+            or provenance.resource_bindings != parent.resource_bindings
+            or provenance.sql_fingerprint != parent.sql_fingerprint
+            or provenance.parameters_sha256 != parent.parameters_sha256
+            or provenance.columns != parent.columns
+            or provenance.row_count != parent.row_count
+            or draft.sensitivity is not source.sensitivity
+            or draft.media_type != "text/csv"
+        ):
+            raise ToolOutputValidationError(
+                "workbook conversion differs from its verified source"
+            )
+        return draft
 
     async def _validated_current_run_evidence(
         self,
@@ -2182,6 +2296,19 @@ class ArtifactCapabilityDomain:
                     "result snapshot summary differs from its execution provenance"
                 )
             return
+        if (
+            capability.id == FILE_WRITE_CAPABILITY_ID
+            and draft.provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA
+        ):
+            if (
+                output.data.get("name") != draft.suggested_filename
+                or output.data.get("byte_size") != len(draft.content)
+                or draft.media_type != "text/csv"
+            ):
+                raise ToolOutputValidationError(
+                    "written file summary differs from its artifact"
+                )
+            return
         if draft.provenance.authorship is not ArtifactAuthorship.EXACT_SOURCE_DATA:
             if capability.id == FILE_WRITE_CAPABILITY_ID and (
                 output.data.get("name") != draft.suggested_filename
@@ -2238,6 +2365,8 @@ class ArtifactCapabilityDomain:
                 )
             return draft
         if provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA:
+            if capability.id == FILE_WRITE_CAPABILITY_ID:
+                return await self._bind_conversion(arguments, draft)
             raise ToolOutputValidationError(
                 "exact-source artifact came from a non-export capability"
             )
@@ -2303,6 +2432,16 @@ class ArtifactCapabilityDomain:
                 derived_from_artifact_id=derived_from,
             ),
         )
+
+
+def _exact_workbook(ref: ArtifactRef) -> bool:
+    """A Daita-made exact workbook export, the one kind from_output converts."""
+
+    return (
+        ref.media_type == XLSX_MEDIA_TYPE
+        and ref.capability_id == DATA_EXPORT_TABULAR_CAPABILITY_ID
+        and ref.provenance.authorship is ArtifactAuthorship.EXACT_SOURCE_DATA
+    )
 
 
 def _resolved_sensitivity(values: tuple[Sensitivity, ...]) -> Sensitivity:

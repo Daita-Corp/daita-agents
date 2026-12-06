@@ -22,6 +22,10 @@ The model makes artifacts (its outputs) with ordinary tools:
   they came from. A CSV, Parquet or XLSX output can come back into a join as an
   input `{alias, name}` (`book.xlsx#Sheet` picks a sheet), so a workbook
   becomes a CSV with `save_as` and an export, without rerunning its source.
+- `file_write(name="x.csv", from_output="x.xlsx")` converts a workbook
+  exported by `data_query` to an exact CSV output, in every home, hosted
+  included. Its provenance is the workbook's exact source data; any other
+  output is refused.
 - `file_write(name=…, content=…)` writes model-authored text of any text
   extension (Markdown, CSV, HTML, …) as an output. The runtime records the
   preceding successful reads of the run as its evidence, inherits their

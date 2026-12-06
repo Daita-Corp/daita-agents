@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:ad419711118c284f45bfacc3cd8c3a3eb0a3849e0af3ed87d3e02eae6f392d8d",
+  "surface_digest": "sha256:a24065d384e9d5ac0eaa8959a5468f5ba79dc6048e1aa0438161f2359e95a30c",
   "recorded_on": "2026-12-06",
   "billing": "subscription",
   "cases": {
@@ -23,7 +23,7 @@
     "tests/live/mcp/test_actions.py::test_live_research_and_honest_action_evidence[openai:gpt-5.6-terra-0-success]": "passed",
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",
-    "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed_on_rerun",
+    "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_is_reported_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",
