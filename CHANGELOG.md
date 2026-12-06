@@ -18,8 +18,16 @@ second version's link to the first.
   - Text, Markdown, CSV and HTML outputs: `file_write(name=…)`. An exact JSON
     copy of one tool result: `file_write(from_result=r3, name?)`, with the
     same result binding as before.
-  - XLSX outputs: `python_execute` saves `.xlsx` files, validated read-only
-    through defusedxml with bounded size, rows and columns.
+  - XLSX outputs: `file_write(name="totals.xlsx", content=<CSV>)` makes a
+    model-authored workbook (Data and Provenance sheets) in every home, hosted
+    included, as `artifact_create` did; plain numbers become numbers and no
+    cell is a formula. A text write to an `.xlsx` path is refused: write the
+    output, then copy it with `from_output`. `python_execute` also saves
+    `.xlsx` files, validated read-only through defusedxml with bounded size,
+    rows and columns.
+  - `data_query` mentions `output=csv|xlsx|arrow` only in runs that admit
+    exports; a run with no exportable source no longer reads it and then
+    meets a refusal.
   - Finding and reading outputs: `file_search(name="*.csv", query?)` and
     `file_read(name=…)` cover the conversation's outputs (a routine
     occurrence's, in a routine). A name means the newest output with that

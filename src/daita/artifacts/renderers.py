@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import csv
 import math
 import mimetypes
 import re
@@ -16,7 +17,7 @@ from decimal import Decimal
 from functools import cache
 from hashlib import sha256
 from importlib import import_module
-from io import BytesIO
+from io import BytesIO, StringIO
 from typing import Any, NoReturn, cast
 from uuid import UUID
 from xml.etree import ElementTree
@@ -510,6 +511,77 @@ def render_model_file(
             evidence_call_ids=evidence_call_ids,
         ),
     )
+
+
+_CSV_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,14})")
+_CSV_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,15}")
+
+
+def render_model_workbook(
+    *,
+    content: str,
+    filename: str,
+    evidence_call_ids: tuple[str, ...],
+    created_at: datetime,
+) -> ArtifactDraft:
+    """Render model-written CSV text as one workbook: a header row, then rows.
+
+    Plain integers and decimals become numbers and empty cells blanks; every
+    other cell stays literal text, so nothing is evaluated as a formula.
+    """
+
+    table = list(csv.reader(StringIO(content)))
+    if not table:
+        raise ArtifactError(
+            "artifact_unsupported_value",
+            "A workbook needs CSV content with a header row.",
+            {"reason": "missing_columns"},
+        )
+    columns = _validated_tabular_columns(
+        tuple(table[0]), MAX_XLSX_COLUMNS, format_name="workbook"
+    )
+    rows: list[tuple[object, ...]] = []
+    for row_index, row in enumerate(table[1:]):
+        if len(row) != len(columns):
+            raise ArtifactError(
+                "artifact_unsupported_value",
+                "A CSV row has a different number of cells than the header.",
+                {
+                    "row_index": row_index,
+                    "reason": "row_shape",
+                    "expected_columns": len(columns),
+                    "observed_columns": len(row),
+                },
+            )
+        rows.append(tuple(_csv_cell(value) for value in row))
+    return ArtifactDraft(
+        content=render_exact_xlsx(
+            columns,
+            rows,
+            provenance=_ModelXlsxProvenance(
+                evidence_call_ids=evidence_call_ids, created_at=created_at
+            ),
+        ),
+        suggested_filename=canonical_artifact_filename(
+            filename, XLSX_MEDIA_TYPE, XLSX_ALLOWED_EXTENSIONS
+        ),
+        media_type=XLSX_MEDIA_TYPE,
+        sensitivity=Sensitivity.INTERNAL,
+        provenance=ArtifactProvenance(
+            authorship=ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
+            evidence_call_ids=evidence_call_ids,
+        ),
+    )
+
+
+def _csv_cell(value: str) -> object:
+    if value == "":
+        return None
+    if _CSV_INTEGER.fullmatch(value):
+        return int(value)
+    if _CSV_DECIMAL.fullmatch(value):
+        return float(value)
+    return value
 
 
 def _valid_utf8(value: str) -> bool:
@@ -1017,8 +1089,7 @@ class _ModelXlsxProvenance:
     def __post_init__(self) -> None:
         evidence = tuple(self.evidence_call_ids)
         if (
-            not evidence
-            or len(evidence) > 16
+            len(evidence) > 16
             or len(evidence) != len(set(evidence))
             or any(
                 not isinstance(item, str)
@@ -2084,5 +2155,6 @@ __all__ = [
     "XLSX_MEDIA_TYPE",
     "render_exact_csv",
     "render_exact_xlsx",
+    "render_model_workbook",
     "verify_exact_xlsx",
 ]

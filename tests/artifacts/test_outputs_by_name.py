@@ -293,3 +293,82 @@ async def test_a_hosted_home_turns_a_workbook_export_into_an_exact_csv(
         )
     finally:
         await agent.close()
+
+
+async def test_file_write_makes_a_workbook_from_csv_content_in_a_hosted_home(
+    tmp_path: Path,
+) -> None:
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool(
+                "book",
+                "file_write",
+                {
+                    "name": "totals.xlsx",
+                    "content": "region,total\nNorth,10\nSouth,20\n",
+                },
+            ),
+            _tool("read", "file_read", {"name": "totals.xlsx"}),
+            _stop("made"),
+        ),
+        provider_id="mock:hosted-workbook",
+    )
+    agent = await Agent.create(
+        "hosted-workbook",
+        root=tmp_path,
+        hosted=True,
+        model=model,
+        model_profile=_profile(model),
+    )
+    try:
+        result = await agent.run("Make totals.xlsx with North 10 and South 20.")
+        (book,) = result.artifacts
+        assert (book.filename, book.media_type) == ("totals.xlsx", XLSX_MEDIA_TYPE)
+        read = _data(await _result(agent, result.run_id, "read"))
+        assert read["rows"] == (("North", 10), ("South", 20))
+    finally:
+        await agent.close()
+
+
+async def test_text_content_is_never_written_to_a_workbook_path(tmp_path: Path) -> None:
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool(
+                "disk",
+                "file_write",
+                {"path": "totals.xlsx", "content": "region,total\nNorth,10\n"},
+            ),
+            _stop("refused"),
+        ),
+        provider_id="mock:workbook-path",
+    )
+    agent = await _agent(tmp_path, model)
+    try:
+        result = await agent.run("Save totals.xlsx here.")
+        assert _error_code(await _result(agent, result.run_id, "disk")) == (
+            "artifact_invalid_format"
+        )
+        assert not (tmp_path / "project" / "totals.xlsx").exists()
+    finally:
+        await agent.close()
+
+
+async def test_data_query_offers_file_exports_only_when_the_run_has_them(
+    tmp_path: Path,
+) -> None:
+    def exports_offered(model: ToolboxAwareMockModelProvider) -> bool:
+        (data_query,) = (t for t in model.requests[-1].tools if t.name == "data_query")
+        return "output=" in data_query.description
+
+    model = ToolboxAwareMockModelProvider(
+        (_stop("none"), _stop("some")), provider_id="mock:export-note"
+    )
+    agent = await _agent(tmp_path, model)
+    try:
+        await agent.run("Anything to export?")
+        assert not exports_offered(model)
+        await agent.attach(SQLiteSource(_records(tmp_path)))
+        await agent.run("Anything to export now?")
+        assert exports_offered(model)
+    finally:
+        await agent.close()

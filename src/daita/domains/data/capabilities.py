@@ -177,15 +177,13 @@ _DATA_QUERY_SCRATCHPAD = (
 )
 
 
-def _data_query_description(file_outputs: tuple[str, ...]) -> str:
-    file_output = (
+def _data_query_export_note(file_outputs: tuple[str, ...]) -> str:
+    # A route note, so a run that withholds exports is never told about them.
+    return (
         f" output={'|'.join(file_outputs)} exports one sql in full as a file "
         f"({MAX_CSV_ROWS:,} rows, {MAX_CSV_SECONDS:.0f}s), no rows; to save "
         "rows already shown in full, use file_write."
-        if file_outputs
-        else ""
     )
-    return DATA_QUERY_DESCRIPTION + file_output + _DATA_QUERY_USAGE
 
 
 RELATIONAL_WRITE_DESCRIPTION = (
@@ -1960,7 +1958,8 @@ def _query_declarations(
     view = ToolView(
         name=DATA_QUERY_TOOL_NAME,
         capability_id=capability.id,
-        description=_data_query_description(file_outputs)
+        description=DATA_QUERY_DESCRIPTION
+        + _DATA_QUERY_USAGE
         + (_DATA_QUERY_SCRATCHPAD if scratchpad and not routed else ""),
         presentation=presentation,
         mode_capability_ids=routes if routed else (),
@@ -1968,6 +1967,16 @@ def _query_declarations(
         default_mode="rows" if routed else None,
         presence_modes=presence_modes,
         route_notes=(
+            *(
+                (
+                    (
+                        cast(str, file_capability_id),
+                        _data_query_export_note(file_outputs),
+                    ),
+                )
+                if file_outputs
+                else ()
+            ),
             # The scratchpad belongs to every route; its note rides the rows one.
             *(
                 ((capability.id, _DATA_QUERY_SCRATCHPAD),)

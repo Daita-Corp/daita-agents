@@ -30,7 +30,11 @@ The model makes artifacts (its outputs) with ordinary tools:
   extension (Markdown, CSV, HTML, …) as an output. The runtime records the
   preceding successful reads of the run as its evidence, inherits their
   highest sensitivity, and keeps exact relational resource bindings. Writing
-  the same name again makes a new version.
+  the same name again makes a new version. A `.xlsx` name takes CSV content,
+  header row first, and makes a model-authored workbook with Data and
+  Provenance sheets: plain integers and decimals become numbers, empty cells
+  blanks, everything else literal text, never a formula. This works in every
+  home, hosted included.
 - `file_write(from_result=r3, name?)` saves an exact canonical JSON copy of
   one validated structured tool result rather than model-authored analysis.
 - `python_execute` saves files it makes (charts, CSV, Parquet, XLSX

@@ -340,7 +340,11 @@ extensions, no outside files):
 - `source=scratchpad` runs one DuckDB SELECT over the area's tables and the
   `scratch_tables` relation (name, row count, columns, read time, sources),
   with `output=csv|xlsx|arrow` exporting the result as an exact artifact.
-  `scratchpad` is a reserved source name.
+  `scratchpad` is a reserved source name. Exports are withheld while no
+  attached source supports them, and the sentence describing `output` is a
+  note on the export route, so such a run is never told about them.
+  Scratchpad SQL cannot introduce values, so an export is never a table the
+  model typed; `file_write` with a `.xlsx` name makes that workbook instead.
 - A combined input `{alias, artifact_id}` reads a CSV or Parquet artifact, and
   the combining SQL may also read scratch tables, so one input is enough. A
   folder input's `sql` defaults to `SELECT * FROM data`. An input too large
@@ -666,7 +670,10 @@ workbook export (`data_query` XLSX, exact source data) to an exact CSV whose
 provenance the domain checks against that workbook before commit. It needs no
 scratchpad, so hosted homes keep the conversion. Any extension is admitted
 (`ANY_EXTENSION` in the policy); the domain checks the media type is the one
-`file_write_media_type` gives the name. With `path`,
+`file_write_media_type` gives the name, except a `.xlsx` name, whose CSV
+content `render_model_workbook` renders as a model-authored workbook through
+the same literal-only writer as exact exports. The disk route refuses text
+content for an `.xlsx` path. With `path`,
 `artifact.file_write_disk` (`CHANGE_INFRASTRUCTURE`, declared only with a
 workspace, so never hosted) takes `content` or `from_output`, the name of an
 output to copy byte for byte with its own sensitivity and provenance (only a

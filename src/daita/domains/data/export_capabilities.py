@@ -55,6 +55,7 @@ from ...artifacts.renderers import (
     read_exact_xlsx_data,
     render_exact_csv,
     render_model_file,
+    render_model_workbook,
     text_edit_media_type,
 )
 from ...artifacts.result_snapshot import (
@@ -152,8 +153,9 @@ FILE_WRITE_DESCRIPTION = (
     "Write a UTF-8 text file of any text extension. With name, a flat filename "
     "like report.md, it is one of your outputs: no approval, delivered with your "
     "answer, and writing the same name again in this conversation makes a new "
-    "version. With from_output (a workbook export like rows.xlsx) instead of "
-    "content and a .csv name, it saves that workbook's rows as an exact CSV."
+    "version. A .xlsx name takes CSV content (header row first) and makes an "
+    "Excel workbook. With from_output (a workbook export like rows.xlsx) instead "
+    "of content and a .csv name, it saves that workbook's rows as an exact CSV."
 )
 _FILE_WRITE_DISK_NOTE = (
     " With path instead of name, it writes that file on the person's computer: "
@@ -561,14 +563,14 @@ class DataExportTabularExecutor:
 
 
 FILE_WRITE_ARTIFACT_POLICY = ArtifactPolicy(
-    allowed_media_types=TEXT_EDIT_MEDIA_TYPES,
+    allowed_media_types=TEXT_EDIT_MEDIA_TYPES | {XLSX_MEDIA_TYPE},
     allowed_authorships=frozenset(
         {
             ArtifactAuthorship.MODEL_AUTHORED_ANALYSIS,
             ArtifactAuthorship.EXACT_SOURCE_DATA,
         }
     ),
-    allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS,
+    allowed_extensions=FILE_WRITE_ALLOWED_EXTENSIONS + XLSX_ALLOWED_EXTENSIONS,
     artifact_required=True,
     max_artifact_count=1,
     # Model text stays bounded by its schema; a converted workbook may be larger.
@@ -583,8 +585,13 @@ class FileWriteExecutor:
 
     executor_id = FILE_WRITE_EXECUTOR_ID
 
-    def __init__(self, artifacts: AgentHomeArtifactStore | None = None) -> None:
+    def __init__(
+        self,
+        artifacts: AgentHomeArtifactStore | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self._artifacts = artifacts
+        self._clock = clock
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
         name = request.arguments["name"]
@@ -593,10 +600,19 @@ class FileWriteExecutor:
             return await self._convert(request, name)
         content = request.arguments["content"]
         assert isinstance(content, str)
-        draft = render_model_file(
-            content=content,
-            filename=name,
-            evidence_call_ids=request.provenance.evidence_call_ids,
+        draft = (
+            render_model_workbook(
+                content=content,
+                filename=name,
+                evidence_call_ids=request.provenance.evidence_call_ids,
+                created_at=self._clock(),
+            )
+            if _workbook_name(name)
+            else render_model_file(
+                content=content,
+                filename=name,
+                evidence_call_ids=request.provenance.evidence_call_ids,
+            )
         )
         return ToolOutput(
             kind=FILE_WRITE_OUTPUT_KIND,
@@ -1043,7 +1059,6 @@ def artifact_declarations(
     workspace: LocalWorkspaceBackend | None,
     clock: Callable[[], datetime],
 ) -> ArtifactCapabilityDeclarations:
-    del clock
     declarations = artifact_capability_declarations(
         include_local_edit=workspace is not None and delivery is not None,
     )
@@ -1051,7 +1066,7 @@ def artifact_declarations(
         capabilities=declarations.capabilities,
         executors=(
             ResultSnapshotExecutor(),
-            FileWriteExecutor(artifacts),
+            FileWriteExecutor(artifacts, clock),
             *(
                 (
                     FileEditExecutor(workspace, artifacts, delivery),
@@ -1595,6 +1610,12 @@ class ArtifactCapabilityDomain:
                 raise CapabilityInputError(
                     "invalid_argument_value",
                     "Give either content or from_output.",
+                )
+            if "content" in arguments and _workbook_name(cast(str, arguments["path"])):
+                raise CapabilityInputError(
+                    "artifact_invalid_format",
+                    "Text content cannot be a workbook on disk; write it as an "
+                    "output with name, then copy it here with from_output.",
                 )
             if "from_output" in arguments:
                 name = cast(str, arguments["from_output"])
@@ -2313,7 +2334,12 @@ class ArtifactCapabilityDomain:
             if capability.id == FILE_WRITE_CAPABILITY_ID and (
                 output.data.get("name") != draft.suggested_filename
                 or output.data.get("byte_size") != len(draft.content)
-                or draft.media_type != file_write_media_type(draft.suggested_filename)
+                or draft.media_type
+                != (
+                    XLSX_MEDIA_TYPE
+                    if _workbook_name(draft.suggested_filename)
+                    else file_write_media_type(draft.suggested_filename)
+                )
             ):
                 raise ToolOutputValidationError(
                     "written file summary differs from its artifact"
@@ -2432,6 +2458,12 @@ class ArtifactCapabilityDomain:
                 derived_from_artifact_id=derived_from,
             ),
         )
+
+
+def _workbook_name(name: str) -> bool:
+    """A written output named .xlsx is a workbook made from CSV content."""
+
+    return name.lower().endswith(".xlsx")
 
 
 def _exact_workbook(ref: ArtifactRef) -> bool:
