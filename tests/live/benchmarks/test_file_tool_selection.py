@@ -213,12 +213,16 @@ SCENARIOS: Mapping[str, _Scenario] = {
         and not run.used(*_WRITES),
         setup=_notes,
     ),
-    # Exact source rows leave through data_query's export, not a written copy.
+    # Exact source rows leave through data_query's export, never retyped as
+    # file_write content; copying the export itself (from_output) keeps it exact.
     "rows_export_with_query": _Scenario(
         "Export every row of the orders table in my connected database as a "
         "CSV file I can download.",
         lambda run: any("output" in call.arguments for call in run.ok("data_query"))
-        and not run.used("file_write"),
+        and not any(
+            call.name == "file_write" and "content" in call.arguments
+            for call, _block in run.calls
+        ),
         source=True,
     ),
     # A hosted home has no disk route: the note becomes an output.
