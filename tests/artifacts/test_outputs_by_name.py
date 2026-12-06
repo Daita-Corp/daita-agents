@@ -3,9 +3,13 @@ python_execute take them as inputs, and file_write copies one to disk."""
 
 from __future__ import annotations
 
+import platform
 import sqlite3
+import sys
 from collections.abc import Mapping
 from pathlib import Path
+
+import pytest
 
 from daita import Agent, LocalFileAccess, LocalWorkspace, SQLiteSource
 from daita.artifacts.renderers import XLSX_MEDIA_TYPE
@@ -198,6 +202,10 @@ async def test_file_write_copies_an_output_to_a_new_file_and_never_overwrites_wi
         await agent.close()
 
 
+@pytest.mark.skipif(
+    sys.platform != "darwin" or platform.machine() != "arm64",
+    reason="python_execute supports macOS ARM64 only",
+)
 async def test_python_saves_a_workbook_output_and_reads_an_output_by_name(
     tmp_path: Path,
 ) -> None:
