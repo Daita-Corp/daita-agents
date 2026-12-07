@@ -59,6 +59,8 @@ JOB_INBOX_SENSITIVITY = ModelSensitivity.RESTRICTED
 _LIMIT_QUESTION = "The job reached its limits. Raise them and continue?"
 _CONFLICT_RETRIES = 8
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Separates a job's objective from the conversation context it started with.
+JOB_CONTEXT_HEADING = "\n\nContext from the conversation that started this job:\n"
 _OPEN_ITEMS = frozenset({ChecklistStatus.PENDING, ChecklistStatus.IN_PROGRESS})
 
 
@@ -144,12 +146,22 @@ class JobOwner:
         sources: Iterable[str] = (),
         refs: ScopeRefs | None = None,
         within: frozenset[str] | None = None,
+        context: str = "",
     ) -> Job:
-        """Start a job; ``within`` is the scope of the run asking, when one is."""
+        """Start a job; ``within`` is the scope of the run asking, when one is.
+
+        ``context`` is what the conversation settled, written by the model
+        that started the job. It is kept after the objective, inside the
+        objective's bound, so every run of the job reads it.
+        """
 
         text = clean_text(objective, MAX_OBJECTIVE_CHARACTERS, lines=True)
         if not text:
             raise JobError("job_objective_required", "A job needs an objective.")
+        room = MAX_OBJECTIVE_CHARACTERS - len(text) - len(JOB_CONTEXT_HEADING)
+        background = clean_text(context, max(room, 0), lines=True) if room > 1 else ""
+        if background:
+            text += JOB_CONTEXT_HEADING + background
         source_ids = await self.resolve_sources(tuple(sources), refs, within=within)
         if not source_ids and within is not None:
             # A job naming no source reads every current one, unless the run
@@ -182,6 +194,15 @@ class JobOwner:
         admitted = await self._store.admit_job(job)
         self._notify()
         return admitted
+
+    async def source_names(self, source_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """Display names of current sources, in ``source_ids`` order."""
+
+        names = {
+            item.id: item.display_name
+            for item in await self._store.list_sources(self.agent_id)
+        }
+        return tuple(names.get(source_id, source_id) for source_id in source_ids)
 
     async def resolve_sources(
         self,
@@ -707,4 +728,4 @@ def _done_delivery(
     )
 
 
-__all__ = ["JOB_INBOX_SENSITIVITY", "JobOwner", "JobStore"]
+__all__ = ["JOB_CONTEXT_HEADING", "JOB_INBOX_SENSITIVITY", "JobOwner", "JobStore"]

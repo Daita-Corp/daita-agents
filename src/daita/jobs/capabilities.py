@@ -27,6 +27,7 @@ from ..capabilities import (
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
 from ..loop.models import USER_ORIGINS, RunInput, RunOrigin
+from ..run_modes import JOB_RUN_LIMIT, MODE_POLICIES, RunMode
 from ..scope import scope_refs
 from .models import (
     LIVE_JOB_STATES,
@@ -47,6 +48,7 @@ from .models import (
     clean_text,
 )
 from .owner import JobOwner
+from .supervisor import job_title
 
 if TYPE_CHECKING:
     from .supervisor import JobSupervisor
@@ -67,6 +69,7 @@ JOB_CANCEL_CAPABILITY_ID = "jobs.cancel"
 CHECKLIST_WRITE_CAPABILITY_ID = "job_runs.checklist_write"
 DELEGATE_CAPABILITY_ID = "job_runs.delegate"
 ASK_USER_CAPABILITY_ID = "job_runs.ask_user"
+_JOB_RUN_MINUTES = round((MODE_POLICIES[RunMode.JOB].run_seconds or 0) / 60)
 _ITEM_ID_SCHEMA = {
     "type": "string",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$",
@@ -175,7 +178,9 @@ class JobStartExecutor(_Executor):
             )
         objective = request.arguments["objective"]
         sources = request.arguments.get("sources", ())
+        context = request.arguments.get("context", "")
         assert isinstance(objective, str) and isinstance(sources, tuple)
+        assert isinstance(context, str)
         job = await self._owner.start(
             objective,
             conversation_id=request.conversation_id,
@@ -186,12 +191,26 @@ class JobStartExecutor(_Executor):
                 if request.source_scope is None
                 else request.source_scope.source_ids
             ),
+            context=context,
         )
         return _output(
             "job.started",
             {
                 "job_id": job.job_id,
                 "state": job.state.value,
+                "objective": job_title(job),
+                "sources": (
+                    await self._owner.source_names(job.source_ids)
+                    if job.source_ids
+                    else "every current source"
+                ),
+                "limits": {
+                    "runs": job.run_limit,
+                    "tokens": job.token_limit,
+                    "minutes_per_run": _JOB_RUN_MINUTES,
+                },
+                "cancel": "job_cancel with this job_id, or cancel it on the "
+                "Work board.",
                 "note": "The job runs in the background and shows on the Work "
                 "board; its result arrives in this conversation's Inbox.",
             },
@@ -534,7 +553,13 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
 
     start = _capability(
         JOB_START_CAPABILITY_ID,
-        "Start a background job that keeps working on an objective in the host.",
+        "Start a background job that keeps working on an objective in the host. "
+        "The job sees none of this conversation, so put what was discussed and "
+        "decided (scope, definitions, constraints, findings so far) in context; "
+        "objective and context together keep at most "
+        f"{MAX_OBJECTIVE_CHARACTERS:,} characters. A job runs at most "
+        f"{JOB_RUN_LIMIT} runs of {_JOB_RUN_MINUTES} minutes each. Tell the person "
+        "the job's objective, sources and limits and how to cancel it.",
         {
             "type": "object",
             "properties": {
@@ -542,6 +567,10 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_OBJECTIVE_CHARACTERS,
+                },
+                "context": {
+                    "type": "string",
+                    "maxLength": MAX_DELEGATION_CONTEXT_CHARACTERS,
                 },
                 "sources": _SOURCES_SCHEMA,
             },
