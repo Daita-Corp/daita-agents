@@ -60,7 +60,7 @@ NOW = datetime(2026, 7, 22, tzinfo=UTC)
 EAGER_LIMITS = LoopLimits()
 
 
-def _profile(provider: MockModelProvider, *, context: int = 24_000) -> ModelProfile:
+def _profile(provider: MockModelProvider, *, context: int = 32_000) -> ModelProfile:
     return ModelProfile(
         id=provider.provider_id,
         context_window_tokens=context,
@@ -548,6 +548,7 @@ async def test_skill_view_is_fixed_and_projected_without_sources(tmp_path):
             "file_search",
             "file_write",
             "job_list",
+            "job_start",
             "routine_list",
             SKILL_VIEW_TOOL_NAME,
             "toolbox_inspect",
@@ -786,6 +787,7 @@ async def test_skill_claims_cannot_project_tools_or_bypass_runtime_validation(tm
             "file_search",
             "file_write",
             "job_list",
+            "job_start",
             "routine_list",
             "skill_view",
             "toolbox_inspect",

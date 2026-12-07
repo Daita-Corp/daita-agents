@@ -46,6 +46,7 @@ from ..routines.models import (
     RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
+    routine_subrun_conversation,
 )
 from ..routines.schedule import (
     first_slot,
@@ -229,6 +230,47 @@ def _insert_routine_occurrence(
 
 
 # Cost-estimate codes that mean "no price", never "unknown token usage".
+def _subrun_charges(
+    connection: SQLConnection,
+    agent_id: str,
+    occurrence_id: str,
+    scope: ExecutionScope,
+) -> tuple[int, Decimal]:
+    """What an occurrence's sub-runs used; unknown usage is charged their limits."""
+
+    prefix = routine_subrun_conversation(occurrence_id, "")
+    rows = connection.execute(
+        "SELECT result FROM runs WHERE agent_id = ? AND conversation_id >= ? "
+        "AND conversation_id < ?",
+        (agent_id, prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)),
+    ).fetchall()
+    tokens, cost = 0, Decimal("0")
+    cost_limit = scope.per_run_max_cost_usd or Decimal("0")
+    for (data,) in rows:
+        if data is None:
+            tokens, cost = tokens + scope.per_run_max_tokens, cost + cost_limit
+            continue
+        usage = decode_loop_exit(data).usage
+        estimate = usage.cost_estimate
+        known = (
+            estimate.status is CostEstimateStatus.COMPLETE
+            or estimate.code == "no_model_attempts"
+            or (
+                scope.per_run_max_cost_usd is None
+                and estimate.code in _UNPRICED_COST_CODES
+                and usage.total_tokens > 0
+            )
+        )
+        amount = estimate.amount_usd or Decimal("0")
+        tokens += (
+            usage.total_tokens
+            if known
+            else max(usage.total_tokens, scope.per_run_max_tokens)
+        )
+        cost += amount if known else max(amount, cost_limit)
+    return tokens, cost
+
+
 _UNPRICED_COST_CODES = frozenset(
     {"subscription_billing", "pricing_schedule_unavailable", "pricing_rate_unavailable"}
 )
@@ -1055,6 +1097,13 @@ def finalize_occurrence(
                 contract_failure_code or "routine_run_budget_exceeded"
             )
             successful = False
+        # Sub-runs the occurrence delegated count toward its spend; each was
+        # bounded by its own run limits.
+        subrun_tokens, subrun_cost = _subrun_charges(
+            connection, agent_id, current.occurrence_id, scope
+        )
+        charged_tokens += subrun_tokens
+        charged_cost += subrun_cost
         # Authenticate committed partial artifacts even when a different
         # required action failed. Minimum counts decide completion only.
         try:

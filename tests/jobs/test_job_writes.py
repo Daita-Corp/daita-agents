@@ -233,6 +233,8 @@ async def test_a_subrun_write_is_refused_and_the_subrun_reports_it(
             agent, job.job_id, in_state(JobState.DONE), model=model
         )
         assert [item.state for item in done.delegations] == [DelegationState.DONE]
+        # Code names the refused tool in the summary, whatever the child wrote.
+        assert "data_write" in (done.delegations[0].summary or "")
         assert asked == [] and db.inserts() == 0
         assert await agent.list_effects() == ()
     finally:

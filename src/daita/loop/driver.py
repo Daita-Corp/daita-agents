@@ -274,6 +274,26 @@ class InMemoryTranscriptStore:
             messages=(*current.messages, message),
         )
 
+    async def amend_note_at(
+        self,
+        run_id: str,
+        position: int,
+        message: CanonicalMessage,
+    ) -> None:
+        try:
+            current = self._transcripts[run_id]
+        except KeyError as error:
+            raise KeyError(f"unknown run: {run_id}") from error
+        if run_id in self._results:
+            raise ValueError(f"run is already terminal: {run_id}")
+        if position != len(current.messages) - 1:
+            raise ValueError("only a run's last message can be amended")
+        if replace(current.messages[position], run_note=message.run_note) != message:
+            raise ValueError("an amendment may change only the run note")
+        self._transcripts[run_id] = Transcript(
+            run=current.run, messages=(*current.messages[:-1], message)
+        )
+
     async def finish(self, result: LoopExit) -> None:
         if result.run_id not in self._transcripts:
             raise KeyError(f"unknown run: {result.run_id}")
@@ -650,6 +670,7 @@ class AgentLoop:
         )
 
         policy = MODE_POLICIES[run.mode]
+        background = session.options.background
         bounds: _StepBounds | None = None
         time_warned = False
 
@@ -902,6 +923,43 @@ class AgentLoop:
                         final_text=response.text,
                     )
 
+                if (
+                    background is not None
+                    and response.finish_reason is FinishReason.STOP
+                    and background.outstanding
+                    and messages[-1].role is MessageRole.TOOL
+                ):
+                    # The run does not end while sub-runs it started are
+                    # working: it waits for them within its own deadline,
+                    # then continues with their results on the last tool
+                    # result. This reply is not kept; its usage is.
+                    try:
+                        await asyncio.wait_for(
+                            background.settle(),
+                            max(
+                                0.0, bounds.total() - asyncio.get_running_loop().time()
+                            ),
+                        )
+                    except TimeoutError:
+                        # Children still running are cut off when it ends.
+                        await writer.append(assistant, position=writer.next_position)
+                        messages = (*messages, assistant)
+                        return await finish(
+                            LoopExitKind.FAILED,
+                            "wall_time_exhausted",
+                            step,
+                            final_text=response.text,
+                        )
+                    amended = replace(
+                        messages[-1],
+                        run_note=_with_note(
+                            messages[-1].run_note, background.take_finished()
+                        ),
+                    )
+                    await writer.amend_note(amended)
+                    messages = (*messages[:-1], amended)
+                    continue
+
                 terminal_response = await self._finish_terminal_model_response(
                     response=response,
                     assistant=assistant,
@@ -998,6 +1056,8 @@ class AgentLoop:
                             job_continues=run.origin is RunOrigin.JOB,
                         )
                         noted_warnings.update(warnings)
+                        if background is not None:
+                            run_note = _with_note(run_note, background.take_finished())
                     tool_message = CanonicalMessage(
                         role=MessageRole.TOOL,
                         content=(result,),
@@ -1783,6 +1843,10 @@ def _interruption_code(error: BaseException) -> str:
     if isinstance(error, TimeoutError):
         return ProviderErrorCode.TIMEOUT.value
     return "unexpected_internal_error"
+
+
+def _with_note(note: str | None, addition: str | None) -> str | None:
+    return "\n\n".join(part for part in (note, addition) if part) or None
 
 
 def _completed_steps(messages: tuple[CanonicalMessage, ...]) -> int:

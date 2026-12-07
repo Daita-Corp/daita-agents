@@ -2,21 +2,28 @@
 
 A background job is work that keeps going after your turn ends. Ask Daita for
 something long or multi-part ("compare last quarter's sales by region and
-write up what changed") and it can start a job with `job_start`. The job shows
+write up what changed"), or to fan work out ("fan out subagents to analyze
+orders, refunds and customers"), and it can start a job with `job_start`; the
+job hands the pieces to sub-runs. The job shows
 on the Work board straight away; there is no confirm card, and you can cancel
-it at any time.
+it at any time. When it starts from a chat, `job_start` carries a short
+`context` of what was discussed into the job, and Daita's reply names the job's
+objective, sources and limits and how to cancel it.
 
 A job is an ordinary agent run that keeps going in the Daita host. It:
 
 - keeps its own **checklist** of the work and marks items in progress and done;
 - hands independent pieces to **sub-runs**, several at once, and gets back a
-  short summary from each;
+  short summary from each. With `background` the job keeps working while they
+  run and their results arrive in the same run; a run that would finish first
+  waits for them. Sub-runs use the job's model, deadline and scratchpad, and
+  `read_only` ones get no tool that writes or acts;
 - **asks you** when it needs you: the job waits as *Needs you* with its
   question, and your answer lets it carry on;
 - finishes by writing its result, which arrives in the conversation's Inbox as
   a Done card, with a notification when no window is watching. The card lists
-  the outputs the job saved (`file_write(name=…)`), the newest of each name
-  from any of its runs, up to 8.
+  the outputs the job and its sub-runs saved (`file_write(name=…)`), the
+  newest of each name from any of its runs, up to 8.
 
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays
@@ -27,7 +34,12 @@ continue, and it asks again if it still needs that step. A job with no approval
 handler (`Agent.start_job` on an agent opened without one) refuses the action
 with `approval_unavailable` and waits the same way. Sub-runs cannot ask for
 approval, so their writes are refused and the main run can do them instead;
-nor can they start further sub-runs, ask you questions or start jobs.
+the sub-run's summary names each refused tool. Nor can they start further
+sub-runs, ask you questions or start jobs.
+
+A scheduled routine's run can hand pieces to sub-runs too. They run inside the
+occurrence's deadline and scratchpad, refuse approvals the same way, and what
+they spend is charged to the occurrence.
 
 ## Surviving restarts
 
@@ -35,8 +47,10 @@ A job continues by starting a new run from what it saved: its objective,
 checklist, sub-run summaries, your answers, the writes already made and the
 last message of its previous run. That happens when the host restarts, when a
 run's context fills up or its time runs out, and when you answer a question. Sub-runs that were
-running at a restart are reported to the job as interrupted, and it can start
-them again. A write from an earlier version whose outcome is uncertain holds the
+running at a restart are reported to the job as interrupted, with what they had
+spent charged to it, and it can start them again. Sub-runs never outlive the
+run that started them: any still running when it ends are stopped and
+reported. A write from an earlier version whose outcome is uncertain holds the
 job until you resolve it under [Effects](EFFECT_RECEIPTS.md).
 
 ## Limits
@@ -51,11 +65,14 @@ rows and bytes returned are the same as in a chat. The job's runs and
 sub-runs share one scratchpad: a table one saves with `save_as` the others
 read with `source="scratchpad"`. A save holds up to 100,000 rows or 64 MiB,
 the scratchpad 1 GiB, and it is deleted when the job ends. A job stops as failed after 20
-runs or ten times the per-run token limit in total, whichever comes first.
+runs or ten times the per-run token limit in total, whichever comes first;
+once its tokens are spent, a new sub-run is refused.
 Answer it to raise both limits by the same amount and let it continue. At most
 two sub-runs per agent run at once
 (`AgentConfig(host_capacity=HostCapacityLimits(job_parallelism=...))`, up to
-four); the host's provider capacity still applies.
+four); the host's provider capacity still applies (three model calls at once by
+default, one kept for you). A model call's own time limit starts once it holds
+a provider slot, so a sub-run waiting behind another is not timed out for it.
 
 ## Following and answering jobs
 

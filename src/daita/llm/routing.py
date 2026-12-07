@@ -493,6 +493,7 @@ class ModelRouter:
                             attempt_request,
                         )
                         async with permit:
+                            attempt_request = _attempt_started(attempt_request)
                             response = await registration.provider.generate(
                                 attempt_request
                             )
@@ -624,6 +625,7 @@ class ModelRouter:
                             attempt_request,
                         )
                         async with permit:
+                            attempt_request = _attempt_started(attempt_request)
                             async with closing_stream(
                                 _candidate_stream(
                                     registration.provider, attempt_request
@@ -1011,6 +1013,15 @@ def _aggregate_usage(items: Iterable[ModelUsage]) -> ModelUsage:
         cache_write_tokens=sum(item.cache_write_tokens for item in usage),
         cost_estimate=aggregate_cost_estimates(item.cost_estimate for item in usage),
     )
+
+
+def _attempt_started(request: ModelRequest) -> ModelRequest:
+    """The attempt's own clock starts once it holds a provider slot.
+
+    Waiting for the slot still counts against the request's deadline.
+    """
+
+    return materialize_request(replace(request, attempt_deadline=None))
 
 
 __all__ = [

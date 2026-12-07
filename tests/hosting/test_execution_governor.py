@@ -548,7 +548,7 @@ async def test_diagnostics_storage_is_bounded_by_kind_and_workload():
         for value in (True, 1.5, float("inf"), float("nan"), 0, ceiling + 1)
     ]
     + [("foreground_execution_reserve", value) for value in (True, 1.0, -1, 5)]
-    + [("foreground_provider_reserve", value) for value in (True, 1.0, -1, 2)],
+    + [("foreground_provider_reserve", value) for value in (True, 1.0, -1, 3)],
 )
 def test_host_capacity_rejects_unqualified_and_noninteger_limits(field, value):
     with pytest.raises(ValueError):
@@ -562,7 +562,7 @@ def test_host_capacity_keeps_compatibility_defaults_and_typed_config():
         default.provider_capacity,
         default.job_parallelism,
         default.postgresql_read_capacity,
-    ) == (5, 2, 2, 2)
+    ) == (5, 3, 2, 2)
     assert (
         default.foreground_execution_reserve,
         default.foreground_provider_reserve,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -255,5 +255,84 @@ async def test_scheduled_runs_cannot_use_local_files_or_routine_and_job_tools(
         assert _tool_result(scheduled, "load-management").is_error
         assert _tool_result(scheduled, "read-local").is_error
         assert not model.steps
+    finally:
+        await agent.close()
+
+
+async def test_a_routine_delegates_and_its_occurrence_is_charged_the_subrun(
+    tmp_path: Path,
+) -> None:
+    model = _Model()
+    agent = await _agent(tmp_path, model)
+    try:
+        routine_id, conversation_id, _origin = await _routine(agent, model)
+        model.steps += [
+            _call("split", "delegate", {"goal": "Count the rows.", "context": ""}),
+            _stop("There are three rows."),
+            _stop("Reported: three rows."),
+        ]
+        scheduled = await _run_once(agent, routine_id, conversation_id, set())
+        result = _tool_result(scheduled, "split")
+        assert not result.is_error, result.output
+        data = result.output["data"]
+        assert isinstance(data, Mapping)
+        assert data["state"] == "done"
+        assert data["summary"] == "There are three rows."
+        scope = scheduled.run.execution_scope
+        assert scope is not None and scope.occurrence_id is not None
+        (child,) = await agent.conversation_runs(
+            f"{scope.occurrence_id}:{data['delegation_id']}"
+        )
+        child_scope = child.transcript.run.execution_scope
+        assert child_scope is not None
+        # The sub-run works in the occurrence: its deadline, area and refusals.
+        assert child_scope.occurrence_id == scope.occurrence_id
+        assert child.transcript.run.mode.value == "routine"
+        inspection = await agent.inspect_routine(routine_id)
+        assert inspection is not None
+        (occurrence,) = inspection.recent_occurrences
+        assert occurrence.charged_tokens == 3 * USAGE.total_tokens
+        assert not model.steps
+    finally:
+        await agent.close()
+
+
+async def test_a_read_only_subrun_holds_no_capability_with_an_effect(
+    tmp_path: Path,
+) -> None:
+    model = _Model()
+    agent = await _agent(tmp_path, model)
+    try:
+        routine_id, conversation_id, _origin = await _routine(agent, model)
+        model.steps += [
+            _call(
+                "look",
+                "delegate",
+                {"goal": "Look only.", "context": "", "read_only": True},
+            ),
+            _stop("Looked."),
+            _stop("Done."),
+        ]
+        scheduled = await _run_once(agent, routine_id, conversation_id, set())
+        data = _tool_result(scheduled, "look").output["data"]
+        assert isinstance(data, Mapping) and data["state"] == "done"
+        scope = scheduled.run.execution_scope
+        assert scope is not None and scope.occurrence_id is not None
+        (child,) = await agent.conversation_runs(
+            f"{scope.occurrence_id}:{data['delegation_id']}"
+        )
+        child_scope = child.transcript.run.execution_scope
+        assert child_scope is not None
+        registry = agent._embedded._capabilities
+        effects = {
+            registry.capability(capability_id).operational_effect.value
+            for capability_id in child_scope.allowed_capability_ids
+        }
+        assert effects == {"none"}
+        # The routine itself still holds capabilities with an effect.
+        assert any(
+            registry.capability(capability_id).operational_effect.value != "none"
+            for capability_id in scope.allowed_capability_ids
+        )
     finally:
         await agent.close()

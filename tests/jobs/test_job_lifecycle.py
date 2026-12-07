@@ -23,6 +23,7 @@ from daita.jobs.models import (
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.models import (
     FinishReason,
+    MessageRole,
     ModelRequest,
     ModelResponse,
     ModelUsage,
@@ -402,6 +403,9 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
     started = asyncio.Event()
 
     async def hang(request: ModelRequest) -> ModelResponse:
+        if run_kind_steps(request) == 0:
+            # One measured request first, so the cut-off sub-run spent tokens.
+            return reply(ToolCall("look", "no_such_tool", {}))
         started.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
@@ -451,8 +455,17 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
             DelegationState.DONE,
         ]
         assert done.checklist[0].status is ChecklistStatus.DONE
+        # The cut-off sub-run's spend is charged with the restarted job's runs.
+        resumed_tokens = len(resumed_model.requests) * REQUEST_USAGE.total_tokens
+        assert done.tokens_used > resumed_tokens
     finally:
         await agent.close()
+
+
+def run_kind_steps(request: ModelRequest) -> int:
+    """How many assistant replies this run has had so far."""
+
+    return sum(message.role is MessageRole.ASSISTANT for message in request.messages)
 
 
 async def test_the_done_card_carries_the_outputs_of_every_run_after_a_restart(
@@ -486,6 +499,34 @@ async def test_the_done_card_carries_the_outputs_of_every_run_after_a_restart(
         payload = await agent.read_artifact(output.artifact_id)
         assert payload.ref.filename == "report.md"
         assert output.producing_run_id != delivery.resulting_run_id
+    finally:
+        await agent.close()
+
+
+async def test_the_done_card_carries_a_file_a_subrun_saved(tmp_path: Path) -> None:
+    model = JobModel()
+
+    def write_then_report(request: ModelRequest) -> ModelResponse:
+        if run_kind_steps(request) == 0:
+            write = {"name": "part-a.md", "content": "# Part A\n"}
+            return reply(ToolCall("write", "file_write", write))
+        return reply(text="Saved part-a.md.")
+
+    model.script(
+        main=[
+            reply(ToolCall("d", "delegate", {"goal": "Write A", "context": ""})),
+            reply(text="Part A is written up."),
+        ],
+        subruns={"Write A": write_then_report},
+    )
+    agent = await open_job_agent(tmp_path, model)
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        (delivery,) = await agent.list_deliveries(conversation_id=job.conversation_id)
+        (output,) = delivery.artifact_references
+        payload = await agent.read_artifact(output.artifact_id)
+        assert payload.ref.filename == "part-a.md"
     finally:
         await agent.close()
 

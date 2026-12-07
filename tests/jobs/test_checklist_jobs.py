@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -77,14 +77,28 @@ async def test_a_job_plans_delegates_two_parallel_subruns_and_delivers(
             )
         )
 
+    discussed = "The person counts only rows from 2026."
+    seen: dict[str, object] = {}
+
+    def started(request: ModelRequest) -> ModelResponse:
+        seen["started"] = tool_result(request, "start").output["data"]
+        return reply(text="Started a background job.")
+
+    def plan(request: ModelRequest) -> ModelResponse:
+        seen["objective"] = job_payload(request)["objective"]
+        return reply(ToolCall("plan", "checklist_write", PLAN))
+
+    start = {"objective": OBJECTIVE, "context": discussed}
+
+    def start_job(request: ModelRequest) -> ModelResponse:
+        # Chat reaches job_start without loading it first.
+        assert "job_start" in tool_names(request)
+        return reply(ToolCall("start", "job_start", start))
+
     model.script(
-        user=[
-            reply(ToolCall("load", "toolbox_load", {"tool_names": ["job_start"]})),
-            reply(ToolCall("start", "job_start", {"objective": OBJECTIVE})),
-            reply(text="Started a background job."),
-        ],
+        user=[start_job, started],
         main=[
-            reply(ToolCall("plan", "checklist_write", PLAN)),
+            plan,
             reply(
                 ToolCall(
                     "da",
@@ -113,6 +127,14 @@ async def test_a_job_plans_delegates_two_parallel_subruns_and_delivers(
         )
 
         assert done.final_summary == "Part A has 3 rows and part B has 4."
+        # What the chat settled reaches the job's runs, and the reply can
+        # name the objective, sources, limits and how to cancel.
+        objective = seen["objective"]
+        assert isinstance(objective, str)
+        assert OBJECTIVE in objective and discussed in objective
+        reply_data = seen["started"]
+        assert isinstance(reply_data, Mapping)
+        assert {"objective", "sources", "limits", "cancel"} <= set(reply_data)
         assert [item.status for item in done.checklist] == [ChecklistStatus.DONE] * 3
         assert {item.item: item.state for item in done.delegations} == {
             "a": DelegationState.DONE,

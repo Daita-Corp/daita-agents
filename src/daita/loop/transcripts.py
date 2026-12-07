@@ -79,6 +79,14 @@ class TranscriptWriteStore(Protocol):
         final_message: CanonicalMessage,
     ) -> None: ...
 
+    async def amend_note_at(
+        self,
+        run_id: str,
+        position: int,
+        message: CanonicalMessage,
+    ) -> None:
+        """Replace the run note of a live run's last message, nothing else."""
+
     async def finish(self, result: LoopExit) -> None: ...
 
     async def record_analysis_evidence(
@@ -211,6 +219,14 @@ class RunSessionWriter:
             raise TypeError("run session writer requires CanonicalMessage")
         await self._store.append_at(self.run.id, position, message)
         self._next_position += 1
+
+    async def amend_note(self, message: CanonicalMessage) -> None:
+        """Replace the run note of the last message appended, before any
+        model request has read it with that note."""
+
+        if self._state is not RunSessionWriterState.STARTED or not self._next_position:
+            raise RuntimeError("run session writer has no message to amend")
+        await self._store.amend_note_at(self.run.id, self._next_position - 1, message)
 
     async def complete(
         self,

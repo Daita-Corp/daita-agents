@@ -27,6 +27,7 @@ from ..capabilities import (
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
 from ..loop.models import USER_ORIGINS, RunInput, RunOrigin
+from ..run_modes import JOB_RUN_LIMIT, MODE_POLICIES, RunMode
 from ..scope import scope_refs
 from .models import (
     LIVE_JOB_STATES,
@@ -39,6 +40,7 @@ from .models import (
     MAX_JOB_SOURCES,
     MAX_OBJECTIVE_CHARACTERS,
     MAX_QUESTION_CHARACTERS,
+    MAX_SUMMARY_CHARACTERS,
     ChecklistStatus,
     Job,
     JobError,
@@ -46,6 +48,7 @@ from .models import (
     clean_text,
 )
 from .owner import JobOwner
+from .supervisor import job_title
 
 if TYPE_CHECKING:
     from .supervisor import JobSupervisor
@@ -66,6 +69,7 @@ JOB_CANCEL_CAPABILITY_ID = "jobs.cancel"
 CHECKLIST_WRITE_CAPABILITY_ID = "job_runs.checklist_write"
 DELEGATE_CAPABILITY_ID = "job_runs.delegate"
 ASK_USER_CAPABILITY_ID = "job_runs.ask_user"
+_JOB_RUN_MINUTES = round((MODE_POLICIES[RunMode.JOB].run_seconds or 0) / 60)
 _ITEM_ID_SCHEMA = {
     "type": "string",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$",
@@ -174,7 +178,9 @@ class JobStartExecutor(_Executor):
             )
         objective = request.arguments["objective"]
         sources = request.arguments.get("sources", ())
+        context = request.arguments.get("context", "")
         assert isinstance(objective, str) and isinstance(sources, tuple)
+        assert isinstance(context, str)
         job = await self._owner.start(
             objective,
             conversation_id=request.conversation_id,
@@ -185,12 +191,26 @@ class JobStartExecutor(_Executor):
                 if request.source_scope is None
                 else request.source_scope.source_ids
             ),
+            context=context,
         )
         return _output(
             "job.started",
             {
                 "job_id": job.job_id,
                 "state": job.state.value,
+                "objective": job_title(job),
+                "sources": (
+                    await self._owner.source_names(job.source_ids)
+                    if job.source_ids
+                    else "every current source"
+                ),
+                "limits": {
+                    "runs": job.run_limit,
+                    "tokens": job.token_limit,
+                    "minutes_per_run": _JOB_RUN_MINUTES,
+                },
+                "cancel": "job_cancel with this job_id, or cancel it on the "
+                "Work board.",
                 "note": "The job runs in the background and shows on the Work "
                 "board; its result arrives in this conversation's Inbox.",
             },
@@ -299,8 +319,12 @@ class DelegateExecutor(_Executor):
         self._supervisor = supervisor
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        job_id = _scope_job_id(request)
-        assert request.execution_scope is not None
+        scope = request.execution_scope
+        if scope is None or (scope.job_id is None and scope.occurrence_id is None):
+            raise CapabilityInputError(
+                "job_run_required",
+                "This tool works only inside a job's or routine's own run.",
+            )
         if self._supervisor is None:
             raise CapabilityInputError(
                 "job_supervisor_unavailable", "Sub-runs cannot start here."
@@ -308,20 +332,26 @@ class DelegateExecutor(_Executor):
         goal, context = request.arguments["goal"], request.arguments["context"]
         item = request.arguments.get("item")
         sources = request.arguments.get("sources", ())
+        read_only = request.arguments.get("read_only", False)
+        background = request.arguments.get("background", False)
+        assert isinstance(background, bool)
         assert isinstance(goal, str) and isinstance(context, str)
         assert isinstance(sources, tuple) and (item is None or isinstance(item, str))
+        assert isinstance(read_only, bool)
         source_ids = await self._owner.resolve_sources(
             tuple(str(value) for value in sources),
             scope_refs(request.source_scope),
-            within=frozenset(request.execution_scope.allowed_source_ids),
+            within=frozenset(scope.allowed_source_ids),
         )
         delegation, sensitivity = await self._supervisor.delegate(
-            job_id=job_id,
-            parent_scope=request.execution_scope,
+            parent_scope=scope,
             goal=goal,
             context=clean_text(context, MAX_DELEGATION_CONTEXT_CHARACTERS, lines=True),
             item=item,
             source_ids=source_ids,
+            read_only=read_only,
+            floor=request.request_sensitivity,
+            background_of=request.run_id if background else None,
         )
         return ToolOutput(
             kind="job.delegation",
@@ -330,6 +360,7 @@ class DelegateExecutor(_Executor):
                 "state": delegation.state.value,
                 "item": delegation.item,
                 "summary": delegation.summary,
+                **({"background": True} if background else {}),
             },
             sensitivity=sensitivity,
             sensitivity_provenance={"authority": "job_subrun"},
@@ -382,8 +413,15 @@ class _JobDomainBase:
         *,
         request_sensitivity: ModelSensitivity,
     ) -> FrozenJsonObject:
-        del call, capability, request_sensitivity
-        if run.agent_id != self._owner.agent_id or run.origin not in self._origins:
+        del call, request_sensitivity
+        if (
+            run.agent_id != self._owner.agent_id
+            or run.origin not in self._origins
+            or (
+                run.origin is RunOrigin.SCHEDULED_ROUTINE
+                and capability.id != DELEGATE_CAPABILITY_ID
+            )
+        ):
             raise CapabilityInputError(
                 "job_tool_unavailable", "This job tool is not available in this run."
             )
@@ -441,15 +479,20 @@ class JobCapabilityDomain(_JobDomainBase):
 
 
 class JobRunCapabilityDomain(_JobDomainBase):
-    """checklist_write, delegate and ask_user, in a job's main run only."""
+    """checklist_write, delegate and ask_user in a job's main run; delegate in
+    a routine's. Sub-runs get none: their scope leaves this owner out."""
 
     domain_owner_id = JOB_RUN_DOMAIN_OWNER_ID
-    _origins = frozenset({RunOrigin.JOB})
+    _origins = frozenset({RunOrigin.JOB, RunOrigin.SCHEDULED_ROUTINE})
 
     async def project(self, run: RunInput) -> tuple[str, ...]:
-        if run.agent_id != self._owner.agent_id or run.origin is not RunOrigin.JOB:
+        if run.agent_id != self._owner.agent_id:
             return ()
-        return (CHECKLIST_WRITE_TOOL_NAME, DELEGATE_TOOL_NAME, ASK_USER_TOOL_NAME)
+        if run.origin is RunOrigin.JOB:
+            return (CHECKLIST_WRITE_TOOL_NAME, DELEGATE_TOOL_NAME, ASK_USER_TOOL_NAME)
+        if run.origin is RunOrigin.SCHEDULED_ROUTINE:
+            return (DELEGATE_TOOL_NAME,)
+        return ()
 
 
 def _view(
@@ -466,10 +509,12 @@ def _view(
         description=capability.description,
         presentation=ToolPresentation(
             toolbox_id=ToolboxId.JOBS,
-            # Effectful tools load on demand; the runtime refuses them pinned.
+            # Starting a job is pinned so chat reaches it as Claude Code reaches
+            # its sub-agents; other effects load on demand.
             load_mode=(
                 ToolLoadMode.PINNED
-                if capability.operational_effect is OperationalEffect.NONE
+                if capability.operational_effect
+                in {OperationalEffect.NONE, OperationalEffect.START_JOB}
                 else ToolLoadMode.ON_DEMAND
             ),
             text_trust=ToolTextTrust.CODE,
@@ -514,7 +559,15 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
 
     start = _capability(
         JOB_START_CAPABILITY_ID,
-        "Start a background job that keeps working on an objective in the host.",
+        "Start a background job that keeps working on an objective in the host; "
+        "its run hands independent pieces to sub-runs (sub-agents) in parallel. "
+        "Start one whenever the person asks for sub-agents, parallel work or a "
+        "job, however small the work. The job sees none of this conversation, so put what was discussed and "
+        "decided (scope, definitions, constraints, findings so far) in context; "
+        "objective and context together keep at most "
+        f"{MAX_OBJECTIVE_CHARACTERS:,} characters. A job runs at most "
+        f"{JOB_RUN_LIMIT} runs of {_JOB_RUN_MINUTES} minutes each. Tell the person "
+        "the job's objective, sources and limits and how to cancel it.",
         {
             "type": "object",
             "properties": {
@@ -522,6 +575,10 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_OBJECTIVE_CHARACTERS,
+                },
+                "context": {
+                    "type": "string",
+                    "maxLength": MAX_DELEGATION_CONTEXT_CHARACTERS,
                 },
                 "sources": _SOURCES_SCHEMA,
             },
@@ -580,8 +637,17 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
                 start,
                 summary="Start a background job.",
                 when_to_use="Use for work that should keep going without the "
-                "person: long, multi-part or slow.",
-                keywords=("job", "background", "durable", "start"),
+                "person (long, multi-part or slow) or that splits into independent "
+                "pieces for sub-agents to do in parallel.",
+                keywords=(
+                    "job",
+                    "background",
+                    "durable",
+                    "start",
+                    "parallel",
+                    "sub-agents",
+                    "fan out",
+                ),
             ),
             _view(
                 JOB_LIST_TOOL_NAME,
@@ -662,9 +728,21 @@ def job_run_capability_declarations(
     )
     delegate = _capability(
         DELEGATE_CAPABILITY_ID,
-        "Start a sub-run for one independent piece, wait for it and return its "
-        "summary. Several delegate calls in one step run in parallel. With item, "
-        "the sub-run works on that checklist item and code marks it.",
+        "Start a sub-run for one independent piece of a job or routine, wait for "
+        "it and return its summary (at most "
+        f"{MAX_SUMMARY_CHARACTERS:,} characters). Several delegate calls in one "
+        "step run in parallel. When the objective asks for sub-agents or parallel "
+        "work, delegate each piece however small. With background, it returns at once with the "
+        "delegation id while the sub-run works and you go on; its state and "
+        "summary arrive in a later run note, and this run waits for every "
+        "background sub-run before it ends. The sub-run has its own conversation "
+        "and sees only goal and context; it shares this run's scratchpad, sources "
+        "(narrow them with sources), model and deadline, cannot ask for approval "
+        "(its summary names what was refused) and cannot delegate. At most "
+        "job_parallelism sub-runs work at once; one still working when this run "
+        "ends is cut off. read_only leaves it no tool that changes anything. With "
+        "item (jobs only), the sub-run works on that checklist item and code "
+        "marks it.",
         {
             "type": "object",
             "properties": {
@@ -679,6 +757,8 @@ def job_run_capability_declarations(
                 },
                 "item": _ITEM_ID_SCHEMA,
                 "sources": _SOURCES_SCHEMA,
+                "read_only": {"type": "boolean"},
+                "background": {"type": "boolean"},
             },
             "required": ["goal", "context"],
             "additionalProperties": False,

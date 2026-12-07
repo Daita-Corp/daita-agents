@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Protocol
 
@@ -58,6 +58,9 @@ from .models import (
 JOB_INBOX_SENSITIVITY = ModelSensitivity.RESTRICTED
 _LIMIT_QUESTION = "The job reached its limits. Raise them and continue?"
 _CONFLICT_RETRIES = 8
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Separates a job's objective from the conversation context it started with.
+JOB_CONTEXT_HEADING = "\n\nContext from the conversation that started this job:\n"
 _OPEN_ITEMS = frozenset({ChecklistStatus.PENDING, ChecklistStatus.IN_PROGRESS})
 
 
@@ -69,7 +72,12 @@ class JobStore(Protocol):
     async def load_job(self, agent_id: str, job_id: str) -> Job | None: ...
 
     async def list_jobs(
-        self, agent_id: str, *, states: frozenset[JobState], limit: int
+        self,
+        agent_id: str,
+        *,
+        states: frozenset[JobState],
+        limit: int,
+        created_after: tuple[datetime, str] | None = None,
     ) -> tuple[Job, ...]: ...
 
     async def replace_job(self, job: Job) -> Job: ...
@@ -138,12 +146,22 @@ class JobOwner:
         sources: Iterable[str] = (),
         refs: ScopeRefs | None = None,
         within: frozenset[str] | None = None,
+        context: str = "",
     ) -> Job:
-        """Start a job; ``within`` is the scope of the run asking, when one is."""
+        """Start a job; ``within`` is the scope of the run asking, when one is.
+
+        ``context`` is what the conversation settled, written by the model
+        that started the job. It is kept after the objective, inside the
+        objective's bound, so every run of the job reads it.
+        """
 
         text = clean_text(objective, MAX_OBJECTIVE_CHARACTERS, lines=True)
         if not text:
             raise JobError("job_objective_required", "A job needs an objective.")
+        room = MAX_OBJECTIVE_CHARACTERS - len(text) - len(JOB_CONTEXT_HEADING)
+        background = clean_text(context, max(room, 0), lines=True) if room > 1 else ""
+        if background:
+            text += JOB_CONTEXT_HEADING + background
         source_ids = await self.resolve_sources(tuple(sources), refs, within=within)
         if not source_ids and within is not None:
             # A job naming no source reads every current one, unless the run
@@ -176,6 +194,15 @@ class JobOwner:
         admitted = await self._store.admit_job(job)
         self._notify()
         return admitted
+
+    async def source_names(self, source_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """Display names of current sources, in ``source_ids`` order."""
+
+        names = {
+            item.id: item.display_name
+            for item in await self._store.list_sources(self.agent_id)
+        }
+        return tuple(names.get(source_id, source_id) for source_id in source_ids)
 
     async def resolve_sources(
         self,
@@ -216,6 +243,23 @@ class JobOwner:
         if not 1 <= limit <= MAX_JOB_LIST_PAGE_SIZE:
             raise ValueError("job list limit is outside its bound")
         return await self._store.list_jobs(self.agent_id, states=states, limit=limit)
+
+    async def every(self, states: frozenset[JobState]) -> AsyncIterator[Job]:
+        """Every job in ``states``, page by page in creation order."""
+
+        after = (_EPOCH, "")
+        while True:
+            page = await self._store.list_jobs(
+                self.agent_id,
+                states=states,
+                limit=MAX_JOB_LIST_PAGE_SIZE,
+                created_after=after,
+            )
+            for job in page:
+                yield job
+            if len(page) < MAX_JOB_LIST_PAGE_SIZE:
+                return
+            after = (page[-1].created_at, page[-1].job_id)
 
     async def inspect(self, job_id: str) -> Job | None:
         return await self._store.load_job(self.agent_id, job_id)
@@ -335,6 +379,12 @@ class JobOwner:
 
         def change(job: Job) -> Job:
             _running(job)
+            if job.tokens_used >= job.token_limit:
+                raise JobError(
+                    "job_token_limit_reached",
+                    f"The job has used its token budget ({job.tokens_used:,} of "
+                    f"{job.token_limit:,} tokens); no new sub-run can start.",
+                )
             if len(job.delegations) >= MAX_DELEGATIONS:
                 raise JobError(
                     "job_delegation_limit",
@@ -520,20 +570,31 @@ class JobOwner:
             self._notify()
         return ended
 
-    async def interrupt_delegations(self, reason: str) -> None:
-        """Sub-runs left running by a restart failed; the model sees why."""
+    async def interrupt_delegations(
+        self,
+        reason: str,
+        spent: Callable[[str], Awaitable[tuple[int, ModelSensitivity]]],
+    ) -> None:
+        """Sub-runs left running by a restart failed; the model sees why.
 
-        for job in await self.list(
-            states=LIVE_JOB_STATES, limit=MAX_JOB_LIST_PAGE_SIZE
-        ):
-            for item in job.running_delegations:
-                await self.end_delegation(
-                    job.job_id,
-                    item.id,
-                    state=DelegationState.FAILED,
-                    summary=reason,
-                    tokens=0,
-                )
+        ``spent`` gives what a sub-run's run used, which the job is charged.
+        """
+
+        interrupted = [
+            (job.job_id, item)
+            async for job in self.every(LIVE_JOB_STATES)
+            for item in job.running_delegations
+        ]
+        for job_id, item in interrupted:
+            tokens, sensitivity = await spent(item.run_id)
+            await self.end_delegation(
+                job_id,
+                item.id,
+                state=DelegationState.FAILED,
+                summary=reason,
+                tokens=tokens,
+                sensitivity=sensitivity,
+            )
 
     # Record mechanics.
 
@@ -667,4 +728,4 @@ def _done_delivery(
     )
 
 
-__all__ = ["JOB_INBOX_SENSITIVITY", "JobOwner", "JobStore"]
+__all__ = ["JOB_CONTEXT_HEADING", "JOB_INBOX_SENSITIVITY", "JobOwner", "JobStore"]

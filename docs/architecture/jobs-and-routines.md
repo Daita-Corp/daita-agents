@@ -36,21 +36,30 @@ change:
 
 ### Tools
 
-Foreground runs get `job_start(objective, sources?)` (on demand, no confirm
-card: the job shows on the Work board at once and can be cancelled; `sources`
-resolve within the asking run's scope, and a run narrower than every current
-source passes that scope on when it names none), `job_list`, `job_inspect` (checklist, delegations, question and final result)
+Foreground runs get `job_start(objective, sources?, context?)` (pinned, so chat
+reaches it without a toolbox search; the registry allows a pinned effect only
+for `CHANGE_INFRASTRUCTURE` and `START_JOB`; its description tells the model to
+start one whenever the person asks for sub-agents, parallel work or a job, and
+costs nothing in runs that cannot start jobs; no confirm card: the job shows on the Work board at once and can be cancelled;
+`sources` resolve within the asking run's scope, and a run narrower than every
+current source passes that scope on when it names none; `context` is appended
+to the stored objective within its bound, so no stored field is added; the
+result names the objective, sources, run/token/time limits and how to cancel), `job_list`, `job_inspect` (checklist, delegations, question and final result)
 and `job_cancel` (on demand). A job's main run, and only it, gets:
 
 - `checklist_write(items, merge?)`: replace the checklist or merge by id;
   returns the full list. Starting or finishing an item before every item it
   comes `after` is `done` is refused, naming them; unknown `after` ids and
   cycles are refused; a cancelled item does not satisfy its dependants;
-- `delegate(goal, context, item?, sources?)`: start a sub-run with only that
-  goal and context, wait for it and return its bounded summary. Several calls in
-  one step run in parallel. With `item`, code marks the item `in_progress`, then
-  `done`, or `pending` again if the sub-run fails. `sources` narrow the main
-  run's fixed scope and can never widen it;
+- `delegate(goal, context, item?, sources?, read_only?, background?)`: start a
+  sub-run with only that goal and context, wait for it and return its bounded
+  summary. Several calls in one step run in parallel. With `item`, code marks
+  the item `in_progress`, then `done`, or `pending` again if the sub-run fails.
+  `sources` narrow the main run's fixed scope and can never widen it;
+  `read_only` also drops every capability whose operational effect is not
+  `NONE`. A new delegation is refused (`job_token_limit_reached`) once the job's
+  tokens are spent. With `background` the call returns the delegation id at
+  once (see *Background sub-runs*);
 - `ask_user(question)`: must be the only call in its step; the run ends with a
   machine directive, the job waits as **Needs you**, and the answer starts a new
   run that sees it.
@@ -61,8 +70,27 @@ carries the job id) as a `python_execute` input, and the model passes artifact
 ids in delegation context and summaries. Other retained artifacts stay refused.
 
 Sub-runs (`JOB_SUBRUN`) are flat: they have none of the job tools. Routine runs
-have neither job-run tools nor the foreground job tools; the one exclusion list
-is in `hosting/embedded.py`.
+have the foreground job tools excluded and, of the job-run tools, only
+`delegate` (no `item`, since a routine has no checklist); the one exclusion list
+is in `hosting/embedded.py`. Code appends the names of tools a sub-run was
+refused for want of approval (`approval_unavailable`) to its summary.
+
+### Background sub-runs
+
+`delegate(background=true)` starts the sub-run as a task of the run that called
+it and returns its delegation id. Children never outlive that run: they share
+its deadline (the admission deadline is inherited) and the `job_parallelism`
+slots, and the executor stops any still running when the run ends; a stopped
+child is ended as failed with what it spent charged. Finished children's results
+(`delegation_id`, `goal`, `state`, `summary`) are delivered as a run note on the
+next tool result, wrapped as untrusted data. A model reply that would finish the
+run while children are outstanding waits for them, bounded by the run's
+remaining wall time: the waited-for results are written onto the last tool
+result's note (`amend_note_at`, the only field that may change, on the run's
+last message) and the loop continues. If the deadline passes first, the run ends
+as `wall_time_exhausted` and the children are stopped. Nothing about a
+background child is stored beyond its delegation record, so a restart starts the
+main run over with the interrupted delegation in its payload.
 
 ### Runs and resuming
 
@@ -83,12 +111,14 @@ after that step as `context_threshold_reached`), when the person answers its
 question, after a run stopped at one of its own step, time (total or
 `idle_timeout`), token or tool-call limits, after a provider stall (`timeout`), and after a reply the
 output cap cut off (`output_limit`, including a cut-off tool call). Sub-runs that were
-running at a restart are marked failed with "Interrupted by restart."; the
-model sees that and can delegate again. A run that ends with final text while
+running at a restart are marked failed with "Interrupted by restart." and charged
+what their run recorded (the per-run token cap when that is unknown), across
+every live job, not one page; the model sees that and can delegate again. A run that ends with final text while
 no checklist item is `pending` or `in_progress` finishes the job: that text is
 its result, delivered to the originating conversation's Inbox as a Done card.
 The card's `artifact_references` are the newest artifact of each filename in the
-job's conversation, so from any main run (sub-runs keep their own), at most
+job's conversation and its delegations' conversations, so from any main run or
+sub-run, at most
 `MAX_OUTCOME_ARTIFACT_REFERENCES` within the delivery byte bounds; they are read
 from the artifact records when the run ends, so a restart loses none.
 Final text while items are open ends only that run; the next run sees it as the
@@ -116,7 +146,8 @@ job_parallelism` (default 2) per agent at once.
 A job's main run asks a person for each effect, with its clock stopped while
 the card is open; a card unanswered for the rule's card time (10 minutes,
 counted from when it opens) ends the run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
-refuse effects at once, since a card would hold their main run's delegate call.
+refuse effects at once, since a card would hold their main run's delegate call;
+their summary names the refused tools.
 A receipt is reserved only after approval, and a job receipt requires its job
 to be running. An uncertain receipt holds the job as **Needs you** until a
 person resolves it, and resolving the job's last uncertain write lets it
@@ -185,6 +216,15 @@ just run; a write or external action is refused at once (`approval_unavailable`)
 and the occurrence fails, because nobody can answer while it runs and grants
 at creation (invariant 5) are stored only from home revision 5. An uncertain receipt from an earlier
 version pauses the routine until a person resolves it.
+
+A scheduled run may `delegate`. Its sub-runs are `SCHEDULED_ROUTINE` runs with a
+code-owned sub-run instruction, inside the occurrence's deadline and scratchpad
+area, refusing approvals like the main run. Their delegation lives only in the
+supervisor's memory; each sub-run's conversation id is
+`routine_subrun_conversation(occurrence_id, delegation_id)`, and settlement
+charges the occurrence every run in that conversation prefix (measured usage,
+or the per-run cap when unknown) on top of the main run's, in the existing
+`charged_tokens` and `charged_cost`. No stored field is added.
 
 Routine occurrences validate committed artifacts against one fixed code
 outcome (any artifacts within the shared delivery bounds, all from the

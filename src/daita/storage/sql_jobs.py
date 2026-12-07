@@ -40,14 +40,22 @@ def list_jobs(
     *,
     states: frozenset[JobState],
     limit: int,
+    created_after: tuple[datetime, str] | None = None,
 ) -> tuple[Job, ...]:
+    """Newest change first; with ``created_after``, in creation order after it,
+    which an update never reorders, so a pass can page through every job."""
+
     values = sorted(item.value for item in states)
     clause = "" if not values else f" AND state IN ({', '.join('?' for _ in values)})"
+    order = " ORDER BY updated_at_us DESC, job_id LIMIT ?"
+    keys: tuple[object, ...] = ()
+    if created_after is not None:
+        clause += " AND (created_at_us, job_id) > (?, ?)"
+        order = " ORDER BY created_at_us, job_id LIMIT ?"
+        keys = (_datetime_us(created_after[0]), created_after[1])
     rows = connection.execute(
-        "SELECT data FROM jobs WHERE agent_id = ?"
-        + clause
-        + " ORDER BY updated_at_us DESC, job_id LIMIT ?",
-        (agent_id, *values, limit),
+        "SELECT data FROM jobs WHERE agent_id = ?" + clause + order,
+        (agent_id, *values, *keys, limit),
     ).fetchall()
     return tuple(decode_job(row[0]) for row in rows)
 

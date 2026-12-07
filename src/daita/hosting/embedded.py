@@ -96,6 +96,7 @@ from ..capabilities import (
     ExecutionContractBindings,
     ExecutionContractReader,
     ExecutionScope,
+    OperationalEffect,
     ToolView,
 )
 from ..capability_runtime import (
@@ -209,7 +210,7 @@ from ..jobs.capabilities import (
 )
 from ..jobs.models import LIVE_JOB_STATES, TERMINAL_JOB_STATES, Job, JobState
 from ..jobs.owner import JobOwner
-from ..jobs.supervisor import JobRunExecutor, JobSupervisor
+from ..jobs.supervisor import JobRunExecutor, JobSupervisor, RunChildren
 from ..llm.discovery import DiscoveredModel, discover_models, model_access_warning
 from ..llm.models import (
     CanonicalMessage,
@@ -420,7 +421,7 @@ async def _live_scratch_areas(
         {
             *(conversation_area(item) for item in running),
             *(job_area(item) for item in running),
-            *(job_area(job.job_id) for job in await jobs.list(states=LIVE_JOB_STATES)),
+            *[job_area(job.job_id) async for job in jobs.every(LIVE_JOB_STATES)],
             *(
                 routine_area(item.occurrence_id)
                 for item in await routines.list_active_occurrences()
@@ -458,9 +459,10 @@ _MAX_CONNECT_CONTINUATIONS = 2
 
 
 def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
-    """The exclusions for one run; only a job's main run gets the job-run tools."""
+    """The exclusions for one run; only job and routine main runs get the
+    job-run tools (a routine only delegate), never a sub-run."""
 
-    if origin is RunOrigin.JOB:
+    if origin in {RunOrigin.JOB, RunOrigin.SCHEDULED_ROUTINE}:
         return MACHINE_RUN_EXCLUDED_OWNERS
     return MACHINE_RUN_EXCLUDED_OWNERS | {JOB_RUN_DOMAIN_OWNER_ID}
 
@@ -2122,9 +2124,15 @@ class EmbeddedAgent:
             )
 
         async def subrun_scope(
-            parent: ExecutionScope, source_ids: tuple[str, ...], scope_id: str
+            parent: ExecutionScope,
+            source_ids: tuple[str, ...],
+            scope_id: str,
+            read_only: bool,
         ) -> ExecutionScope:
-            """A sub-run's scope: its main run's, narrowed, never widened."""
+            """A sub-run's scope: its main run's, narrowed, never widened.
+
+            A read-only sub-run keeps only capabilities without an effect.
+            """
 
             excluded = machine_run_excluded_owners(RunOrigin.JOB_SUBRUN)
             capability_ids = tuple(
@@ -2132,6 +2140,11 @@ class EmbeddedAgent:
                 for capability_id in parent.allowed_capability_ids
                 if capability_id in capabilities.capability_ids
                 and capabilities.resolve_domain_owner(capability_id) not in excluded
+                and not (
+                    read_only
+                    and capabilities.capability(capability_id).operational_effect
+                    is not OperationalEffect.NONE
+                )
             )
             sources = parent.allowed_source_ids
             unrestricted = parent.unrestricted_source_ids
@@ -2147,6 +2160,11 @@ class EmbeddedAgent:
                 parent,
                 scope_id=scope_id,
                 allowed_capability_ids=capability_ids,
+                allowed_operational_effects=(
+                    frozenset({OperationalEffect.NONE})
+                    if read_only
+                    else parent.allowed_operational_effects
+                ),
                 allowed_source_ids=sources,
                 allowed_resource_ids=resources,
                 unrestricted_source_ids=unrestricted,
@@ -2172,6 +2190,7 @@ class EmbeddedAgent:
             stop_after_input_tokens: int | None,
             main: bool,
             admitted: Callable[[], Awaitable[bool]] | None = None,
+            background: RunChildren | None = None,
         ) -> LoopExit | None:
             if loop is None:
                 return None
@@ -2186,7 +2205,9 @@ class EmbeddedAgent:
                 else ConversationPredecessor.from_run(predecessor_run)
             )
             options = RunSessionOptions(
-                requester=requester, stop_after_input_tokens=stop_after_input_tokens
+                requester=requester,
+                stop_after_input_tokens=stop_after_input_tokens,
+                background=background,
             )
             run_seconds = MODE_POLICIES[run_input.mode].wall_seconds(
                 limits.max_wall_time_seconds
@@ -2209,7 +2230,12 @@ class EmbeddedAgent:
                     predecessor=predecessor,
                 )
                 prepared = await loop.prepare(session)
-                return await loop.run(session.with_prepared(prepared))
+                try:
+                    return await loop.run(session.with_prepared(prepared))
+                finally:
+                    # Sub-runs never outlive the run that started them.
+                    if background is not None:
+                        await background.stop()
 
             if not main:
                 # A sub-run runs inside its main run's admission and deadline.
@@ -2243,6 +2269,7 @@ class EmbeddedAgent:
             machine_scope=machine_run_scope,
             subrun_scope=subrun_scope,
             load_transcript=store.load,
+            load_result=store.result,
             list_artifacts=lambda conversation_id, limit: artifact_store.list_refs(
                 conversation_id=conversation_id, limit=limit, newest_first=True
             ),
@@ -2310,30 +2337,37 @@ class EmbeddedAgent:
                     ),
                     absolute_deadline=lease.absolute_deadline,
                     cancellation=lease.cancellation,
-                    options=RunSessionOptions(requester=routine.title),
+                    options=RunSessionOptions(
+                        requester=routine.title,
+                        background=job_supervisor.open_children(run_input.id),
+                    ),
                     admission_lease=lease,
                     predecessor=predecessor,
                 )
-                prepared = await loop.prepare(
-                    session,
-                    prior_messages=prior_messages,
-                )
-                assert occurrence.claim_token is not None
-                assert run_input.execution_scope is not None
-                bound = await store.bind_routine_occurrence_run(
-                    identity.id,
-                    occurrence.occurrence_id,
-                    claim_token=occurrence.claim_token,
-                    run_id=run_input.id,
-                    execution_scope=run_input.execution_scope,
-                    bound_at=clock(),
-                )
-                if bound is None:
-                    return None
-                return await loop.run(
-                    session.with_prepared(prepared),
-                    prior_messages=prior_messages,
-                )
+                try:
+                    prepared = await loop.prepare(
+                        session,
+                        prior_messages=prior_messages,
+                    )
+                    assert occurrence.claim_token is not None
+                    assert run_input.execution_scope is not None
+                    bound = await store.bind_routine_occurrence_run(
+                        identity.id,
+                        occurrence.occurrence_id,
+                        claim_token=occurrence.claim_token,
+                        run_id=run_input.id,
+                        execution_scope=run_input.execution_scope,
+                        bound_at=clock(),
+                    )
+                    if bound is None:
+                        return None
+                    return await loop.run(
+                        session.with_prepared(prepared),
+                        prior_messages=prior_messages,
+                    )
+                finally:
+                    # Sub-runs never outlive the run that started them.
+                    await job_supervisor.close_children(run_input.id)
 
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,

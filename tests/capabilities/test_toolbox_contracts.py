@@ -200,6 +200,7 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             "delegate",
             "job_inspect",
             "job_list",
+            "job_start",
             "routine_list",
             "skill_view",
         }
@@ -209,10 +210,11 @@ async def test_production_inventory_has_exact_membership_and_loading_policy(
             assert view.presentation.load_mode in ToolLoadMode
             assert view.presentation.text_trust is ToolTextTrust.CODE
             assert owner
-            # Only an approved access change may be pinned.
+            # Only an approved access change or starting a job may be pinned.
             if capability.operational_effect not in {
                 OperationalEffect.NONE,
                 OperationalEffect.CHANGE_INFRASTRUCTURE,
+                OperationalEffect.START_JOB,
             }:
                 assert view.presentation.load_mode is ToolLoadMode.ON_DEMAND
             assert (view.presentation.load_mode is ToolLoadMode.PINNED) == (

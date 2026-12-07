@@ -7,6 +7,7 @@ Every function runs inside a caller-owned transaction or read connection;
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime
 
 from ..artifacts.models import ArtifactRef, artifact_ref_from_mapping
@@ -128,6 +129,36 @@ def append_message(
     connection.execute(
         "INSERT INTO messages(run_id, position, data) VALUES (?, ?, ?)",
         (run_id, position, encode_message(message)),
+    )
+
+
+def amend_message_note(
+    connection: SQLConnection,
+    run_id: str,
+    position: int,
+    message: CanonicalMessage,
+) -> None:
+    """Replace the run note of a live run's last message; nothing else may change."""
+
+    run_row = connection.execute(
+        "SELECT result FROM runs WHERE id = ?", (run_id,)
+    ).fetchone()
+    if run_row is None:
+        raise KeyError(f"unknown run: {run_id}")
+    if run_row[0] is not None:
+        raise ValueError(f"run is already terminal: {run_id}")
+    if type(position) is not int or next_position(connection, run_id) != position + 1:
+        raise ValueError("only a run's last message can be amended")
+    row = connection.execute(
+        "SELECT data FROM messages WHERE run_id = ? AND position = ?",
+        (run_id, position),
+    ).fetchone()
+    assert row is not None
+    if replace(decode_message(row[0]), run_note=message.run_note) != message:
+        raise ValueError("an amendment may change only the run note")
+    connection.execute(
+        "UPDATE messages SET data = ? WHERE run_id = ? AND position = ?",
+        (encode_message(message), run_id, position),
     )
 
 

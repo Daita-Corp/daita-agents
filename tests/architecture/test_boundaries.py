@@ -191,7 +191,7 @@ def test_cutover_removed_global_run_state_and_registered_only_revision_two():
     )
     assert daita.HostCapacityLimits().foreground_execution_reserve == 1
     assert "provider_capacity=host_capacity.provider_capacity" in embedded
-    assert daita.HostCapacityLimits().provider_capacity == 2
+    assert daita.HostCapacityLimits().provider_capacity == 3
     assert (
         "foreground_provider_reserve=host_capacity.foreground_provider_reserve"
         in embedded
@@ -1553,7 +1553,6 @@ def test_job_scope_has_one_agent_owner_and_no_conversation_gate():
     assert "JobCapabilityDomain(job_declaration_bundle, job_owner)" in embedded
     assert "ToolLoadMode.PINNED" in capabilities
     assert "ToolLoadMode.ON_DEMAND" in capabilities
-    assert "capability.operational_effect is OperationalEffect.NONE" in capabilities
 
 
 def test_observation_owners_keep_tool_events_out_of_loop_and_storage():

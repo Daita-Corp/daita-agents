@@ -686,3 +686,13 @@ class ScheduledRoutineInspection:
         ):
             raise ValueError("routine inspection occurrence identity is invalid")
         object.__setattr__(self, "recent_occurrences", occurrences)
+
+
+def routine_subrun_conversation(occurrence_id: str, delegation_id: str) -> str:
+    """The conversation of one sub-run a routine occurrence delegated.
+
+    Settlement finds every sub-run of an occurrence by this prefix, so no
+    record of its own is needed.
+    """
+
+    return f"{occurrence_id}:{delegation_id}"

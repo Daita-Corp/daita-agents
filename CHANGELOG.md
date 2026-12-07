@@ -12,11 +12,34 @@ second version's link to the first.
 - **Jobs deliver their outputs.** A job's Done card in the Inbox now lists the
   outputs the job saved, as a routine's does, so `file_write(name="report.md")`
   in a job reaches the person. It lists the newest output of each name from any
-  of the job's main runs, not only the last, so a file written before a restart,
-  a full context or an answer still arrives; sub-run outputs stay in
-  `/artifacts`. A card carries at most 8 files within the usual delivery size
+  of the job's main runs and sub-runs, not only the last, so a file written
+  before a restart, a full context or an answer still arrives. A card carries at most 8 files within the usual delivery size
   bounds; the rest stay in `/artifacts`. A job that saved no file delivers as
   before.
+- **Specialist sub-runs.** `delegate` gains `background`: the call returns
+  the sub-run's id at once, the job keeps working, and finished results arrive
+  in the same run; a run that would finish first waits for its sub-runs within
+  its deadline, and any still running when it ends are stopped and reported.
+  `read_only` gives a sub-run no tool that writes or acts. Scheduled routine
+  runs can now delegate too, inside the occurrence's deadline and scratchpad,
+  with the sub-runs' spend charged to the occurrence. A sub-run's summary names
+  the actions it was refused for want of approval.
+- **Job hand-off from chat.** `job_start` takes a bounded `context` of what was
+  discussed, and its reply names the job's objective, sources, limits and how
+  to cancel it. It is now always offered in chat rather than found by search,
+  so a request like "fan out subagents to analyze x, y and z" starts a job that
+  splits the work across sub-runs.
+- **Parallel sub-runs really run in parallel.** The default
+  `HostCapacityLimits.provider_capacity` is now 3 (was 2), so with one slot kept
+  for the person two sub-runs can call the model at once. A model call's
+  120-second attempt limit now starts when it holds a provider slot, not before
+  it waits for one; a sub-run queued behind another's long call no longer fails
+  with a timeout before it starts. Waiting still counts against the request's
+  overall limit.
+- **Job accounting fixes.** A sub-run cut off by a restart is charged what it
+  spent rather than nothing, every live job is reached at restart rather than
+  the first page, and a job whose tokens are spent refuses a new sub-run
+  (`job_token_limit_reached`).
 - **Artifact tools folded into the file tools.** The model loses
   `artifact_create`, `artifact_list`, `artifact_read`, `artifact_save_local`
   and `artifact_set_export_location`; their jobs move to tools it already has.

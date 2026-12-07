@@ -125,6 +125,30 @@ CASES: tuple[SmokeCase, ...] = (
         _JOBS,
     ),
     SmokeCase(
+        "jobs/background",
+        "tests/live/jobs/test_jobs.py::"
+        "test_live_job_fans_out_background_subruns_and_answers_from_them",
+        _JOBS,
+    ),
+    SmokeCase(
+        "jobs/chat_fan_out",
+        "tests/live/jobs/test_jobs.py::"
+        "test_live_chat_fan_out_request_starts_a_job_that_answers",
+        _JOBS,
+    ),
+    SmokeCase(
+        "jobs/subrun_files",
+        "tests/live/jobs/test_jobs.py::"
+        "test_live_done_card_lists_files_the_subruns_saved",
+        _JOBS,
+    ),
+    SmokeCase(
+        "jobs/host_fan_out",
+        "tests/live/jobs/test_jobs.py::"
+        "test_live_chat_fan_out_through_the_host_reaches_the_work_board",
+        _JOBS,
+    ),
+    SmokeCase(
         "jobs/restart",
         "tests/live/jobs/test_jobs.py::"
         "test_live_job_interrupted_by_a_restart_resumes_and_finishes",

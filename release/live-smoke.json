@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:e101d67829074d556fafd30416c3764cc725c1da20c1aabe389f580581c3ba2b",
-  "recorded_on": "2026-12-06",
+  "surface_digest": "sha256:4fbffdc889972b7a704c1976edd14da116a75d5252b6cb5824013828bf1a0aa9",
+  "recorded_on": "2026-12-07",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -16,7 +16,11 @@
     "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed",
     "tests/live/data/test_source_connect.py::test_live_model_reaches_a_keyless_api_from_plain_words": "passed",
     "tests/live/data_operations/test_workflows.py::test_live_analytical_correctness[openai:gpt-5.6-terra-0-join_grain-00]": "passed",
+    "tests/live/jobs/test_jobs.py::test_live_chat_fan_out_request_starts_a_job_that_answers": "passed",
+    "tests/live/jobs/test_jobs.py::test_live_chat_fan_out_through_the_host_reaches_the_work_board": "passed",
+    "tests/live/jobs/test_jobs.py::test_live_done_card_lists_files_the_subruns_saved": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_asks_and_uses_the_answer": "passed",
+    "tests/live/jobs/test_jobs.py::test_live_job_fans_out_background_subruns_and_answers_from_them": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_interrupted_by_a_restart_resumes_and_finishes": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_performs_one_approved_write": "passed",
     "tests/live/jobs/test_jobs.py::test_live_two_part_analysis_job_delegates_and_delivers": "passed",
