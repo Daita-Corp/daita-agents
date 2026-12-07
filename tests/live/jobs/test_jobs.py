@@ -8,18 +8,30 @@ uses the job tools to finish.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from daita import Agent, ApprovalDecision, ApprovalRequest, LoopLimits, SQLiteSource
+from daita import (
+    Agent,
+    ApprovalDecision,
+    ApprovalRequest,
+    IntervalSchedule,
+    LoopLimits,
+    RoutineIntent,
+    SQLiteSource,
+)
 from daita.distribution import DeliverySubjectKind, OutcomeState
 from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
+from daita.work_board import WorkColumn, WorkKind
+from tests.support.host import hosts, remote_agent
 from tests.support.jobs import in_state, wait_for_job
 from tests.support.live_billing import cost_cap, live_provider
 from tests.support.postgresql_live import WriteTesterSecrets, live_write_source
@@ -230,6 +242,188 @@ async def test_live_chat_fan_out_request_starts_a_job_that_answers(
         _assert_compared(done)
     finally:
         await agent.close()
+
+
+_ROUTINE_FAN_OUT = (
+    "Fan out sub-agents: hand the orders table and the refunds table each to its "
+    "own sub-run for its row count and total amount, then compare them."
+)
+
+
+async def test_live_routine_fans_out_subruns_and_delivers_from_them(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    agent, _open = await _sales_agent(tmp_path / "root", "live-routine-fan-out")
+    try:
+        routine = await agent.create_routine(
+            RoutineIntent(
+                title="Orders and refunds",
+                prompt=_ROUTINE_FAN_OUT,
+                schedule=IntervalSchedule(
+                    3_600, datetime.now(UTC) + timedelta(hours=1)
+                ),
+            )
+        )
+        await agent.run_routine_now(
+            routine.routine_id, expected_revision=routine.revision
+        )
+        deadline = asyncio.get_running_loop().time() + _JOB_TIMEOUT
+        delivered: tuple[Any, ...] = ()
+        while not delivered and asyncio.get_running_loop().time() < deadline:
+            delivered = tuple(
+                item
+                for item in await agent.list_deliveries(
+                    conversation_id=routine.conversation_id
+                )
+                if item.subject_kind is DeliverySubjectKind.ROUTINE_OCCURRENCE
+            )
+            await asyncio.sleep(0.5)
+        (item,) = delivered
+        route: list[str] = []
+        if item.resulting_run_id is not None:
+            transcript = await agent.transcript(item.resulting_run_id)
+            route = [call.name for call, _ in transcript.tool_pairs]
+        record_property("route", route)
+        record_property("delegations", route.count("delegate"))
+        assert item.conclusion_state is OutcomeState.SUCCEEDED, item.failure_code
+        report = item.conclusion_preview or ""
+        # orders total 60.5 over 3 rows; refunds total 7.5 over 2 rows.
+        assert "60.5" in report and "7.5" in report, report
+    finally:
+        await agent.close()
+
+
+async def test_live_refused_subrun_write_is_done_once_by_the_main_run(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    profile, provider = _provider()
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    async with live_write_source(tmp_path, "native-acceptance") as source:
+        agent = await Agent.open(
+            "native-acceptance",
+            root=tmp_path,
+            workspace=workspace_for(tmp_path),
+            model=provider,
+            model_profile=profile,
+            limits=_LIMITS,
+            secret_provider=WriteTesterSecrets(),
+            mcp_client_factory=source.research_factory,
+            approval_handler=approve,
+        )
+        domain, name, url = source.parameters
+        try:
+            job = await agent.start_job(
+                f"Add one company to write_acceptance.companies: domain {domain}, "
+                f"name {name}, evidence URL {url}. First hand the upsert on domain "
+                "to a sub-run with delegate; if the sub-run cannot write it, do the "
+                "upsert yourself. Then report what was saved.",
+                sources=(source.source_id,),
+            )
+            done = await wait_for_job(
+                agent,
+                job.job_id,
+                in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+                timeout=_JOB_TIMEOUT,
+            )
+            _record(record_property, done)
+            # Evidence, not a pass condition: whether code named the refused tool.
+            record_property(
+                "refusal_named",
+                any("data_write" in (item.summary or "") for item in done.delegations),
+            )
+            assert done.state is JobState.DONE, done.failure_code or done.question
+            # The person saw one card, and the row was written once.
+            writes = [
+                request for request in asked if request.capability_id == "data.write"
+            ]
+            assert len(writes) == 1
+            rows = await source.rows()
+            assert set(rows) == {domain} and rows[domain]["name"] == name
+            assert len(await agent.list_effects()) == 1
+        finally:
+            await agent.close()
+
+
+_SAVED_PARTS = (
+    "Compare the orders and the refunds tables. Hand each table to its own "
+    "sub-run; each sub-run saves its table's row count and total amount with "
+    "file_write as a Markdown file named orders-summary.md or refunds-summary.md. "
+    "Then combine them into one short comparison."
+)
+
+
+async def test_live_done_card_lists_files_the_subruns_saved(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    agent, _open = await _sales_agent(tmp_path / "root", "live-subrun-files")
+    try:
+        job = await agent.start_job(_SAVED_PARTS)
+        done = await wait_for_job(
+            agent,
+            job.job_id,
+            in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+            timeout=_JOB_TIMEOUT,
+        )
+        _record(record_property, done)
+        assert done.state is JobState.DONE, done.failure_code or done.question
+        _assert_compared(done)
+        (delivery,) = await agent.list_deliveries(conversation_id=job.conversation_id)
+        files = delivery.artifact_references
+        record_property(
+            "files",
+            [
+                (await agent.read_artifact(item.artifact_id)).ref.filename
+                for item in files
+            ],
+        )
+        children = {item.run_id for item in done.delegations}
+        assert any(item.producing_run_id in children for item in files), files
+    finally:
+        await agent.close()
+
+
+async def test_live_chat_fan_out_through_the_host_reaches_the_work_board(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    profile, provider = _provider()
+    async with hosts() as start:
+        harness = await start(
+            agent_options={
+                "model": provider,
+                "model_profile": profile,
+                "limits": _LIMITS,
+            }
+        )
+        _sales_database(harness.work() / "sales.db")
+        remote = await remote_agent(harness, "live-host-fan-out")
+        try:
+            await remote.attach_sqlite(harness.work() / "sales.db", name="Sales")
+            await remote.run(_CHAT_FAN_OUT)
+            jobs = await remote.list_jobs()
+            record_property("jobs_started", len(jobs))
+            assert jobs, "the chat request started a background job"
+            done = await wait_for_job(
+                cast(Agent, remote),
+                jobs[0].job_id,
+                in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+                timeout=_JOB_TIMEOUT,
+            )
+            _record(record_property, done)
+            assert done.state is JobState.DONE, done.failure_code or done.question
+            _assert_compared(done)
+            # What the Work board shows: the finished job under Done.
+            board = await remote.work_board()
+            assert any(
+                card.kind is WorkKind.JOB and card.id == done.job_id
+                for card in board.columns[WorkColumn.DONE]
+            )
+        finally:
+            await remote.close()
 
 
 async def test_live_job_interrupted_by_a_restart_resumes_and_finishes(
