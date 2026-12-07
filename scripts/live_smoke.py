@@ -125,6 +125,12 @@ CASES: tuple[SmokeCase, ...] = (
         _JOBS,
     ),
     SmokeCase(
+        "jobs/background",
+        "tests/live/jobs/test_jobs.py::"
+        "test_live_job_fans_out_background_subruns_and_answers_from_them",
+        _JOBS,
+    ),
+    SmokeCase(
         "jobs/restart",
         "tests/live/jobs/test_jobs.py::"
         "test_live_job_interrupted_by_a_restart_resumes_and_finishes",

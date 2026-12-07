@@ -162,6 +162,46 @@ async def test_live_two_part_analysis_job_delegates_and_delivers(
         await agent.close()
 
 
+_BACKGROUND_PARTS = (
+    "Compare the orders and the refunds tables. Start one background sub-run "
+    "per table for its summary (row count and total amount) and keep working "
+    "while they run, then combine their results into one short comparison."
+)
+
+
+async def _route(agent: Agent, job: Job) -> list[str]:
+    """Each main-run delegate call, marked +background when it did not wait."""
+
+    route = []
+    for run in await agent.conversation_runs(job.job_id):
+        for call, _output in run.transcript.tool_pairs:
+            if call.name == "delegate":
+                background = call.arguments.get("background") is True
+                route.append("delegate" + ("+background" if background else ""))
+    return route
+
+
+async def test_live_job_fans_out_background_subruns_and_answers_from_them(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    agent, _open = await _sales_agent(tmp_path / "root", "live-background")
+    try:
+        job = await agent.start_job(_BACKGROUND_PARTS)
+        done = await wait_for_job(
+            agent,
+            job.job_id,
+            in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+            timeout=_JOB_TIMEOUT,
+        )
+        _record(record_property, done)
+        # Evidence, not a pass condition: whether the model chose background.
+        record_property("route", await _route(agent, done))
+        assert done.state is JobState.DONE, done.failure_code or done.question
+        _assert_compared(done)
+    finally:
+        await agent.close()
+
+
 async def test_live_job_interrupted_by_a_restart_resumes_and_finishes(
     tmp_path: Path, record_property: Callable[[str, object], None]
 ) -> None:
