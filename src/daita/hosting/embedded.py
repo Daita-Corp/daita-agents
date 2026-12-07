@@ -96,6 +96,7 @@ from ..capabilities import (
     ExecutionContractBindings,
     ExecutionContractReader,
     ExecutionScope,
+    OperationalEffect,
     ToolView,
 )
 from ..capability_runtime import (
@@ -458,9 +459,10 @@ _MAX_CONNECT_CONTINUATIONS = 2
 
 
 def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
-    """The exclusions for one run; only a job's main run gets the job-run tools."""
+    """The exclusions for one run; only job and routine main runs get the
+    job-run tools (a routine only delegate), never a sub-run."""
 
-    if origin is RunOrigin.JOB:
+    if origin in {RunOrigin.JOB, RunOrigin.SCHEDULED_ROUTINE}:
         return MACHINE_RUN_EXCLUDED_OWNERS
     return MACHINE_RUN_EXCLUDED_OWNERS | {JOB_RUN_DOMAIN_OWNER_ID}
 
@@ -2122,9 +2124,15 @@ class EmbeddedAgent:
             )
 
         async def subrun_scope(
-            parent: ExecutionScope, source_ids: tuple[str, ...], scope_id: str
+            parent: ExecutionScope,
+            source_ids: tuple[str, ...],
+            scope_id: str,
+            read_only: bool,
         ) -> ExecutionScope:
-            """A sub-run's scope: its main run's, narrowed, never widened."""
+            """A sub-run's scope: its main run's, narrowed, never widened.
+
+            A read-only sub-run keeps only capabilities without an effect.
+            """
 
             excluded = machine_run_excluded_owners(RunOrigin.JOB_SUBRUN)
             capability_ids = tuple(
@@ -2132,6 +2140,11 @@ class EmbeddedAgent:
                 for capability_id in parent.allowed_capability_ids
                 if capability_id in capabilities.capability_ids
                 and capabilities.resolve_domain_owner(capability_id) not in excluded
+                and not (
+                    read_only
+                    and capabilities.capability(capability_id).operational_effect
+                    is not OperationalEffect.NONE
+                )
             )
             sources = parent.allowed_source_ids
             unrestricted = parent.unrestricted_source_ids
@@ -2147,6 +2160,11 @@ class EmbeddedAgent:
                 parent,
                 scope_id=scope_id,
                 allowed_capability_ids=capability_ids,
+                allowed_operational_effects=(
+                    frozenset({OperationalEffect.NONE})
+                    if read_only
+                    else parent.allowed_operational_effects
+                ),
                 allowed_source_ids=sources,
                 allowed_resource_ids=resources,
                 unrestricted_source_ids=unrestricted,
