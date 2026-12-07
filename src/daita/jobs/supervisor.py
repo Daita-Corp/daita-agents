@@ -466,7 +466,9 @@ class JobSupervisor:
             state = failure_code = None
         else:
             self._quota_holds.pop(job_id, None)
-        outputs = await self._outputs(job) if state is JobState.DONE else ()
+        # The record as the run left it, with the sub-runs it started.
+        current = await self._owner.inspect(job_id) if state is JobState.DONE else None
+        outputs = await self._outputs(current) if current is not None else ()
         await self._owner.end_run(
             job_id,
             run_id,
@@ -701,16 +703,24 @@ class JobSupervisor:
 
     async def _outputs(self, job: Job) -> tuple[OutcomeArtifactReference, ...]:
         """The Done card's files: the newest output of each name the job's main
-        runs saved (any run, not just the last), as many as a delivery carries.
+        runs and sub-runs saved (any run, not just the last), as many as a
+        delivery carries.
 
         They are read from the artifact records, so a run that ends after a
         restart lists what earlier runs saved too.
         """
 
+        found: list[ArtifactRef] = []
         try:
-            refs = await self._list_artifacts(job.job_id, _OUTPUTS_LISTED)
+            for conversation_id in (job.job_id, *(item.id for item in job.delegations)):
+                found.extend(
+                    await self._list_artifacts(conversation_id, _OUTPUTS_LISTED)
+                )
         except ArtifactError:
             return ()  # The card still carries the result; files stay in /artifacts.
+        refs = sorted(
+            found, key=lambda ref: (ref.created_at, ref.artifact_id), reverse=True
+        )
         names: set[str] = set()
         outputs: list[OutcomeArtifactReference] = []
         total = 0

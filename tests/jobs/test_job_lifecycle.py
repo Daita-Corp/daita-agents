@@ -503,6 +503,34 @@ async def test_the_done_card_carries_the_outputs_of_every_run_after_a_restart(
         await agent.close()
 
 
+async def test_the_done_card_carries_a_file_a_subrun_saved(tmp_path: Path) -> None:
+    model = JobModel()
+
+    def write_then_report(request: ModelRequest) -> ModelResponse:
+        if run_kind_steps(request) == 0:
+            write = {"name": "part-a.md", "content": "# Part A\n"}
+            return reply(ToolCall("write", "file_write", write))
+        return reply(text="Saved part-a.md.")
+
+    model.script(
+        main=[
+            reply(ToolCall("d", "delegate", {"goal": "Write A", "context": ""})),
+            reply(text="Part A is written up."),
+        ],
+        subruns={"Write A": write_then_report},
+    )
+    agent = await open_job_agent(tmp_path, model)
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        (delivery,) = await agent.list_deliveries(conversation_id=job.conversation_id)
+        (output,) = delivery.artifact_references
+        payload = await agent.read_artifact(output.artifact_id)
+        assert payload.ref.filename == "part-a.md"
+    finally:
+        await agent.close()
+
+
 async def test_a_job_waiting_for_a_slot_keeps_waiting_and_runs_with_its_full_time(
     tmp_path: Path,
 ) -> None:
