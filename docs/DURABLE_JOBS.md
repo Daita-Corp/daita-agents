@@ -2,7 +2,9 @@
 
 A background job is work that keeps going after your turn ends. Ask Daita for
 something long or multi-part ("compare last quarter's sales by region and
-write up what changed") and it can start a job with `job_start`. The job shows
+write up what changed"), or to fan work out ("fan out subagents to analyze
+orders, refunds and customers"), and it can start a job with `job_start`; the
+job hands the pieces to sub-runs. The job shows
 on the Work board straight away; there is no confirm card, and you can cancel
 it at any time. When it starts from a chat, `job_start` carries a short
 `context` of what was discussed into the job, and Daita's reply names the job's

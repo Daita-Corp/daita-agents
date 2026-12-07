@@ -509,10 +509,12 @@ def _view(
         description=capability.description,
         presentation=ToolPresentation(
             toolbox_id=ToolboxId.JOBS,
-            # Effectful tools load on demand; the runtime refuses them pinned.
+            # Starting a job is pinned so chat reaches it as Claude Code reaches
+            # its sub-agents; other effects load on demand.
             load_mode=(
                 ToolLoadMode.PINNED
-                if capability.operational_effect is OperationalEffect.NONE
+                if capability.operational_effect
+                in {OperationalEffect.NONE, OperationalEffect.START_JOB}
                 else ToolLoadMode.ON_DEMAND
             ),
             text_trust=ToolTextTrust.CODE,
@@ -557,8 +559,10 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
 
     start = _capability(
         JOB_START_CAPABILITY_ID,
-        "Start a background job that keeps working on an objective in the host. "
-        "The job sees none of this conversation, so put what was discussed and "
+        "Start a background job that keeps working on an objective in the host; "
+        "its run hands independent pieces to sub-runs (sub-agents) in parallel. "
+        "Start one whenever the person asks for sub-agents, parallel work or a "
+        "job, however small the work. The job sees none of this conversation, so put what was discussed and "
         "decided (scope, definitions, constraints, findings so far) in context; "
         "objective and context together keep at most "
         f"{MAX_OBJECTIVE_CHARACTERS:,} characters. A job runs at most "
@@ -633,8 +637,17 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
                 start,
                 summary="Start a background job.",
                 when_to_use="Use for work that should keep going without the "
-                "person: long, multi-part or slow.",
-                keywords=("job", "background", "durable", "start"),
+                "person (long, multi-part or slow) or that splits into independent "
+                "pieces for sub-agents to do in parallel.",
+                keywords=(
+                    "job",
+                    "background",
+                    "durable",
+                    "start",
+                    "parallel",
+                    "sub-agents",
+                    "fan out",
+                ),
             ),
             _view(
                 JOB_LIST_TOOL_NAME,

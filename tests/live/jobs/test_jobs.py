@@ -202,6 +202,36 @@ async def test_live_job_fans_out_background_subruns_and_answers_from_them(
         await agent.close()
 
 
+_CHAT_FAN_OUT = (
+    "Fan out subagents to get the row count and total amount of the orders "
+    "table and of the refunds table, then compare them."
+)
+
+
+async def test_live_chat_fan_out_request_starts_a_job_that_answers(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    agent, _open = await _sales_agent(tmp_path / "root", "live-chat-fan-out")
+    try:
+        await agent.run(_CHAT_FAN_OUT)
+        jobs = await agent.list_jobs()
+        record_property("jobs_started", len(jobs))
+        assert jobs, "the chat request started a background job"
+        done = await wait_for_job(
+            agent,
+            jobs[0].job_id,
+            in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+            timeout=_JOB_TIMEOUT,
+        )
+        _record(record_property, done)
+        # Evidence, not a pass condition: how the job split the work.
+        record_property("route", await _route(agent, done))
+        assert done.state is JobState.DONE, done.failure_code or done.question
+        _assert_compared(done)
+    finally:
+        await agent.close()
+
+
 async def test_live_job_interrupted_by_a_restart_resumes_and_finishes(
     tmp_path: Path, record_property: Callable[[str, object], None]
 ) -> None:

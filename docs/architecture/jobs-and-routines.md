@@ -36,8 +36,11 @@ change:
 
 ### Tools
 
-Foreground runs get `job_start(objective, sources?, context?)` (on demand, no
-confirm card: the job shows on the Work board at once and can be cancelled;
+Foreground runs get `job_start(objective, sources?, context?)` (pinned, so chat
+reaches it without a toolbox search; the registry allows a pinned effect only
+for `CHANGE_INFRASTRUCTURE` and `START_JOB`; its description tells the model to
+start one whenever the person asks for sub-agents, parallel work or a job, and
+costs nothing in runs that cannot start jobs; no confirm card: the job shows on the Work board at once and can be cancelled;
 `sources` resolve within the asking run's scope, and a run narrower than every
 current source passes that scope on when it names none; `context` is appended
 to the stored objective within its bound, so no stored field is added; the

@@ -89,12 +89,14 @@ async def test_a_job_plans_delegates_two_parallel_subruns_and_delivers(
         return reply(ToolCall("plan", "checklist_write", PLAN))
 
     start = {"objective": OBJECTIVE, "context": discussed}
+
+    def start_job(request: ModelRequest) -> ModelResponse:
+        # Chat reaches job_start without loading it first.
+        assert "job_start" in tool_names(request)
+        return reply(ToolCall("start", "job_start", start))
+
     model.script(
-        user=[
-            reply(ToolCall("load", "toolbox_load", {"tool_names": ["job_start"]})),
-            reply(ToolCall("start", "job_start", start)),
-            started,
-        ],
+        user=[start_job, started],
         main=[
             plan,
             reply(

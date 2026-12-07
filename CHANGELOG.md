@@ -26,7 +26,9 @@ second version's link to the first.
   the actions it was refused for want of approval.
 - **Job hand-off from chat.** `job_start` takes a bounded `context` of what was
   discussed, and its reply names the job's objective, sources, limits and how
-  to cancel it.
+  to cancel it. It is now always offered in chat rather than found by search,
+  so a request like "fan out subagents to analyze x, y and z" starts a job that
+  splits the work across sub-runs.
 - **Job accounting fixes.** A sub-run cut off by a restart is charged what it
   spent rather than nothing, every live job is reached at restart rather than
   the first page, and a job whose tokens are spent refuses a new sub-run

@@ -515,8 +515,9 @@ route is a `CHANGE_INFRASTRUCTURE` capability with no receipt: allowing a new
 host widens what the agent can reach, so the first call to each host in a run
 shows an approval card, and the data domain's `ApprovedHosts` (in memory, per
 run) lets later calls to that host, such as further pages, through without one.
-`api_fetch` stays pinned with this route; the registry allows a pinned route
-only for `CHANGE_INFRASTRUCTURE`, and every other effect stays on demand. The
+`api_fetch` stays pinned with this route; the registry allows a pinned effect
+only for `CHANGE_INFRASTRUCTURE` and `START_JOB` (`job_start`), and every other
+effect stays on demand. The
 data domain admits the route only in runs a person started, wherever the HTTP
 source type is registered. Nothing is attached or saved; a long response is
 computed on with `python_execute` through the call's `result_ref`. An HTTP 401
