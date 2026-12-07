@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from threading import Lock
+from typing import Protocol
 
 from .._json import canonical_json
 from ..capabilities import ExecutionPreference, RecoveryKind
@@ -312,6 +313,24 @@ def _render_progress_warning(
     )
 
 
+class BackgroundWork(Protocol):
+    """Work a run started that reports back into it: its background sub-runs.
+
+    The run delivers each finished result in a run note, and does not end
+    while any is outstanding; it waits for them within its own deadline.
+    """
+
+    @property
+    def outstanding(self) -> bool:
+        """Whether any is still running or finished and not yet delivered."""
+
+    def take_finished(self) -> str | None:
+        """The note delivering every result not yet delivered, or None."""
+
+    async def settle(self) -> None:
+        """Return once none is still running."""
+
+
 @dataclass(frozen=True, slots=True)
 class RunSessionOptions:
     """Immutable values that vary for one run but are never persisted as authority."""
@@ -324,6 +343,8 @@ class RunSessionOptions:
     # A job's main run ends after the step whose request passed this many input
     # tokens; the job continues in a new run. None leaves the run unbounded here.
     stop_after_input_tokens: int | None = None
+    # Sub-runs this run started in the background; None where it starts none.
+    background: BackgroundWork | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.files_only, bool) or not isinstance(

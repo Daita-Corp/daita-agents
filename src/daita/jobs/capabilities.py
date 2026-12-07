@@ -333,6 +333,8 @@ class DelegateExecutor(_Executor):
         item = request.arguments.get("item")
         sources = request.arguments.get("sources", ())
         read_only = request.arguments.get("read_only", False)
+        background = request.arguments.get("background", False)
+        assert isinstance(background, bool)
         assert isinstance(goal, str) and isinstance(context, str)
         assert isinstance(sources, tuple) and (item is None or isinstance(item, str))
         assert isinstance(read_only, bool)
@@ -349,6 +351,7 @@ class DelegateExecutor(_Executor):
             source_ids=source_ids,
             read_only=read_only,
             floor=request.request_sensitivity,
+            background_of=request.run_id if background else None,
         )
         return ToolOutput(
             kind="job.delegation",
@@ -357,6 +360,7 @@ class DelegateExecutor(_Executor):
                 "state": delegation.state.value,
                 "item": delegation.item,
                 "summary": delegation.summary,
+                **({"background": True} if background else {}),
             },
             sensitivity=sensitivity,
             sensitivity_provenance={"authority": "job_subrun"},
@@ -714,11 +718,17 @@ def job_run_capability_declarations(
         "Start a sub-run for one independent piece of a job or routine, wait for "
         "it and return its summary (at most "
         f"{MAX_SUMMARY_CHARACTERS:,} characters). Several delegate calls in one "
-        "step run in parallel. The sub-run has its own conversation and sees only "
-        "goal and context; it shares this run's scratchpad, sources (narrow them "
-        "with sources), model and deadline, cannot ask for approval and cannot "
-        "delegate. read_only leaves it no tool that changes anything. With item "
-        "(jobs only), the sub-run works on that checklist item and code marks it.",
+        "step run in parallel. With background, it returns at once with the "
+        "delegation id while the sub-run works and you go on; its state and "
+        "summary arrive in a later run note, and this run waits for every "
+        "background sub-run before it ends. The sub-run has its own conversation "
+        "and sees only goal and context; it shares this run's scratchpad, sources "
+        "(narrow them with sources), model and deadline, cannot ask for approval "
+        "(its summary names what was refused) and cannot delegate. At most "
+        "job_parallelism sub-runs work at once; one still working when this run "
+        "ends is cut off. read_only leaves it no tool that changes anything. With "
+        "item (jobs only), the sub-run works on that checklist item and code "
+        "marks it.",
         {
             "type": "object",
             "properties": {
@@ -734,6 +744,7 @@ def job_run_capability_declarations(
                 "item": _ITEM_ID_SCHEMA,
                 "sources": _SOURCES_SCHEMA,
                 "read_only": {"type": "boolean"},
+                "background": {"type": "boolean"},
             },
             "required": ["goal", "context"],
             "additionalProperties": False,

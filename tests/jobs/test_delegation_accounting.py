@@ -65,11 +65,11 @@ async def test_the_restart_pass_charges_cut_off_subruns_of_every_live_job(
 
     assert sorted(charged) == sorted(f"run-{index}" for index in range(total))
     for index in range(total):
-        job = await store.load_job("agent-1", f"job-{index}")
-        assert job is not None
-        (delegation,) = job.delegations
+        loaded = await store.load_job("agent-1", f"job-{index}")
+        assert loaded is not None
+        (delegation,) = loaded.delegations
         assert delegation.state is DelegationState.FAILED
-        assert job.tokens_used == 40
+        assert loaded.tokens_used == 40
 
 
 async def test_a_subrun_is_refused_once_the_job_budget_is_spent(

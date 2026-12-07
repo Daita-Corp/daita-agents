@@ -210,7 +210,7 @@ from ..jobs.capabilities import (
 )
 from ..jobs.models import LIVE_JOB_STATES, TERMINAL_JOB_STATES, Job, JobState
 from ..jobs.owner import JobOwner
-from ..jobs.supervisor import JobRunExecutor, JobSupervisor
+from ..jobs.supervisor import JobRunExecutor, JobSupervisor, RunChildren
 from ..llm.discovery import DiscoveredModel, discover_models, model_access_warning
 from ..llm.models import (
     CanonicalMessage,
@@ -2190,6 +2190,7 @@ class EmbeddedAgent:
             stop_after_input_tokens: int | None,
             main: bool,
             admitted: Callable[[], Awaitable[bool]] | None = None,
+            background: RunChildren | None = None,
         ) -> LoopExit | None:
             if loop is None:
                 return None
@@ -2204,7 +2205,9 @@ class EmbeddedAgent:
                 else ConversationPredecessor.from_run(predecessor_run)
             )
             options = RunSessionOptions(
-                requester=requester, stop_after_input_tokens=stop_after_input_tokens
+                requester=requester,
+                stop_after_input_tokens=stop_after_input_tokens,
+                background=background,
             )
             run_seconds = MODE_POLICIES[run_input.mode].wall_seconds(
                 limits.max_wall_time_seconds
@@ -2227,7 +2230,12 @@ class EmbeddedAgent:
                     predecessor=predecessor,
                 )
                 prepared = await loop.prepare(session)
-                return await loop.run(session.with_prepared(prepared))
+                try:
+                    return await loop.run(session.with_prepared(prepared))
+                finally:
+                    # Sub-runs never outlive the run that started them.
+                    if background is not None:
+                        await background.stop()
 
             if not main:
                 # A sub-run runs inside its main run's admission and deadline.
@@ -2329,30 +2337,37 @@ class EmbeddedAgent:
                     ),
                     absolute_deadline=lease.absolute_deadline,
                     cancellation=lease.cancellation,
-                    options=RunSessionOptions(requester=routine.title),
+                    options=RunSessionOptions(
+                        requester=routine.title,
+                        background=job_supervisor.open_children(run_input.id),
+                    ),
                     admission_lease=lease,
                     predecessor=predecessor,
                 )
-                prepared = await loop.prepare(
-                    session,
-                    prior_messages=prior_messages,
-                )
-                assert occurrence.claim_token is not None
-                assert run_input.execution_scope is not None
-                bound = await store.bind_routine_occurrence_run(
-                    identity.id,
-                    occurrence.occurrence_id,
-                    claim_token=occurrence.claim_token,
-                    run_id=run_input.id,
-                    execution_scope=run_input.execution_scope,
-                    bound_at=clock(),
-                )
-                if bound is None:
-                    return None
-                return await loop.run(
-                    session.with_prepared(prepared),
-                    prior_messages=prior_messages,
-                )
+                try:
+                    prepared = await loop.prepare(
+                        session,
+                        prior_messages=prior_messages,
+                    )
+                    assert occurrence.claim_token is not None
+                    assert run_input.execution_scope is not None
+                    bound = await store.bind_routine_occurrence_run(
+                        identity.id,
+                        occurrence.occurrence_id,
+                        claim_token=occurrence.claim_token,
+                        run_id=run_input.id,
+                        execution_scope=run_input.execution_scope,
+                        bound_at=clock(),
+                    )
+                    if bound is None:
+                        return None
+                    return await loop.run(
+                        session.with_prepared(prepared),
+                        prior_messages=prior_messages,
+                    )
+                finally:
+                    # Sub-runs never outlive the run that started them.
+                    await job_supervisor.close_children(run_input.id)
 
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,

@@ -1887,6 +1887,19 @@ class SQLStateStore:
             ),
         )
 
+    async def amend_note_at(
+        self,
+        run_id: str,
+        position: int,
+        message: CanonicalMessage,
+    ) -> None:
+        await run_sql_transaction(
+            self._database,
+            lambda connection: _conversation_store.amend_message_note(
+                connection, run_id, position, message
+            ),
+        )
+
     async def finish(self, result: LoopExit) -> None:
         if result.kind is LoopExitKind.COMPLETED:
             raise ValueError("completed runs require atomic transcript completion")
