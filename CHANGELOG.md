@@ -29,6 +29,13 @@ second version's link to the first.
   to cancel it. It is now always offered in chat rather than found by search,
   so a request like "fan out subagents to analyze x, y and z" starts a job that
   splits the work across sub-runs.
+- **Parallel sub-runs really run in parallel.** The default
+  `HostCapacityLimits.provider_capacity` is now 3 (was 2), so with one slot kept
+  for the person two sub-runs can call the model at once. A model call's
+  120-second attempt limit now starts when it holds a provider slot, not before
+  it waits for one; a sub-run queued behind another's long call no longer fails
+  with a timeout before it starts. Waiting still counts against the request's
+  overall limit.
 - **Job accounting fixes.** A sub-run cut off by a restart is charged what it
   spent rather than nothing, every live job is reached at restart rather than
   the first page, and a job whose tokens are spent refuses a new sub-run

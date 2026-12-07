@@ -191,7 +191,7 @@ def test_cutover_removed_global_run_state_and_registered_only_revision_two():
     )
     assert daita.HostCapacityLimits().foreground_execution_reserve == 1
     assert "provider_capacity=host_capacity.provider_capacity" in embedded
-    assert daita.HostCapacityLimits().provider_capacity == 2
+    assert daita.HostCapacityLimits().provider_capacity == 3
     assert (
         "foreground_provider_reserve=host_capacity.foreground_provider_reserve"
         in embedded

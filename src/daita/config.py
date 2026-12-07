@@ -20,7 +20,9 @@ class HostCapacityLimits:
 
     execution_capacity: int = 5
     foreground_execution_reserve: int = 1
-    provider_capacity: int = 2
+    # Three, so job_parallelism sub-runs can call the model at once beside the
+    # one slot kept for the person.
+    provider_capacity: int = 3
     foreground_provider_reserve: int = 1
     # Sub-runs of one agent's jobs that execute at once.
     job_parallelism: int = 2

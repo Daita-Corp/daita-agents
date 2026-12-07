@@ -675,3 +675,45 @@ async def test_unresolved_lazy_secret_blocks_fallback_and_late_provider_construc
     finally:
         release.set()
         await router.close()
+
+
+async def test_waiting_for_a_provider_slot_does_not_use_the_attempts_own_time():
+    import asyncio
+
+    from daita.llm import ModelCallPolicy
+
+    remaining: list[float] = []
+
+    class Provider(MockModelProvider):
+        async def generate(self, request):
+            assert request.attempt_deadline is not None
+            remaining.append(
+                request.attempt_deadline - asyncio.get_running_loop().time()
+            )
+            return ModelResponse(finish_reason=FinishReason.STOP, text="ok")
+
+    @asynccontextmanager
+    async def permit():
+        yield object()
+
+    async def admit(key, deadline):
+        del key, deadline
+        # Another run holds the slot longer than one attempt may take.
+        await asyncio.sleep(0.3)
+        return permit()
+
+    router = ModelRouter((registration(Provider(())),))
+    router.bind_provider_admission(admit)
+    policy = ModelCallPolicy(
+        max_request_seconds=2.0,
+        max_attempt_seconds=0.2,
+        first_progress_timeout_seconds=0.1,
+        progress_idle_timeout_seconds=0.1,
+        cleanup_timeout_seconds=0.05,
+    )
+    try:
+        response = await router.generate(replace(request(), call_policy=policy))
+        assert response.text == "ok"
+        assert remaining and remaining[0] > 0.1
+    finally:
+        await router.close()

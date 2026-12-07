@@ -70,7 +70,9 @@ once its tokens are spent, a new sub-run is refused.
 Answer it to raise both limits by the same amount and let it continue. At most
 two sub-runs per agent run at once
 (`AgentConfig(host_capacity=HostCapacityLimits(job_parallelism=...))`, up to
-four); the host's provider capacity still applies.
+four); the host's provider capacity still applies (three model calls at once by
+default, one kept for you). A model call's own time limit starts once it holds
+a provider slot, so a sub-run waiting behind another is not timed out for it.
 
 ## Following and answering jobs
 

@@ -87,8 +87,8 @@ middle of a run.
 ## Host request capacity
 
 `AgentConfig.host_capacity` is an immutable `HostCapacityLimits` for one open
-composition. Defaults remain five executions, two simultaneous provider requests,
-one strictly reserved foreground slot in each, two job sub-runs, two PostgreSQL
+composition. Defaults are five executions, three simultaneous provider requests (so two job
+sub-runs can call the model at once), one strictly reserved foreground slot in each, two job sub-runs, two PostgreSQL
 reads per source and four SQLite state-pressure permits. SQLite source reads and
 MCP binding calls remain capacity one. Capacity never grants a capability or
 widens a frozen execution scope.
