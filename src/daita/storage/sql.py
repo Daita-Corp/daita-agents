@@ -267,6 +267,7 @@ class SQLStateStore:
         *,
         states: frozenset[JobState] = frozenset(),
         limit: int = MAX_JOB_LIST_PAGE_SIZE,
+        created_after: tuple[datetime, str] | None = None,
     ) -> tuple[Job, ...]:
         if not 1 <= limit <= MAX_JOB_LIST_PAGE_SIZE:
             raise ValueError("job list limit is outside its bound")
@@ -274,7 +275,11 @@ class SQLStateStore:
         def read() -> tuple[Job, ...]:
             with _connect_read_only(self._database) as connection:
                 return _job_store.list_jobs(
-                    connection, agent_id, states=states, limit=limit
+                    connection,
+                    agent_id,
+                    states=states,
+                    limit=limit,
+                    created_after=created_after,
                 )
 
         return await settled_thread(read)

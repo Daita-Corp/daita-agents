@@ -23,6 +23,7 @@ from daita.jobs.models import (
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.models import (
     FinishReason,
+    MessageRole,
     ModelRequest,
     ModelResponse,
     ModelUsage,
@@ -402,6 +403,9 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
     started = asyncio.Event()
 
     async def hang(request: ModelRequest) -> ModelResponse:
+        if run_kind_steps(request) == 0:
+            # One measured request first, so the cut-off sub-run spent tokens.
+            return reply(ToolCall("look", "no_such_tool", {}))
         started.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
@@ -451,8 +455,17 @@ async def test_a_restart_resumes_from_the_checklist_and_reports_interrupted_subr
             DelegationState.DONE,
         ]
         assert done.checklist[0].status is ChecklistStatus.DONE
+        # The cut-off sub-run's spend is charged with the restarted job's runs.
+        resumed_tokens = len(resumed_model.requests) * REQUEST_USAGE.total_tokens
+        assert done.tokens_used > resumed_tokens
     finally:
         await agent.close()
+
+
+def run_kind_steps(request: ModelRequest) -> int:
+    """How many assistant replies this run has had so far."""
+
+    return sum(message.role is MessageRole.ASSISTANT for message in request.messages)
 
 
 async def test_the_done_card_carries_the_outputs_of_every_run_after_a_restart(

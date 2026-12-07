@@ -102,6 +102,8 @@ _CONTINUE_REASONS = frozenset(
     }
 )
 _QUOTA_HOLD = timedelta(minutes=5)
+# The reason a run cut off by a crash is recovered with.
+_RECOVERED = "previous_process_terminated"
 # An hour of back-to-back rate limits fails the job instead of holding it forever.
 _MAX_QUOTA_HOLDS = 12
 _REFUSED_UNBILLED = frozenset(
@@ -187,6 +189,7 @@ class JobSupervisor:
         machine_scope: MachineScopeBuilder,
         subrun_scope: SubrunScopeBuilder,
         load_transcript: Callable[[str], Awaitable[Transcript]],
+        load_result: Callable[[str], Awaitable[LoopExit | None]],
         list_artifacts: Callable[[str, int], Awaitable[tuple[ArtifactRef, ...]]],
         model_routes: tuple[str, ...],
         per_run_max_tokens: int,
@@ -212,6 +215,7 @@ class JobSupervisor:
         self._machine_scope = machine_scope
         self._subrun_scope = subrun_scope
         self._load_transcript = load_transcript
+        self._load_result = load_result
         self._list_artifacts = list_artifacts
         self._model_routes = tuple(model_routes)
         self._per_run_max_tokens = per_run_max_tokens
@@ -261,7 +265,7 @@ class JobSupervisor:
         if self._driver is not None:
             raise RuntimeError("job supervisor is already started")
         # Sub-runs do not survive a restart; their main run starts over.
-        await self._owner.interrupt_delegations(INTERRUPTED_BY_RESTART)
+        await self._owner.interrupt_delegations(INTERRUPTED_BY_RESTART, self._spent)
         self._driver = asyncio.create_task(
             self._drive(), name=f"daita-job-supervisor:{self._agent_id}"
         )
@@ -357,9 +361,9 @@ class JobSupervisor:
         now = self._clock()
         # Background polls share the state database's pressure permits.
         async with await self._admission.sqlite_pressure_permit():
-            running = await self._owner.list(
-                states=frozenset({JobState.RUNNING}), limit=50
-            )
+            running = [
+                job async for job in self._owner.every(frozenset({JobState.RUNNING}))
+            ]
         if self._execute_run is None:
             return False
         for job in running:
@@ -520,16 +524,7 @@ class JobSupervisor:
             # A closing host leaves it running: the restart reports it as
             # interrupted. Otherwise it stopped with its main run.
             if not self._closing:
-                await asyncio.shield(
-                    self._owner.end_delegation(
-                        job_id,
-                        delegation.id,
-                        state=DelegationState.FAILED,
-                        summary="Stopped with its main run.",
-                        tokens=tokens,
-                        sensitivity=sensitivity,
-                    )
-                )
+                await asyncio.shield(self._stopped(job_id, delegation.id, run_id))
             raise
         except JobError as error:
             summary = str(error)
@@ -665,6 +660,35 @@ class JobSupervisor:
                 continue  # One the Inbox cannot carry stays in /artifacts.
             total += ref.byte_size
         return tuple(outputs)
+
+    async def _stopped(self, job_id: str, delegation_id: str, run_id: str) -> None:
+        tokens, sensitivity = await self._spent(run_id)
+        await self._owner.end_delegation(
+            job_id,
+            delegation_id,
+            state=DelegationState.FAILED,
+            summary="Stopped with its main run.",
+            tokens=tokens,
+            sensitivity=sensitivity,
+        )
+
+    async def _spent(self, run_id: str) -> tuple[int, ModelSensitivity]:
+        """What a cut-off sub-run's run used, from its stored result.
+
+        A stopped run stores what it measured; a run a crash cut off is
+        recovered with unknown usage, which is charged the run limit.
+        """
+
+        try:
+            result = await self._load_result(run_id)
+        except KeyError:
+            return 0, ModelSensitivity.PUBLIC  # It never started a run.
+        if result is None:
+            return self._per_run_max_tokens, ModelSensitivity.PUBLIC
+        if result.reason == _RECOVERED:
+            # Recovery records the scope's ceiling, not what the run saw.
+            return self._charged_tokens(result), ModelSensitivity.PUBLIC
+        return self._charged_tokens(result), result.sensitivity
 
     def _charged_tokens(self, result: LoopExit) -> int:
         """Known usage counts as measured; unknown usage is charged the run limit.

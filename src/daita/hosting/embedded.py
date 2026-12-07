@@ -420,7 +420,7 @@ async def _live_scratch_areas(
         {
             *(conversation_area(item) for item in running),
             *(job_area(item) for item in running),
-            *(job_area(job.job_id) for job in await jobs.list(states=LIVE_JOB_STATES)),
+            *[job_area(job.job_id) async for job in jobs.every(LIVE_JOB_STATES)],
             *(
                 routine_area(item.occurrence_id)
                 for item in await routines.list_active_occurrences()
@@ -2243,6 +2243,7 @@ class EmbeddedAgent:
             machine_scope=machine_run_scope,
             subrun_scope=subrun_scope,
             load_transcript=store.load,
+            load_result=store.result,
             list_artifacts=lambda conversation_id, limit: artifact_store.list_refs(
                 conversation_id=conversation_id, limit=limit, newest_first=True
             ),
