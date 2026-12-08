@@ -42,24 +42,30 @@ class ModelSuggestion:
     recommendation: str | None = None
 
 
-# Curated model picker, reviewed 2026-09-22 against the vendors' official
+# Curated model picker, reviewed 2026-12-08 against the vendors' official
 # model catalogs. Runtime adapters continue to accept explicit model IDs
 # where the provider contract permits them.
 MODEL_SUGGESTIONS = {
     "openai": (
         ModelSuggestion(
             "openai",
-            "gpt-6-astra",
-            "GPT-6 Astra",
+            "gpt-6.2-astra",
+            "GPT-6.2 Astra",
             "Highest capability for difficult end-to-end data-agent work",
             "Recommended",
         ),
         ModelSuggestion(
             "openai",
-            "gpt-6-sol",
-            "GPT-6 Sol",
+            "gpt-6.2-sol",
+            "GPT-6.2 Sol",
             "Complex coding and agentic workflows at balanced cost",
             "Balanced",
+        ),
+        ModelSuggestion(
+            "openai",
+            "gpt-6.1-terra",
+            "GPT-6.1 Terra",
+            "Capable everyday agent work at lower cost",
         ),
         ModelSuggestion(
             "openai",
@@ -70,21 +76,15 @@ MODEL_SUGGESTIONS = {
         ),
         ModelSuggestion(
             "openai",
-            "gpt-5.6-sol",
-            "GPT-5.6 Sol",
-            "Frontier capability for complex data-agent work",
+            "gpt-6.1-sol",
+            "GPT-6.1 Sol",
+            "Earlier Sol model for complex agentic work",
         ),
         ModelSuggestion(
             "openai",
-            "gpt-5.6-terra",
-            "GPT-5.6 Terra",
-            "Balanced intelligence and cost for everyday workflows",
-        ),
-        ModelSuggestion(
-            "openai",
-            "gpt-5.6-luna",
-            "GPT-5.6 Luna",
-            "Efficient model for high-volume bounded tasks",
+            "gpt-6-astra",
+            "GPT-6 Astra",
+            "Earlier Astra model for difficult data-agent work",
         ),
     ),
     "anthropic": (
@@ -97,23 +97,23 @@ MODEL_SUGGESTIONS = {
         ),
         ModelSuggestion(
             "anthropic",
-            "claude-fable-5-1",
-            "Claude Fable 5.1",
+            "claude-fable-5-2",
+            "Claude Fable 5.2",
             "Highest-capability Claude model for difficult reasoning",
             "Frontier",
         ),
         ModelSuggestion(
             "anthropic",
-            "claude-sonnet-5",
-            "Claude Sonnet 5",
+            "claude-sonnet-5-5",
+            "Claude Sonnet 5.5",
             "Fast balance of speed and intelligence",
             "Balanced",
         ),
         ModelSuggestion(
             "anthropic",
-            "claude-haiku-4-5-20251001",
-            "Claude Haiku 4.5",
-            "Low-latency near-frontier model",
+            "claude-haiku-5-5",
+            "Claude Haiku 5.5",
+            "Low-latency model for high-volume agent tasks",
             "Fast",
         ),
         ModelSuggestion(
@@ -126,42 +126,41 @@ MODEL_SUGGESTIONS = {
     "codex": (
         ModelSuggestion(
             "codex",
-            "gpt-6-astra",
-            "GPT-6 Astra",
-            "Connect ChatGPT to Daita and use the subscription allowance",
+            "gpt-6.1-sol",
+            "GPT-6.1 Sol",
+            "Use GPT-6.1 Sol through Daita's ChatGPT connection",
             "Recommended",
         ),
         ModelSuggestion(
             "codex",
-            "gpt-6-sol",
-            "GPT-6 Sol",
-            "Balanced Codex model through Daita's ChatGPT connection",
-            "Balanced",
+            "gpt-6.2-astra",
+            "GPT-6.2 Astra",
+            "Use GPT-6.2 Astra through Daita's ChatGPT connection",
+        ),
+        ModelSuggestion(
+            "codex",
+            "gpt-6.2-sol",
+            "GPT-6.2 Sol",
+            "Use GPT-6.2 Sol through Daita's ChatGPT connection",
+        ),
+        ModelSuggestion(
+            "codex",
+            "gpt-6.1-terra",
+            "GPT-6.1 Terra",
+            "Use GPT-6.1 Terra through Daita's ChatGPT connection",
         ),
         ModelSuggestion(
             "codex",
             "gpt-6-luna",
             "GPT-6 Luna",
-            "Efficient Codex model through Daita's ChatGPT connection",
+            "Use GPT-6 Luna through Daita's ChatGPT connection",
             "Fast",
         ),
         ModelSuggestion(
             "codex",
-            "gpt-5.6-sol",
-            "GPT-5.6 Sol",
-            "Use GPT-5.6 Sol through Daita's ChatGPT connection",
-        ),
-        ModelSuggestion(
-            "codex",
-            "gpt-5.6-terra",
-            "GPT-5.6 Terra",
-            "Use GPT-5.6 Terra through Daita's ChatGPT connection",
-        ),
-        ModelSuggestion(
-            "codex",
-            "gpt-5.6-luna",
-            "GPT-5.6 Luna",
-            "Use GPT-5.6 Luna through Daita's ChatGPT connection",
+            "gpt-6-astra",
+            "GPT-6 Astra",
+            "Use GPT-6 Astra through Daita's ChatGPT connection",
         ),
     ),
     "claude-code": (
@@ -174,15 +173,15 @@ MODEL_SUGGESTIONS = {
         ),
         ModelSuggestion(
             "claude-code",
-            "claude-fable-5-1",
-            "Claude Fable 5.1",
+            "claude-fable-5-2",
+            "Claude Fable 5.2",
             "Complex work through the signed-in Claude Code client",
             "Frontier",
         ),
         ModelSuggestion(
             "claude-code",
-            "claude-sonnet-5",
-            "Claude Sonnet 5",
+            "claude-sonnet-5-5",
+            "Claude Sonnet 5.5",
             "Balanced work through the signed-in Claude Code client",
             "Balanced",
         ),
@@ -220,27 +219,21 @@ MODEL_SUGGESTIONS = {
             "gemini",
             "gemini-3.8-flash",
             "Gemini 3.8 Flash",
-            "Latest stable model for agentic and multimodal workflows",
+            "Latest stable Flash model for agentic and multimodal workflows",
             "Recommended",
         ),
         ModelSuggestion(
             "gemini",
-            "gemini-3.7-flash",
-            "Gemini 3.7 Flash",
-            "Stable balance of speed and intelligence for agent work",
-            "Strong",
+            "gemini-4-carbon",
+            "Gemini 4 Carbon",
+            "Highest-capability Gemini model for difficult work",
+            "Frontier",
         ),
         ModelSuggestion(
             "gemini",
             "gemini-3.6-flash",
             "Gemini 3.6 Flash",
             "Stable model for general agentic and everyday tasks",
-        ),
-        ModelSuggestion(
-            "gemini",
-            "gemini-3.5-flash",
-            "Gemini 3.5 Flash",
-            "Stable model for sustained agent and coding tasks",
         ),
         ModelSuggestion(
             "gemini",
@@ -260,6 +253,12 @@ MODEL_SUGGESTIONS = {
         ),
         ModelSuggestion(
             "grok",
+            "grok-4.6",
+            "Grok 4.6",
+            "Earlier model for agentic tool calling",
+        ),
+        ModelSuggestion(
+            "grok",
             "grok-4.5",
             "Grok 4.5",
             "Agentic tool calling for software and engineering tasks",
@@ -275,9 +274,10 @@ MODEL_SUGGESTIONS = {
         ),
         ModelSuggestion(
             "ollama",
-            "qwen3",
-            "Qwen 3",
-            "Local model with tool and reasoning support",
+            "qwen4",
+            "Qwen 4",
+            "Newest local Qwen with tools and reasoning; about 37 GB",
+            "Large",
         ),
         ModelSuggestion(
             "ollama",
