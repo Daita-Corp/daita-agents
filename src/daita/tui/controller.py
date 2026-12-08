@@ -56,7 +56,7 @@ from daita.host import service
 from daita.host.client import RemoteAgent
 from daita.host.paths import host_paths
 from daita.host.settings import read_setting, write_setting
-from daita.jobs import Job
+from daita.jobs import Job, JobState
 from daita.llm import ModelSensitivity
 from daita.llm.models import ToolCall, ToolResultBlock
 from daita.llm.provider_definitions import (
@@ -706,6 +706,16 @@ class PresentationController:
 
     async def list_jobs(self) -> tuple[Job, ...]:
         return await self.require_agent().list_jobs(limit=50)
+
+    async def conversation_jobs(self, conversation_id: str) -> tuple[Job, ...]:
+        """Finished jobs this conversation started."""
+
+        # shortcut: the 50 most recently changed finished jobs, enough for the
+        # chat a person has open; page with created_after if older ones matter.
+        jobs = await self.require_agent().list_jobs(
+            states=frozenset({JobState.DONE, JobState.FAILED}), limit=50
+        )
+        return tuple(job for job in jobs if job.conversation_id == conversation_id)
 
     async def work_board(self) -> WorkBoard:
         return await self.require_agent().work_board()

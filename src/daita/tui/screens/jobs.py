@@ -9,12 +9,20 @@ from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Input, Label, OptionList, Static
+from textual.widgets import (
+    Button,
+    Footer,
+    Input,
+    Label,
+    Markdown,
+    OptionList,
+    Static,
+)
 from textual.widgets.option_list import Option
 
 from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
 
-from ..sanitization import safe_display, sanitize_terminal_text
+from ..sanitization import safe_display, sanitize_markdown, sanitize_terminal_text
 from .confirm import ConfirmScreen
 
 _LIVE = frozenset({JobState.RUNNING, JobState.WAITING_FOR_YOU})
@@ -49,6 +57,8 @@ class JobsScreen(ModalScreen[None]):
             yield Static("", id="jobs-notice", markup=False)
             yield OptionList(id="jobs-list")
             with VerticalScroll(id="jobs-detail-scroll"):
+                # A finished job's result comes first, rendered like a chat answer.
+                yield Markdown("", id="jobs-result")
                 yield Static("", id="jobs-detail", markup=False)
             yield Input(placeholder="Answer the job's question", id="jobs-answer")
             yield Static(
@@ -187,6 +197,10 @@ class JobsScreen(ModalScreen[None]):
         if not self.is_mounted:
             return
         job = self._selected()
+        result = self.query_one("#jobs-result", Markdown)
+        summary = None if job is None else job.final_summary
+        result.display = bool(summary)
+        result.update(sanitize_markdown(summary or ""))
         self.query_one("#jobs-detail", Static).update(
             "No background jobs yet. Ask the agent to start one for long or "
             "multi-part work."
@@ -207,15 +221,24 @@ class JobsScreen(ModalScreen[None]):
             job.state is JobState.WAITING_FOR_YOU
             or (job.state is JobState.FAILED and job.failure_code in _LIMIT_FAILURES)
         )
-        self.query_one("#jobs-answer", Input).disabled = self._busy or not answerable
-        self.query_one("#jobs-answer-send", Button).disabled = (
-            self._busy or not answerable
-        )
+        for widget in (
+            self.query_one("#jobs-answer", Input),
+            self.query_one("#jobs-answer-send", Button),
+        ):
+            widget.display = answerable
+            widget.disabled = self._busy or not answerable
         self.query_one("#jobs-cancel", Button).disabled = (
             self._busy or job is None or job.state not in _LIVE
         )
         self.query_one("#jobs-refresh", Button).disabled = self._busy
         self.query_one("#jobs-close", Button).disabled = self._busy
+        # Lines with nothing to say take no rows from the result.
+        for line_id in ("#jobs-notice", "#jobs-error"):
+            line = self.query_one(line_id, Static)
+            line.display = bool(str(line.content))
+        live = job is not None and job.state in _LIVE
+        self.query_one("#jobs-help", Static).display = live
+        self.query_one("#jobs-cancel", Button).display = live
 
 
 def _clean(value: str, maximum: int, *, lines: bool = False) -> str:
@@ -238,9 +261,10 @@ def render_job(job: Job) -> str:
     """One job for the terminal; every model-written value is sanitized."""
 
     done, total = job.progress
+    # The objective's first line is its title; later lines carry hand-off context.
+    title, _, brief = job.objective.partition("\n")
     lines = [
-        _clean(job.objective, 2_000, lines=True),
-        "",
+        _clean(title, 300),
         f"State: {job.state.value.replace('_', ' ')}"
         + (f" ({_clean(job.failure_code, 128)})" if job.failure_code else "")
         + f"  ·  {done} of {total} done  ·  run {job.run_count} of {job.run_limit}",
@@ -270,8 +294,8 @@ def render_job(job: Job) -> str:
     if job.answers:
         lines += ["", "Your answers:"]
         lines += ["  " + _clean(answer.text, 400) for answer in job.answers[-5:]]
-    if job.final_summary:
-        lines += ["", "Result:", _clean(job.final_summary, 8_000, lines=True)]
+    if brief.strip():
+        lines += ["", "Brief:", _clean(brief.strip(), 2_000, lines=True)]
     return "\n".join(lines)
 
 

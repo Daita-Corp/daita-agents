@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from textual.widgets import Markdown
 
 from daita.jobs import JobState
 from daita.llm.models import ToolCall
@@ -215,6 +216,15 @@ async def test_jobs_screen_shows_the_checklist_and_answers_a_waiting_job(
                     break
             done = await wait_for_job(agent, job.job_id, in_state(JobState.DONE))
             assert [answer.text for answer in done.answers] == ["September"]
+            # A finished job shows its result, and nothing to answer.
+            result = app.screen.query_one("#jobs-result", Markdown)
+            for _ in range(40):
+                await pilot.press("r")
+                await pilot.pause(0.05)
+                if result.display:
+                    break
+            assert "Used the answer." in result.source
+            assert app.screen.query_one("#jobs-answer", Input).display is False
             app.exit(0)
     finally:
         await agent.close()

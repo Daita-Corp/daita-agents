@@ -2035,6 +2035,7 @@ class EmbeddedAgent:
                 profile=model_profile,
                 user_timezone=(lambda: None) if hosted else None,
                 effect_receipts=store,
+                jobs=store,
                 memory=memory_store,
                 skills=skill_store,
                 semantics=store,

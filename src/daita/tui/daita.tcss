@@ -1022,8 +1022,8 @@ ArtifactsScreen.-compact #artifacts-help {
 }
 
 #jobs-list {
-    height: 9;
-    min-height: 4;
+    height: auto;
+    max-height: 9;
     padding: 0;
     border: none;
     border-top: solid $border;
@@ -1040,6 +1040,12 @@ ArtifactsScreen.-compact #artifacts-help {
     padding: 1 0;
     border: none;
     border-top: solid $border;
+}
+
+#jobs-result {
+    height: auto;
+    margin: 0 0 1 0;
+    padding: 0;
 }
 
 #jobs-detail {

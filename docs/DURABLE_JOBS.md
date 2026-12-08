@@ -23,7 +23,10 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 - finishes by writing its result, which arrives in the conversation's Inbox as
   a Done card, with a notification when no window is watching. The card lists
   the outputs the job and its sub-runs saved (`file_write(name=…)`), the
-  newest of each name from any of its runs, up to 8.
+  newest of each name from any of its runs, up to 8. The result also shows in
+  the chat that started the job, where it finished, and the chat's next turn is
+  given it, so you can ask about it without opening the Inbox. A job that
+  stops shows a notice there instead.
 
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays

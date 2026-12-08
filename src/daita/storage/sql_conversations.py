@@ -404,6 +404,18 @@ def conversation_exists(
     return row is not None
 
 
+def previous_turn_started_at(
+    connection: SQLConnection, agent_id: str, conversation_id: str, run_id: str
+) -> datetime | None:
+    row = connection.execute(
+        """SELECT input FROM runs
+           WHERE agent_id = ? AND conversation_id = ? AND id != ?
+           ORDER BY turn_index DESC LIMIT 1""",
+        (agent_id, conversation_id, run_id),
+    ).fetchone()
+    return None if row is None else decode_run_input(row[0]).created_at
+
+
 def clear_conversations(connection: SQLConnection, agent_id: str) -> int:
     # A live job's runs and running sub-runs are its working state.
     live_job_conversations = {

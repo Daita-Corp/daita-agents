@@ -8,6 +8,7 @@ from typing import Any
 
 from daita import ConversationRun, LoopExit, LoopExitKind, Transcript
 from daita.capabilities import DEFAULT_APPROVAL_REASON
+from daita.jobs import Job, JobState
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
 
 from .models import ToolCardDetails, ToolCardState, ToolTablePreview, TranscriptBlock
@@ -544,16 +545,24 @@ def project_conversation(
     runs: Sequence[ConversationRun],
     *,
     tool_pairs: Mapping[str, ToolPairs],
+    jobs: Sequence[Job] = (),
     tools_expanded: bool = False,
     show_thinking: bool = False,
 ) -> tuple[TranscriptBlock, ...]:
     """Project every persisted run in one conversation in turn order.
 
-    ``tool_pairs`` maps each run ID to its executed tool evidence.
+    ``tool_pairs`` maps each run ID to its executed tool evidence. Jobs this
+    conversation started show their result where they finished.
     """
 
     blocks: list[TranscriptBlock] = []
+    finished = sorted(
+        (job for job in jobs if job.state in {JobState.DONE, JobState.FAILED}),
+        key=lambda job: job.updated_at,
+    )
     for run in runs:
+        while finished and finished[0].updated_at < run.transcript.run.created_at:
+            blocks.extend(job_result_blocks(finished.pop(0)))
         blocks.extend(
             project_transcript(
                 run.transcript,
@@ -581,6 +590,34 @@ def project_conversation(
                     ),
                 )
             )
+    for job in finished:
+        blocks.extend(job_result_blocks(job))
+    return tuple(blocks)
+
+
+def job_result_blocks(job: Job) -> tuple[TranscriptBlock, ...]:
+    """A finished job's result, shown in the chat that started it."""
+
+    # The objective's first line; later lines carry the chat's hand-off context.
+    title, _cut = truncate_display_text(
+        one_logical_line(job.objective.split("\n", 1)[0]), 100
+    )
+    if job.state is JobState.FAILED:
+        reason = job.failure_code or "failed"
+        return (
+            TranscriptBlock(
+                "notice",
+                f"{job.job_id}:result",
+                f"Job stopped ({reason}): {title} Open /work for details.",
+            ),
+        )
+    blocks = [
+        TranscriptBlock("notice", f"{job.job_id}:result", f"Job finished: {title}")
+    ]
+    if job.final_summary:
+        blocks.append(
+            TranscriptBlock("assistant", f"{job.job_id}:summary", job.final_summary)
+        )
     return tuple(blocks)
 
 
