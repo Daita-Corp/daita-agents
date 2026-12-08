@@ -42,6 +42,10 @@ second version's link to the first.
   result in that chat where it finished, as well as on its Done card, and a
   job that stops shows a notice there. The chat's next turn is given the
   result, so a follow-up question about it needs no search.
+  On the Jobs screen (and from a job's card on the Work board) a finished
+  job's result comes first, rendered as Markdown, with the objective as a
+  one-line title; the answer box, Cancel and help lines show only when they
+  apply.
 - **Job hand-off from chat.** `job_start` takes a bounded `context` of what was
   discussed, and its reply names the job's objective, sources, limits and how
   to cancel it. It is now always offered in chat rather than found by search,
