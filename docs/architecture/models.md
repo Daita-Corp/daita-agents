@@ -53,7 +53,7 @@ The Anthropic adapter marks the system block with an ephemeral cache breakpoint 
 turns on top-level automatic caching for the conversation tail. The count call sends
 the same arguments, so counting shares the markers. They are sent regardless of the
 model profile's `supports_prompt_caching` flag. On the preserved-thinking models
-(claude-fable-5-1, claude-mythos-5-1, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5)
+(claude-fable-5-2, claude-fable-5-1, claude-mythos-5-1, claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5)
 it also sends adaptive `thinking` with `block_binding.prefix_mismatch_behavior` set to
 `drop_block` and the `thinking-binding-controls-2026-08-01` beta header, because a
 `toolbox_load` mid-run changes the tool list and the signed thinking blocks would otherwise

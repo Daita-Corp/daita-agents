@@ -152,8 +152,9 @@ def test_api_equivalent_cost_is_notional_codex_token_pricing() -> None:
     )
     notional = live_billing.api_equivalent_cost(usage, "codex:gpt-5.6-terra")
     assert notional is not None
-    # 8,000 uncached at $2.50, 2,000 cached at $0.25, 1,000 output at $15 per 1M.
-    assert Decimal(str(notional["api_equivalent_cost_usd"])) == Decimal("0.0355")
+    # 8,000 uncached at $2, 2,000 cached at $0.20, 1,000 output at $12 per 1M
+    # (the list price from 2026-12-08).
+    assert Decimal(str(notional["api_equivalent_cost_usd"])) == Decimal("0.0284")
     assert notional["api_equivalent_cost_status"] == "complete"
     assert notional["basis"] == "codex_reported_tokens_at_api_rates"
     assert notional["rate_model_id"] == "openai:gpt-5.6-terra"
@@ -215,7 +216,7 @@ async def test_claude_code_subscription_uses_sonnet_without_a_stored_login(
     monkeypatch.setenv(live_billing.SUBSCRIPTION_ENV, "claude-code")
     assert (
         live_billing.live_model_id("openai:gpt-5.6-terra")
-        == "claude-code:claude-sonnet-5"
+        == "claude-code:claude-sonnet-5-5"
     )
     assert (
         live_billing.live_model_id("anthropic:claude-opus-5-5")
@@ -230,7 +231,7 @@ async def test_claude_code_subscription_uses_sonnet_without_a_stored_login(
         require_streaming=True,
     )
     try:
-        assert profile.id == provider.provider_id == "claude-code:claude-sonnet-5"
+        assert profile.id == provider.provider_id == "claude-code:claude-sonnet-5-5"
     finally:
         await provider.close()
     assert not keyring_client.values
@@ -249,6 +250,6 @@ def test_postgresql_claude_code_route_takes_no_credential_reference(
     config = postgres_harness.live_config("openai:gpt-5.6-terra")
     assert config.model_route is not None
     candidate = config.model_route.candidates[0]
-    assert candidate.provider_id == "claude-code:claude-sonnet-5"
+    assert candidate.provider_id == "claude-code:claude-sonnet-5-5"
     assert candidate.secret_reference is None
     assert config.limits.max_estimated_cost_usd is None

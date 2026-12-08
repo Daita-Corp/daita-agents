@@ -190,7 +190,7 @@ def test_bundled_schedule_file_is_bounded_packaged_and_official():
 
     assert schedule_file.is_file()
     assert 0 < len(data) <= 256 * 1_024
-    assert len(schedules) == 31
+    assert len(schedules) == 52
     assert {item.provider for item in schedules} == {
         "anthropic",
         "gemini",
@@ -198,10 +198,14 @@ def test_bundled_schedule_file_is_bounded_packaged_and_official():
     }
     assert {item.model for item in schedules} == {
         "claude-haiku-4-5-20251001",
+        "claude-haiku-5-5",
         "claude-fable-5-1",
+        "claude-fable-5-2",
         "claude-opus-4-8",
         "claude-opus-5-5",
         "claude-sonnet-5",
+        "claude-sonnet-5-5",
+        "gemini-4-carbon",
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
@@ -213,6 +217,10 @@ def test_bundled_schedule_file_is_bounded_packaged_and_official():
         "gpt-6-astra",
         "gpt-6-sol",
         "gpt-6-luna",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
     }
     assert {item.endpoint for item in schedules} == {
         "generate_content",
@@ -223,11 +231,12 @@ def test_bundled_schedule_file_is_bounded_packaged_and_official():
         (item.usage_range.minimum_inclusive, item.usage_range.maximum_inclusive)
         for item in schedules
         if item.usage_range is not None
-    } == {(0, 272_000), (272_001, None)}
+    } == {(0, 100_000), (100_001, None), (0, 272_000), (272_001, None)}
     assert all(
         source.url.startswith(
             (
                 "https://ai.google.dev/",
+                "https://aistudio.google.com/",
                 "https://developers.openai.com/",
                 "https://platform.claude.com/",
             )
