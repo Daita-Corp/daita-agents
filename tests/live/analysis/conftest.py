@@ -82,7 +82,7 @@ def paid_case():
     if _RESERVED + per_run > aggregate:
         pytest.fail("The finite aggregate model-cost ceiling is exhausted")
     _RESERVED += per_run
-    model_id = os.environ.get("DAITA_ANALYSIS_LIVE_MODEL_ID", "openai:gpt-5.6-terra")
+    model_id = os.environ.get("DAITA_ANALYSIS_LIVE_MODEL_ID", "openai:gpt-6.1-terra")
     key_name = {
         "openai": "OPENAI_API_KEY",
         "anthropic": "ANTHROPIC_API_KEY",

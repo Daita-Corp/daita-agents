@@ -104,7 +104,7 @@ async def test_real_remote_natural_reads_reuse_session_restart_and_answer_follow
             workload="public_web_read",
             repetition=repetition,
         )
-        model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-5.6-terra")
+        model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-6.1-terra")
         for phase in ("cold", "warm", "restarted"):
             if phase == "restarted":
                 await scenario.agent.close()

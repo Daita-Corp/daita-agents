@@ -75,7 +75,7 @@ REPORT_INSTRUCTION = (
 
 def model_ids():
     values = tuple(
-        v.strip() for v in os.environ.get(MODEL_ENV, "openai:gpt-5.6-terra").split(",")
+        v.strip() for v in os.environ.get(MODEL_ENV, "openai:gpt-6.1-terra").split(",")
     )
     if not 1 <= len(values) <= 3 or not all(values) or len(set(values)) != len(values):
         raise ValueError(

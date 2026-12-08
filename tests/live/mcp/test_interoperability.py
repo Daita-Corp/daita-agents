@@ -122,7 +122,7 @@ async def test_real_model_reads_remote_mcp_after_agent_restart(
         authentication = MCPAuthentication.no_auth()
         secrets = EmptySecretProvider()
 
-    model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-5.6-terra")
+    model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-6.1-terra")
     if not model_id.startswith("openai:"):
         raise ValueError("DAITA_LIVE_MCP_MODEL_ID must be a reviewed OpenAI tool model")
 

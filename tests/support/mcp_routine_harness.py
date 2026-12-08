@@ -83,7 +83,7 @@ REPORT_INSTRUCTION = (
 def model_ids() -> tuple[str, ...]:
     values = tuple(
         value.strip()
-        for value in os.environ.get(MODEL_IDS_ENV, "openai:gpt-5.6-terra").split(",")
+        for value in os.environ.get(MODEL_IDS_ENV, "openai:gpt-6.1-terra").split(",")
     )
     if not 1 <= len(values) <= 3 or not all(values) or len(set(values)) != len(values):
         raise ValueError(f"{MODEL_IDS_ENV} requires one to three distinct model IDs")

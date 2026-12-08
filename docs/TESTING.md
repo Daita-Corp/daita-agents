@@ -106,7 +106,7 @@ installation. Model turns
 may be scripted for deterministic faults; native execution and teardown are real.
 
 Run on macOS ARM64 with `.[dev,analysis]` installed. The live model defaults to
-reviewed `openai:gpt-5.6-terra`, reads configured repository `.env` credentials
+reviewed `openai:gpt-6.1-terra`, reads configured repository `.env` credentials
 without displaying them, and permits at most $0.50 per paid run and $5.00 aggregate
 reserved model cost per invocation. Set `DAITA_ANALYSIS_LIVE_MODEL_ID`,
 `DAITA_ANALYSIS_LIVE_MAX_COST_USD`, `DAITA_ANALYSIS_LIVE_SUITE_MAX_COST_USD` or
@@ -404,7 +404,7 @@ is provisioned by this suite.
 
 Run on the existing macOS ARM64 native analysis environment. Configure reviewed
 tool-capable API models through `DAITA_STAGE_B_BENCHMARK_MODEL_IDS` (comma-separated,
-one to six; default `openai:gpt-5.6-terra`). Export
+one to six; default `openai:gpt-6.1-terra`). Export
 `DAITA_STAGE_B_BENCHMARK_LLM_API_KEY` or provider-specific
 `DAITA_STAGE_B_BENCHMARK_OPENAI_API_KEY`, `...ANTHROPIC_API_KEY`,
 `...GEMINI_API_KEY` or `...GROK_API_KEY` privately. The harness reuses the existing
@@ -472,7 +472,7 @@ Run only after explicit live-model authorization:
 
 ```bash
 DAITA_RUN_LIVE_ARTIFACT_LIFECYCLE=1 \
-DAITA_ARTIFACT_LIVE_MODEL_ID=openai:gpt-5.6-terra \
+DAITA_ARTIFACT_LIVE_MODEL_ID=openai:gpt-6.1-terra \
 DAITA_ARTIFACT_LIVE_MAX_COST_USD=0.15 \
 .venv/bin/python -m pytest tests/live/artifacts/test_lifecycle.py \
   -o addopts="--tb=short -q --strict-markers" \
@@ -506,7 +506,7 @@ DAITA_LIVE_BILLING=subscription DAITA_RUN_LIVE_COMBINED_QUERY=1 \
 ```
 
 Under API billing, choose the model with `DAITA_COMBINED_QUERY_LIVE_MODEL_ID`
-(default `openai:gpt-5.6-terra`), set `DAITA_COMBINED_QUERY_LIVE_LLM_API_KEY` or
+(default `openai:gpt-6.1-terra`), set `DAITA_COMBINED_QUERY_LIVE_LLM_API_KEY` or
 the provider's ordinary key, and cap each run with
 `DAITA_COMBINED_QUERY_LIVE_MAX_COST_USD` (default `$0.50`).
 
@@ -548,7 +548,7 @@ the exact `MCP_HOST` endpoint. It has two separately authorized cases:
 - Both `DAITA_RUN_LIVE_MCP=1` and `DAITA_RUN_LIVE_MCP_LLM=1` enable two real OpenAI
   runs: inspect and attach, load/call in the same Agent, close/reopen the home,
   load/call again, verify exact arguments/provenance and grounded final answers.
-  It uses `OPENAI_API_KEY`, defaults to `openai:gpt-5.6-terra`, and caps estimated
+  It uses `OPENAI_API_KEY`, defaults to `openai:gpt-6.1-terra`, and caps estimated
   model cost at `$0.50` per run (`$1.00` total by default). Override with
   `DAITA_LIVE_MCP_MODEL_ID` (a reviewed OpenAI tool model) and finite positive
   `DAITA_LIVE_MCP_MAX_COST_USD`.
@@ -915,7 +915,7 @@ DAITA_LIVE_BILLING=api OPENAI_API_KEY=... .venv/bin/python scripts/live_smoke.py
 
 To bill the Claude subscription instead, sign in once with `claude auth login`
 and add `DAITA_LIVE_SUBSCRIPTION=claude-code`. Every case then runs on
-`claude-code:claude-sonnet-5`, with no stored login and no API-equivalent cost:
+`claude-code:claude-sonnet-5-5`, with no stored login and no API-equivalent cost:
 
 ```bash
 DAITA_LIVE_BILLING=subscription DAITA_LIVE_SUBSCRIPTION=claude-code \

@@ -190,7 +190,7 @@ def _write_report(report, output_directory: Path, model_id: str) -> tuple[Path, 
 
 
 async def test_live_fixture_baseline_teaching_and_learned_report(tmp_path: Path):
-    model_id = os.environ.get(_MODEL_ID, "openai:gpt-5.6-terra")
+    model_id = os.environ.get(_MODEL_ID, "openai:gpt-6.1-terra")
     _required_environment(_DATABASE_PASSWORD)
     output_directory = Path(
         os.environ.get(_OUTPUT_DIR, str(tmp_path / "learning-evaluation-reports"))
