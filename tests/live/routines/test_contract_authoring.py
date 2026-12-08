@@ -50,7 +50,7 @@ def _api_key() -> str:
 async def test_model_saves_example_routine_with_one_call_and_one_confirm(
     tmp_path: Path, record_property
 ) -> None:
-    model_id = os.environ.get("DAITA_CONTRACT_MODEL_ID", "openai:gpt-5.6-terra")
+    model_id = os.environ.get("DAITA_CONTRACT_MODEL_ID", "openai:gpt-6.1-terra")
     profile, provider = live_provider(
         model_id, api_key=_api_key, max_output_tokens=2_048
     )
@@ -109,7 +109,7 @@ async def test_model_saves_example_routine_with_one_call_and_one_confirm(
 async def test_model_moves_pauses_and_resumes_a_routine_in_conversation(
     tmp_path: Path, record_property
 ) -> None:
-    model_id = os.environ.get("DAITA_CONTRACT_MODEL_ID", "openai:gpt-5.6-terra")
+    model_id = os.environ.get("DAITA_CONTRACT_MODEL_ID", "openai:gpt-6.1-terra")
     profile, provider = live_provider(
         model_id, api_key=_api_key, max_output_tokens=2_048
     )

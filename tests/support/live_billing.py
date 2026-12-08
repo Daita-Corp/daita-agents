@@ -4,7 +4,7 @@ Live suites default to pay-as-you-go API keys. Setting
 ``DAITA_LIVE_BILLING=subscription`` routes their reviewed ``openai:<model>``
 choice through the matching ``codex:<model>`` subscription route instead.
 Adding ``DAITA_LIVE_SUBSCRIPTION=claude-code`` uses the signed-in Claude Code
-client (``claude auth login``) with ``claude-code:claude-sonnet-5`` instead;
+client (``claude auth login``) with ``claude-code:claude-sonnet-5-5`` instead;
 it needs no stored login and records no API-equivalent cost.
 
 The subscription login is stored only in the local OS keychain under a
@@ -58,7 +58,7 @@ CREDENTIAL = SecretReference.keychain("codex-subscription")
 SUBSCRIPTION_PROVIDER = "codex"
 SUBSCRIPTION_ENV = "DAITA_LIVE_SUBSCRIPTION"
 CLAUDE_CODE_PROVIDER = "claude-code"
-CLAUDE_CODE_MODEL = "claude-sonnet-5"
+CLAUDE_CODE_MODEL = "claude-sonnet-5-5"
 API_EQUIVALENT_BASIS = "codex_reported_tokens_at_api_rates"
 
 

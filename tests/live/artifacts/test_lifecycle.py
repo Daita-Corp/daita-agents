@@ -80,7 +80,7 @@ def _cost_limit() -> Decimal:
 
 
 def _live_model() -> tuple[ModelProfile, ManagedModelProvider]:
-    model_id = os.environ.get(_MODEL_ID, "openai:gpt-5.6-terra")
+    model_id = os.environ.get(_MODEL_ID, "openai:gpt-6.1-terra")
     key_name = _API_KEYS.get(model_id.partition(":")[0])
     if key_name is None:
         pytest.fail(f"{_MODEL_ID} must name a reviewed API-backed tool-capable model")

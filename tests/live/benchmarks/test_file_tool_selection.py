@@ -37,7 +37,7 @@ from daita.loop.models import LoopExit, LoopExitKind
 from tests.support.live_billing import cost_cap, live_model_id, live_provider
 
 _AUTHORIZATION = "DAITA_RUN_LIVE_FILE_TOOL_SELECTION"
-_MODEL = os.environ.get("DAITA_FILE_TOOLS_LIVE_MODEL_ID", "openai:gpt-5.6-terra")
+_MODEL = os.environ.get("DAITA_FILE_TOOLS_LIVE_MODEL_ID", "openai:gpt-6.1-terra")
 _REPEATS = int(os.environ.get("DAITA_FILE_TOOLS_REPEATS", "3"))
 _REPORT_DIR = Path(
     os.environ.get(

@@ -52,7 +52,7 @@ pytestmark = [
     ),
 ]
 
-_MODEL = os.environ.get("DAITA_LIVE_JOBS_MODEL_ID", "openai:gpt-5.6-terra")
+_MODEL = os.environ.get("DAITA_LIVE_JOBS_MODEL_ID", "openai:gpt-6.1-terra")
 _REPEATS = int(os.environ.get("DAITA_LIVE_ANALYSIS_JOB_REPEATS", "1"))
 # A straight-through main run spent about 190k tokens, so half of that makes
 # the job carry its work across several runs.

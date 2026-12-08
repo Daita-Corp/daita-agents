@@ -336,10 +336,18 @@ PROVIDER_DEFINITIONS = (
         tool_schema_keywords=PROJECTED_SCHEMA_KEYWORDS,
         tool_schema_nullable_types=True,
         # Levels the Responses API names as supported for each reviewed model,
-        # checked live on 2026-11-05; none accepts "minimal".
+        # checked live on 2026-11-05 and 2026-12-08; none accepts "minimal".
         reasoning_efforts=("none", "low", "medium", "high", "xhigh", "max"),
         model_reasoning_efforts=MappingProxyType(
-            {"gpt-6-astra": ("low", "medium", "high", "xhigh", "max")}
+            {
+                model: ("low", "medium", "high", "xhigh", "max")
+                for model in (
+                    "gpt-6-astra",
+                    "gpt-6.2-astra",
+                    "gpt-6.2-sol",
+                    "gpt-6.1-sol",
+                )
+            }
         ),
     ),
     ProviderDefinition(

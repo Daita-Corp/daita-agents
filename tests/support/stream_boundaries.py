@@ -10,7 +10,7 @@ from typing import Any
 
 HARD_SECONDS = 0.7
 READ_SECONDS = 0.2
-MODEL = "gpt-5.6-terra"
+MODEL = "gpt-6.1-terra"
 
 
 def live_probe_fixture(scale: str) -> tuple[str, list[dict]]:

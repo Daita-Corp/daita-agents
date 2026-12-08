@@ -46,7 +46,7 @@ pytestmark = [
     ),
 ]
 
-_MODEL = os.environ.get("DAITA_LIVE_JOBS_MODEL_ID", "openai:gpt-5.6-terra")
+_MODEL = os.environ.get("DAITA_LIVE_JOBS_MODEL_ID", "openai:gpt-6.1-terra")
 _JOB_TIMEOUT = 15 * 60
 _LIMITS = LoopLimits(
     max_steps=24,

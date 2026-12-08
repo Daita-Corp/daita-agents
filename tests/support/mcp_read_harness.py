@@ -277,7 +277,7 @@ class ReadBudget:
 def read_provider() -> tuple[ModelProfile, RecordingProvider]:
     if os.environ.get(AUTHORIZATION) != "1":
         raise ValueError(f"{AUTHORIZATION}=1 is required before resolving credentials")
-    model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-5.6-terra")
+    model_id = os.environ.get("DAITA_LIVE_MCP_MODEL_ID", "openai:gpt-6.1-terra")
     if not model_id.startswith("openai:"):
         raise ValueError("DAITA_LIVE_MCP_MODEL_ID must be a reviewed OpenAI tool model")
 

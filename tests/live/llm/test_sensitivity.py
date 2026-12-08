@@ -39,7 +39,7 @@ _AUTHORIZATION = "DAITA_RUN_LIVE_STAGE0_SENSITIVITY"
 _MODEL_ID = "DAITA_STAGE0_LIVE_MODEL_ID"
 _MODEL_KEY = "DAITA_STAGE0_LIVE_LLM_API_KEY"
 _MAX_COST = "DAITA_STAGE0_LIVE_MAX_COST_USD"
-_DEFAULT_MODEL_ID = "openai:gpt-5.6-terra"
+_DEFAULT_MODEL_ID = "openai:gpt-6.1-terra"
 _API_PROVIDERS = frozenset({"anthropic", "gemini", "grok", "openai"})
 
 pytestmark = [

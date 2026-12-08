@@ -65,7 +65,7 @@ from daita.security import SecretReference
 from tests.support.job_benchmarks import RecordingProvider
 from tests.support.stream_boundaries import live_probe_fixture
 
-MODELS = {"openai": "gpt-5.6-terra", "gemini": "gemini-3.5-flash"}
+MODELS = {"openai": "gpt-6.1-terra", "gemini": "gemini-3.5-flash"}
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "gemini": "https://generativelanguage.googleapis.com",

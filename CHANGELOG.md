@@ -9,6 +9,20 @@ to open: upgrade again rather than downgrading. The same holds for a home
 where `file_write` wrote one output name twice: 1.3.6 and earlier reject the
 second version's link to the first.
 
+- **Model catalog refresh (reviewed 2026-12-08).** New reviewed models with
+  limits and list prices: Claude Fable 5.2, Sonnet 5.5 and Haiku 5.5 (Haiku 5.5
+  is priced higher above 100,000 prompt tokens); GPT-6.2 Astra, GPT-6.2 Sol,
+  GPT-6.1 Sol and GPT-6.1 Terra, over the API and the ChatGPT connection; and
+  Gemini 4 Carbon. GPT-5.6 Terra and Luna now cost $2/$12 and $0.20/$1.20 per
+  million input/output tokens, so cost estimates and dollar limits from
+  2026-12-08 use the lower prices. The model picker moves to the current models:
+  GPT-6.2 Astra is the recommended OpenAI model, GPT-6.1 Sol the recommended
+  ChatGPT-connection model (OpenAI removed GPT-5.6 Sol and Terra from Codex on
+  2026-12-02), Sonnet 5.5 and Haiku 5.5 replace Sonnet 5 and Haiku 4.5 for the
+  Anthropic API, and Grok 4.6 and Qwen 4 are added. Gemini 3.7 Flash and 3.5
+  Flash, which Google now routes to 3.8 Flash and 3.6 Flash, and Qwen 3 leave
+  the picker. Models that leave the picker keep their reviewed limits and
+  prices, so agents already set up with them keep working.
 - **Jobs deliver their outputs.** A job's Done card in the Inbox now lists the
   outputs the job saved, as a routine's does, so `file_write(name="report.md")`
   in a job reaches the person. It lists the newest output of each name from any

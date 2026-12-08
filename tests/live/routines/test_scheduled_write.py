@@ -59,7 +59,7 @@ pytestmark = [
 ]
 
 NAME = "native-acceptance"
-_MODEL = os.environ.get("DAITA_LIVE_SCHEDULED_WRITE_MODEL_ID", "openai:gpt-5.6-terra")
+_MODEL = os.environ.get("DAITA_LIVE_SCHEDULED_WRITE_MODEL_ID", "openai:gpt-6.1-terra")
 _TIMEOUT = 10 * 60
 _LIMITS = LoopLimits(
     max_steps=16,

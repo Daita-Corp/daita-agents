@@ -77,7 +77,7 @@ class SmokeCase:
     resource: str | None = None
 
 
-_MODEL = "openai:gpt-5.6-terra"
+_MODEL = "openai:gpt-6.1-terra"
 _PHASE_F = {
     "DAITA_RUN_LIVE_PHASE_F_MCP": "1",
     "DAITA_PHASE_F_LIVE_PROFILE": "user_flow",

@@ -75,6 +75,7 @@ _STREAM_MISSING = object()
 # changed tool list (toolbox_load) breaks the signature; ask to drop the block, not 400.
 _PRESERVED_THINKING_MODELS = frozenset(
     {
+        "claude-fable-5-2",
         "claude-fable-5-1",
         "claude-mythos-5-1",
         "claude-opus-5-5",
@@ -725,9 +726,12 @@ class AnthropicMessagesProvider:
             )
         qualifiers = {"service_tier": billing.service_tier}
         if response_model in {
+            "claude-fable-5-2",
             "claude-fable-5-1",
+            "claude-haiku-5-5",
             "claude-opus-4-8",
             "claude-opus-5-5",
+            "claude-sonnet-5-5",
             "claude-sonnet-5",
         }:
             if billing.inference_geo is None:

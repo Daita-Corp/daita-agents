@@ -7,45 +7,63 @@ from daita.tui.models import MODEL_SUGGESTIONS
 
 _PICKER_SUGGESTIONS = {
     "openai": (
-        "gpt-6-astra",
-        "gpt-6-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
         "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
     ),
     "anthropic": (
         "claude-opus-5-5",
-        "claude-fable-5-1",
-        "claude-sonnet-5",
-        "claude-haiku-4-5-20251001",
+        "claude-fable-5-2",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
         "claude-opus-4-8",
     ),
     "codex": (
-        "gpt-6-astra",
-        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
         "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+        "gpt-6-astra",
     ),
     "claude-code": (
         "claude-opus-5-5",
-        "claude-fable-5-1",
-        "claude-sonnet-5",
+        "claude-fable-5-2",
+        "claude-sonnet-5-5",
         "claude-haiku-4-5-20251001",
         "claude-opus-4-8",
     ),
     "grok-build": ("grok-4.7", "grok-4.5"),
     "gemini": (
         "gemini-3.8-flash",
-        "gemini-3.7-flash",
+        "gemini-4-carbon",
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
     ),
-    "grok": ("grok-4.7", "grok-4.5"),
-    "ollama": ("qwen3.8", "qwen3", "llama3.1", "mistral-small3.2"),
+    "grok": ("grok-4.7", "grok-4.6", "grok-4.5"),
+    "ollama": ("qwen3.8", "qwen4", "llama3.1", "mistral-small3.2"),
+}
+# Reviewed models left out of the picker but kept so agents already set up
+# with them keep their reviewed limits.
+_KEPT_FOR_EXISTING_AGENTS = {
+    "openai:gpt-6-sol",
+    "openai:gpt-5.6-sol",
+    "openai:gpt-5.6-terra",
+    "openai:gpt-5.6-luna",
+    "anthropic:claude-fable-5-1",
+    "anthropic:claude-sonnet-5",
+    "anthropic:claude-haiku-4-5-20251001",
+    "codex:gpt-6-sol",
+    "codex:gpt-5.6-sol",
+    "codex:gpt-5.6-terra",
+    "codex:gpt-5.6-luna",
+    "claude-code:claude-fable-5-1",
+    "claude-code:claude-sonnet-5",
+    "gemini:gemini-3.7-flash",
+    "gemini:gemini-3.5-flash",
 }
 
 
@@ -71,7 +89,9 @@ def test_every_reviewed_model_is_available_in_the_picker():
         for suggestion in suggestions
     }
 
-    assert set(profiles._REVIEWED_MODEL_PROFILES) <= picker_ids
+    assert (
+        set(profiles._REVIEWED_MODEL_PROFILES) - picker_ids == _KEPT_FOR_EXISTING_AGENTS
+    )
 
 
 def test_published_hard_limits_are_reviewed_for_current_hosted_suggestions():

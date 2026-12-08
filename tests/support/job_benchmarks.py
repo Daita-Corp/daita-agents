@@ -54,7 +54,7 @@ from tests.support.live_billing import (
 )
 from tests.support.workspace import workspace_for
 
-DEFAULT_MODEL_ID = "openai:gpt-5.6-terra"
+DEFAULT_MODEL_ID = "openai:gpt-6.1-terra"
 MODEL_IDS_ENV = "DAITA_STAGE_B_BENCHMARK_MODEL_IDS"
 GENERIC_KEY_ENV = "DAITA_STAGE_B_BENCHMARK_LLM_API_KEY"
 MAX_COST_ENV = "DAITA_STAGE_B_BENCHMARK_MAX_COST_USD"
