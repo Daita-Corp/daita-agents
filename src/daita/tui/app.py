@@ -620,6 +620,15 @@ class DaitaApp(App[int]):
             await self._refresh_status()
             needs_you = new_work.get(WorkColumn.NEEDS_YOU, 0)
             finished = new_work.get(WorkColumn.DONE, 0)
+            if finished and (self._run_task is None or self._run_task.done()):
+                # A job this chat started shows its result here; during a run
+                # the transcript reload after that run shows it instead.
+                try:
+                    await self._replace_conversation_transcript()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
             if notify_new and needs_you:
                 noun = "item needs" if needs_you == 1 else "items need"
                 self.notify(
@@ -650,6 +659,7 @@ class DaitaApp(App[int]):
             project_conversation(
                 runs,
                 tool_pairs=evidence,
+                jobs=await self.controller.conversation_jobs(conversation_id),
                 show_thinking=self.controller.show_model_thinking(),
             )
         )

@@ -2147,6 +2147,19 @@ class SQLStateStore:
 
         return await settled_thread(read)
 
+    async def previous_turn_started_at(
+        self, agent_id: str, conversation_id: str, run_id: str
+    ) -> datetime | None:
+        """When the conversation's turn before ``run_id`` started, if any."""
+
+        def read() -> datetime | None:
+            with _connect_read_only(self._database) as connection:
+                return _conversation_store.previous_turn_started_at(
+                    connection, agent_id, conversation_id, run_id
+                )
+
+        return await settled_thread(read)
+
     async def record_analysis_evidence(
         self, agent_id: str, evidence: AnalysisEvidence
     ) -> None:

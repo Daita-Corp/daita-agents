@@ -18,6 +18,7 @@ state alongside advisory documents and artifact bytes; its caller owns writer le
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from ..adapters.protocols import SourcePermissionStore
@@ -215,3 +216,7 @@ class StateStore(
     async def latest_terminal_conversation_run(
         self, agent_id: str, conversation_id: str
     ) -> ConversationRun | None: ...
+
+    async def previous_turn_started_at(
+        self, agent_id: str, conversation_id: str, run_id: str
+    ) -> datetime | None: ...

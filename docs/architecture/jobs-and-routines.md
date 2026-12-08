@@ -116,6 +116,12 @@ what their run recorded (the per-run token cap when that is unknown), across
 every live job, not one page; the model sees that and can delegate again. A run that ends with final text while
 no checklist item is `pending` or `in_progress` finishes the job: that text is
 its result, delivered to the originating conversation's Inbox as a Done card.
+The TUI also shows a finished or failed job in that conversation's transcript,
+placed by when it finished (the newest 50 finished jobs are read). The next
+person-started run in the conversation gets, in its start context, the result of
+each job of that conversation that finished after the previous turn began (at
+most 3, 8,000 characters each, marked as data); later turns read it with
+`job_inspect`. Nothing is stored for this.
 The card's `artifact_references` are the newest artifact of each filename in the
 job's conversation and its delegations' conversations, so from any main run or
 sub-run, at most

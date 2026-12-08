@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import timedelta
 
+from daita import ConversationRun, JobState, Transcript
+from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
+from daita.loop.models import RunInput
+from daita.tui.projection import project_conversation
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.tui._support import (
     MAX_CLIPBOARD_UTF8_BYTES,
@@ -33,6 +39,7 @@ from tests.tui._support import (
     TranscriptBlock,
     TranscriptView,
     _mock_profile,
+    _tui_job,
     clipboard_mechanism,
     context_window_text,
     datetime,
@@ -678,3 +685,42 @@ async def test_popup_copy_uses_terminal_aware_clipboard(monkeypatch):
         assert app.clipboard == "copy popup"
         assert app.screen is popup
         app.exit(0)
+
+
+def test_a_finished_job_shows_its_result_where_it_finished_in_its_chat():
+    start = datetime(2026, 12, 8, 18, 0, tzinfo=UTC)
+
+    def turn(index: int, text: str) -> ConversationRun:
+        run = RunInput(
+            id=f"run-{index}",
+            agent_id="agent-jobs",
+            message=text,
+            created_at=start + timedelta(minutes=10 * index),
+            conversation_id="conversation-jobs",
+        )
+        message = CanonicalMessage(MessageRole.USER, (TextBlock(text),))
+        return ConversationRun(index, Transcript(run, (message,)), None)
+
+    done = replace(
+        _tui_job("job-done"),
+        state=JobState.DONE,
+        updated_at=start + timedelta(minutes=5),
+        final_summary="Billing: 2,890 invoices.",
+    )
+    failed = replace(
+        _tui_job("job-failed"),
+        state=JobState.FAILED,
+        failure_code="job_token_limit_reached",
+        updated_at=start + timedelta(minutes=15),
+    )
+    blocks = project_conversation(
+        (turn(0, "Fan out subagents."), turn(1, "Anything else?")),
+        tool_pairs={"run-0": (), "run-1": ()},
+        jobs=(failed, done),
+    )
+    texts = [block.text for block in blocks]
+    # The result sits between the turn that started the job and the next one.
+    assert texts.index("Fan out subagents.") < texts.index("Billing: 2,890 invoices.")
+    assert texts.index("Billing: 2,890 invoices.") < texts.index("Anything else?")
+    # A stopped job is a notice after the turn it ended during.
+    assert blocks[-1].kind == "notice" and blocks[-1].identity == "job-failed:result"
