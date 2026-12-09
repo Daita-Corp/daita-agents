@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.7 (2026-12-07)
+## 1.3.7 (2026-12-08)
 
 Home revision unchanged (4). No home is migrated by this release. A home where
 an unattended run has run (`daita run`, `Agent.run` without an approval
