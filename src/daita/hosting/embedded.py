@@ -4993,6 +4993,9 @@ class EmbeddedAgent:
                 )
             self._keeper.forget(source_id)
             await self._retire_source_backends(source_id)
+            # Attempt every cleanup before reporting, so one failure never leaves
+            # a stored credential behind.
+            left: list[str] = []
             managed = self._managed_source_folder(detached)
             if managed is not None:
                 try:
@@ -5000,16 +5003,17 @@ class EmbeddedAgent:
                 except FileNotFoundError:
                     pass
                 except OSError:
-                    raise AgentHomeError(
-                        "source was detached, but its saved data could not be deleted"
-                    ) from None
+                    left.append("its saved data")
             for reference in references:
                 try:
                     await self._keychain.delete(reference)
                 except Exception:
-                    raise AgentHomeError(
-                        "source was detached, but its stored credential could not be deleted"
-                    ) from None
+                    if "its stored credential" not in left:
+                        left.append("its stored credential")
+            if left:
+                raise AgentHomeError(
+                    f"source was detached, but {' and '.join(left)} could not be deleted"
+                )
             return detached
 
     def _managed_source_folder(self, registration: SourceRegistration) -> Path | None:

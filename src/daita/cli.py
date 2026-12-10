@@ -1757,7 +1757,7 @@ def _source_from_attach_args(
     if args.kind == "sqlite":
         if args.path is None:
             raise ValueError("attach sqlite requires a path")
-        return SQLiteSource(args.path)
+        return SQLiteSource(args.path, name=args.source_name)
     if args.kind == "folder":
         if args.path is None:
             raise ValueError("attach folder requires a path")

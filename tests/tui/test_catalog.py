@@ -492,6 +492,38 @@ async def test_source_edit_rejects_a_zero_resource_preview_without_confirmation(
         app.exit(0)
 
 
+@pytest.mark.parametrize("adapter_id", ["folder", "http"])
+async def test_editing_a_source_type_without_an_edit_form_keeps_the_app_open(
+    monkeypatch, adapter_id: str
+):
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    source = SimpleNamespace(
+        id="source-1",
+        active=True,
+        adapter_id=adapter_id,
+        display_name="Files",
+        configuration={},
+    )
+
+    async def list_sources() -> tuple[object, ...]:
+        return (source,)
+
+    monkeypatch.setattr(app.controller, "list_sources", list_sources)
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        await app.push_screen(SourceEditScreen(source_id="source-1"))
+        edit = app.screen
+        assert isinstance(edit, SourceEditScreen)
+        await settle_until(
+            pilot,
+            lambda: "cannot be edited"
+            in str(edit.query_one("#source-edit-error").render()),
+        )
+        assert app.is_running
+        assert "cannot be edited" in str(edit.query_one("#source-edit-error").render())
+        app.exit(0)
+
+
 async def test_a_damaged_catalog_row_does_not_stop_the_app_or_sources(
     tmp_path: Path, start_host: StartHost
 ):

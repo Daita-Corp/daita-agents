@@ -11,7 +11,7 @@ from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, Select, Static
 
-from ..models import SSL_MODES, PickerOption
+from ..models import SSL_MODES, PickerOption, UserInputError
 from ..sanitization import sanitize_terminal_text
 from .confirm import ConfirmScreen
 from .selection import SelectionScreen
@@ -129,7 +129,19 @@ class SourceEditScreen(Screen[bool]):
         self._load_source(source)
 
     def _load_source(self, source: Any) -> None:
-        defaults = self.app.controller.source_edit_defaults(source)  # type: ignore[attr-defined]
+        try:
+            defaults = self.app.controller.source_edit_defaults(source)  # type: ignore[attr-defined]
+        except UserInputError as error:
+            # Raised inside a worker, an uncaught error would close the whole app.
+            self._show_error(
+                sanitize_terminal_text(
+                    str(error),
+                    maximum=512,
+                    preserve_lines=False,
+                    fallback="This source cannot be edited here.",
+                )
+            )
+            return
         self._source = source
         self._adapter_id = str(defaults["adapter_id"])
         self.query_one("#edit-source-name", Input).value = str(defaults["name"])

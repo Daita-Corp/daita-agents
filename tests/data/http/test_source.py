@@ -26,6 +26,7 @@ from daita.adapters.http import (
 from daita.adapters.registry import SourceOperation, SourceTypeRegistry
 from daita.catalog.models import ResourceKind
 from daita.host.codec import decode, encode
+from daita.hosting.errors import AgentHomeError
 from daita.llm.models import (
     FinishReason,
     MessageRole,
@@ -581,6 +582,31 @@ async def test_stored_api_key_belongs_to_the_source_and_leaves_with_it(
         assert _KEY not in repr(source.configuration)
         await agent.detach(source.id)
         assert reference.to_uri() in keychain.deleted
+        assert reference.to_uri() not in keychain.values
+    finally:
+        await agent.close()
+
+
+async def test_a_failed_folder_delete_still_removes_the_stored_api_key(
+    tmp_path: Path, api: _Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keychain = MemoryKeychain()
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "http-key", root=state, workspace=workspace_for(state), keychain=keychain
+    )
+    try:
+        reference = await agent.store_source_credential("http", _KEY)
+        # No folder given: Daita manages the source's data folder.
+        source = await agent.attach(_source(api, None, credential=reference))
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("folder is locked")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("daita.hosting.embedded.shutil.rmtree", refuse)
+            with pytest.raises(AgentHomeError, match="saved data"):
+                await agent.detach(source.id)
         assert reference.to_uri() not in keychain.values
     finally:
         await agent.close()
