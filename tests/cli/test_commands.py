@@ -28,6 +28,7 @@ from daita import (
     PostgreSQLSource,
     Skill,
     SkillSummary,
+    SQLiteSource,
     cli,
 )
 from daita._json import FrozenJsonObject
@@ -499,6 +500,19 @@ def test_attach_parser_builds_folder_source(tmp_path: Path):
     assert isinstance(source, FolderSource)
     assert Path(source.root) == tmp_path
     assert source.name == "Drop"
+
+
+def test_attach_parser_builds_sqlite_source_with_its_name(tmp_path: Path):
+    database = tmp_path / "sales.db"
+    args = cli.build_parser().parse_args(
+        ["attach", "atlas", "sqlite", str(database), "--source-name", "Sales"]
+    )
+
+    source = cli._source_from_attach_args(args)
+
+    assert isinstance(source, SQLiteSource)
+    assert Path(source.path) == database
+    assert source.name == "Sales"
 
 
 def test_attach_parser_builds_http_source(tmp_path: Path):
