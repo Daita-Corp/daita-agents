@@ -7,9 +7,9 @@ It separates two kinds of guidance:
 
 - **Invariants** are hard rules that protect users' data, authority and money. Do
   not break them. If a task appears to require it, stop and ask.
-- **Everything else** describes the current design. It is the default, not a
-  law. When a task needs a different design, follow *Proposing architecture
-  changes* instead of working around the current one.
+- **Everything else** describes the current design and how to work with it. It
+  is the default, not a law. When a task is better served by a different design,
+  change the design and update this file in the same change.
 
 Detailed subsystem notes live in [`docs/architecture/`](docs/architecture/README.md).
 
@@ -202,8 +202,7 @@ These protect users. Each comes with the reason it exists.
 ## Current design choices
 
 These describe how Daita is built today. They are deliberate, but they are not
-invariants. If a task needs to change one, follow *Proposing architecture
-changes*.
+invariants: change one when a task needs it, and update this section.
 
 - **One of each core owner:** one `AgentLoop` implementation, one
   `CapabilityRuntime`, one capability registry, one catalog, one artifact store,
@@ -262,14 +261,14 @@ changes*.
 - **Advisory learning.** Memory, user profile, skills and semantic notes are
   bounded advisory text, created through the ordinary foreground loop. There is
   no background learning agent.
-- **No general-purpose frameworks** for workflows, policy, middleware, lifecycle
-  hooks, vectors or telemetry. Add a concrete mechanism to the owner that needs
-  it first.
+- **Concrete mechanisms first.** There are no general-purpose frameworks for
+  workflows, policy, middleware, lifecycle hooks, vectors or telemetry; a
+  concrete mechanism in the owner that needs it usually comes first.
 
 ## Subsystem guide
 
-Each area has detailed notes in `docs/architecture/`. Read the relevant file
-before changing that area.
+Each area has detailed notes in `docs/architecture/`; they are the quickest way
+into an area you have not worked in.
 
 | Area | Summary | Notes |
 | --- | --- | --- |
@@ -315,38 +314,25 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 
 ### Add a source type
 1. Register a `SourceType`: built-in in `adapters/registry.py`, or passed at
-   composition through `AgentConfig.source_types`. Never add adapter-id dispatch
-   outside the type's own modules.
-2. Run the shared contract checks in `tests/support/source_contract.py`:
-   `assert_source_type_contract`, plus `assert_tabular_read_contract` when it
-   declares `TABULAR_READ`, `assert_change_detection_contract` when it
-   declares `CHANGE_PROBE`, and `assert_live_source_contract` for a live,
-   uncataloged source. A source without SQL needs only `reconcile` and a
-   `TABULAR_READ` backend to join combined queries.
-3. Implement `reconcile`: yield one INVENTORY batch listing every resource up to
+   composition through `AgentConfig.source_types`. Keep type-specific logic in
+   the type's own modules; shared code should dispatch through the registry.
+2. Implement `reconcile`: one INVENTORY batch listing every resource up to
    `max_inventory`, then DETAIL batches within the `DiscoveryRequest` budgets,
-   marking what a budget cuts `truncated` rather than failing on size. Implement
-   `health()` (`SourceHealth`); `Agent.check_source` calls it. The catalog only
-   records what `reconcile` found.
+   marking what a budget cuts `truncated` rather than failing on size.
    `DiscoveryRequest.fill` keeps every detailed `previous` entry that is still
-   listed and describes up to `max_resources` that lack detail.
-   Implement `CHANGE_PROBE` (`ChangeProbeBackend`) and declare the type's
-   `SourceFreshness` so the keeper can tell cheaply when the catalog is out of
-   date. A probe is one bounded read-only statement (or one stat walk), reports
-   names and hashes only, ignores the read scope, and fails with a
-   `ResourceAdapterError` code, never driver text. Its tokens must move exactly
-   with what a `reconcile` would record (a change it misses is never re-read),
-   and not with rows or statistics. A type without a probe is only fully
-   rechecked on its schedule. Set `source_object_id` only when it survives a
-   rename and column ordinals keep their identity while it holds: saved notes
-   follow renames on that proof.
-4. Declare stable `Capability`, `Executor` and optional `ToolView` identities and
-   compose them through `CapabilityRegistry` in `EmbeddedAgent`.
-5. Reads go through the one read policy, `validate_read` in
-   `domains/data/sql/read_validation.py`, which the data controller runs before
-   source I/O. A new SQL dialect must fit that policy; do not add a validator.
-   Return bounded schema-validated `ToolOutput`.
-6. Add focused contract tests and one public end-to-end test.
+   listed and describes up to `max_resources` that lack detail. Implement
+   `health()` (`SourceHealth`).
+3. For catalog freshness, implement `CHANGE_PROBE` and declare `SourceFreshness`.
+   A probe is one bounded read-only statement (or one stat walk) whose tokens
+   move exactly with what `reconcile` would record, not with rows or
+   statistics; it fails with a `ResourceAdapterError` code, never driver text
+   (invariant 8). Set `source_object_id` only when it survives a rename. Details
+   are in `docs/architecture/data-and-files.md`.
+4. Reads go through the read policy (`validate_read` in
+   `domains/data/sql/read_validation.py`) before source I/O (invariant 4). A new
+   SQL dialect needs its rules there.
+5. Run the shared contract checks in `tests/support/source_contract.py` for the
+   operations the type declares, plus one public end-to-end test.
 
 ### Add a model provider
 1. Implement `ManagedModelProvider` under `src/daita/llm/providers/`, delegating
@@ -362,8 +348,8 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 5. Add definition, lazy-import, translation, lifecycle, accounting, routing and
    architecture tests.
 
-Never add provider branches to `AgentLoop`. Details are in
-`docs/architecture/models.md`.
+Provider differences belong in the provider and its definition, not in
+`AgentLoop`. Details are in `docs/architecture/models.md`.
 
 ### Change a stored record or home file
 1. Change the schema in `storage/sqlite_schema.py` and the matching strict codec
@@ -438,62 +424,32 @@ revision is independent of the package version.
 
 ## Tests and checks
 
-Tests live under `tests/`, organized by their current production owner. Use
-`docs/TESTING.md` for the directory map, marker meanings, live requirements and
-examples. Put multi-owner public journeys in `tests/acceptance/`, external-service
-cases in `tests/live/`, and extended offline soaks in
-`tests/slow/`. Default pytest runs exclude live tests and extended soaks.
+Tests live under `tests/`, organized by their production owner. `docs/TESTING.md`
+has the directory map, markers, live requirements and examples. Multi-owner
+public journeys go in `tests/acceptance/`, external-service cases in
+`tests/live/`, and long offline soaks in `tests/slow/`; default runs exclude
+live tests and soaks.
 
-Before adding or changing a test:
+What a good test here looks like:
 
-1. Identify the current contract, its production owner, the defect to detect,
-   and the observable failure.
-2. Search that owner's suite and the relevant public acceptance cases for existing
-   coverage. Extend an existing case or parameter family when it protects the
-   same boundary; do not add another test merely for a new task or milestone.
-3. Exercise the real component responsible for the contract. Mock only
-   dependencies outside the behavior being asserted. Prefer real local state or
-   adapters, or installed SDKs with injected transport when their behavior is
-   the subject.
-4. State expected behavior independently of the production implementation. A
-   scripted model can verify framework execution and response forwarding; it
-   cannot establish model reasoning, tool-choice quality or grounded answers.
-5. Cover distinct boundaries and failure states without repeating the same
-   scenario at every layer. Preserve authorization, cancellation, exact usage,
-   rollback, receipt uncertainty, restart and no-replay distinctions.
-6. Use a behavior-based filename and descriptive test name. Do not introduce
-   phase, stage, milestone or obsolete MVP labels into collection names.
+- **It proves a behaviour exists, and a correct implementation never fails it.**
+  Assert outcomes, not wording, comments, private names, exact timings or
+  statement counts. A test that breaks on a harmless refactor is a bug in the
+  test.
+- **It doesn't slow development down.** Extend an existing case when it covers
+  the same boundary rather than adding a near-duplicate, and keep fixtures
+  narrow.
+- **It exercises the real component.** Mock only what is outside the behaviour
+  being tested. A scripted model can verify framework execution, not model
+  judgment.
+- **It keeps the safety distinctions:** authorization, cancellation, exact
+  usage, rollback, receipt uncertainty, restart and no-replay.
 
-Each retained test must protect a distinct current contract or materially
-different failure scenario. Remove a redundant test only after identifying its
-retained coverage; remove an obsolete or tautological test with a recorded
-reason. Replace a weak oracle before removing the only coverage of necessary
-behavior. Never remove unique coverage to achieve a count target or hide a
-failing or flaky test.
-
-Do not assert documentation wording, comments, exact private variable names or
-source-statement counts as proxies for behavior. Keep narrowly scoped structural
-tests for real import/public-surface boundaries and exact schema/dependency
-contracts where those are requirements.
-
-Use explicit `tests.<owner>...` or `tests.support...` imports. Test modules and
-support code must not import other `test_*.py` modules or `conftest.py`. Keep
-reusable ordinary helpers in support modules and fixtures in the narrowest
-applicable `conftest.py`. Do not introduce global auto-approval, permission
-bypasses, synthetic tool-loading behavior or mutable shared agent state through
-autouse fixtures. Shared test abstractions follow the same three-current-call-site
-rule as other repository abstractions.
-
-Use the existing `unit`, `contract`, `integration`, and `acceptance` markers
-according to what the test actually exercises. Use `requires_llm`, `requires_db`,
-`requires_network`, and `slow` for actual execution requirements. Preserve
-explicit live authorization and per-run limits. Importing or collecting test or
-support modules must not contact external services or resolve credentials.
-
-`asyncio_mode = "auto"` is configured; do not add `@pytest.mark.asyncio`. Use
-deterministic clocks/events and bounded waits where appropriate. Keep resource
-cleanup explicit and fixtures narrowly scoped. Do not replace tests of actual
-timeout or transport-release behavior with mocks of the mechanism being verified.
+Markers: `unit`, `contract`, `integration`, `acceptance` for what a test
+exercises; `requires_llm`, `requires_db`, `requires_network`, `slow` for what it
+needs. Collecting tests must not contact external services or resolve
+credentials, and live runs need explicit authorization (see `docs/TESTING.md`).
+`asyncio_mode = "auto"` is configured, so no `@pytest.mark.asyncio`.
 
 Run from the repository root:
 
@@ -506,17 +462,9 @@ Run from the repository root:
 .venv/bin/python -m mypy src/daita tests
 ```
 
-Use focused red/green validation for changed contracts, then run the full
-deterministic suite for cross-cutting changes and test-suite reorganizations. For
-moves, splits or deletions, reconcile original and final collected node IDs,
-parameter cases and markers; report intentional removals and their reasons. Do
-not count a skipped, deselected or fake-only test as evidence of a live
-integration.
-
-Live model, remote service and external database execution requires explicit
-authorization and credentials. Use the selection override and resource-specific
-gates documented in `docs/TESTING.md`. Diagnose deterministic failures offline
-before using external resources.
+Run the focused tests for what you changed, and the full deterministic suite for
+cross-cutting changes. A skipped or fake-only test is not evidence that a live
+integration works.
 
 ## Dependencies
 
@@ -549,52 +497,35 @@ that directs the user to:
 pipx reinstall daita-agents
 ```
 
-Do not advertise an extras-based repair. Add a dependency only when the
-standard library and existing dependencies cannot do the job; keep it bounded
-and lazily imported.
+Every production dependency is a core dependency today, so that is the right
+repair. If a dependency becomes an optional extra, its missing-dependency message
+and the installer must point to the command that actually installs it.
 
-## Change discipline
+Add a dependency when it makes the product better; prefer what is already
+installed when it does the job just as well. Pin or bound its version and import
+it lazily (invariant 11).
 
-Before adding a helper, abstraction, module, base class, builder, registry, or
-shared utility:
+## Making changes
 
-1. identify the existing component responsible for the behavior;
-2. state the broken or painful contract;
-3. choose the smallest complete change;
-4. confirm that it does not introduce a parallel responsibility; and
-5. name the focused tests that detect drift.
-
-Prefer a complete current behavior over placeholders for hypothetical features.
-As a rule of thumb, add a shared abstraction when at least three current call
-sites need it and it removes more complexity than it adds. Avoid churn-only
-renames and broad consistency edits.
-
-For reliability failures, trace the problem to the responsible contract,
-lifecycle, state, or trust boundary. Replace the incorrect mechanism there and
-remove the obsolete path. Do not hide a broken design behind retries or
-special cases.
-
-When you change behavior that a document in this file or `docs/architecture/`
-describes, update that document in the same change.
-
-Do not commit changes unless the task explicitly requests a commit.
+- Extend the component that already owns a behaviour before adding a parallel
+  one (see *System map*).
+- For reliability failures, fix the responsible contract or lifecycle and
+  remove the broken path, rather than hiding it behind retries or special cases.
+- When you change behaviour that this file or `docs/architecture/` describes,
+  update that document in the same change.
+- Do not commit changes unless the task explicitly requests a commit.
 
 ## Proposing architecture changes
 
-Some tasks need something the current design does not have: a new kind of
-owner, a background service, persisted approvals, a new storage mechanism, a
-general mechanism replacing several specific ones. That is allowed. Do it in the
-open rather than bending the existing design to fit:
+The design is meant to change when a task needs something it does not have: a
+new kind of owner, a background service, a new storage mechanism, a general
+mechanism replacing several specific ones. Make the change in the open:
+describe it in the pull request, and update this file and `docs/architecture/`
+in the same change so the next contributor sees it as current. Do not add ADR
+files; this file is the record.
 
-1. Write a short note in `docs/adr/NNNN-short-title.md` covering: the problem,
-   the options considered, the choice, which invariants it touches and how they
-   stay intact, the persistence and migration impact, and how it will be tested.
-2. Ask for review before implementing.
-3. Once accepted, implement it and update this file and `docs/architecture/` in
-   the same change, so the next contributor sees the new design as current.
-
-Changing an invariant follows the same path, and the note must say what now
-protects the user in its place.
+Changing an invariant needs the owner's agreement first, and the change must say
+what protects the user in its place.
 
 ## Glossary
 
