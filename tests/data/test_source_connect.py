@@ -424,7 +424,7 @@ def test_machine_runs_never_see_the_tool() -> None:
 async def test_keyless_fetch_reads_html_as_text_in_pages_of_16_kib() -> None:
     import httpx
 
-    from daita.adapters.http import URL_FETCH_MAX_BYTES, fetch_url_text
+    from daita.sources.types.http.http import URL_FETCH_MAX_BYTES, fetch_url_text
 
     rows = "".join(f"<tr><td>/api/v2/item/{n}/</td></tr>" for n in range(2_000))
     page = (

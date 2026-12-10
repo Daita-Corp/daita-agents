@@ -13,7 +13,6 @@ import pytest
 import daita.routines.owner as owner_module
 from daita import Agent, SQLiteSource
 from daita._json import FrozenJsonObject
-from daita.adapters.models import SourceRegistration
 from daita.capabilities import OperationalEffect
 from daita.llm.models import FinishReason, ModelResponse
 from daita.llm.providers.mock import MockModelProvider
@@ -31,6 +30,7 @@ from daita.routines.models import (
 )
 from daita.routines.owner import RoutineError, RoutineOwner
 from daita.scope import scope_refs
+from daita.sources.models import SourceRegistration
 from daita.storage.sqlite import SQLiteStateStore
 from tests.support.workspace import workspace_for
 

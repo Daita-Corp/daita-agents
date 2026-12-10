@@ -23,9 +23,9 @@ from itertools import islice
 from typing import Any, cast
 from urllib.parse import quote
 
-from .._installation import repair_guidance
-from .._json import canonical_json
-from ..catalog.models import (
+from ...._installation import repair_guidance
+from ...._json import canonical_json
+from ....catalog.models import (
     CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
@@ -44,25 +44,25 @@ from ..catalog.models import (
     TabularIndex,
     catalog_resource_id,
 )
-from ..security import (
+from ....security import (
     SecretProvider,
     SecretReference,
     default_secret_provider,
 )
-from .models import (
+from ...models import (
     DiscoveryRequest,
     ResourceRef,
     ResourceSnapshot,
     SourceHealth,
     SourceRegistration,
 )
-from .protocols import (
+from ...protocols import (
     ResourceAdapterError,
     ResourceNotFoundError,
     SourceClosedError,
     latest_snapshot,
 )
-from .registry import SourceConnectForm
+from ...registry import SourceConnectForm
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}\Z")
 _ROLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]{0,127}\Z")

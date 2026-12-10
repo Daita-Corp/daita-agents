@@ -6,7 +6,6 @@ from datetime import timedelta
 
 import pytest
 
-from daita.adapters.models import SourceRegistration
 from daita.catalog.models import (
     CatalogResource,
     CatalogResourceRevision,
@@ -27,6 +26,7 @@ from daita.semantics import (
     SemanticSubject,
     semantic_annotation_sha256,
 )
+from daita.sources.models import SourceRegistration
 from daita.storage.sqlite_codecs.mcp_bindings import decode_mcp_binding
 from daita.storage.sqlite_records import SourceReadScope
 from tests.support import catalog_records

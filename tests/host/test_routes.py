@@ -10,13 +10,13 @@ from urllib.parse import quote
 
 import pytest
 
-from daita.adapters.models import SourceRegistration
 from daita.artifacts.models import ArtifactDestination, ArtifactDestinationKind
 from daita.host.protocol import CWD_HEADER, REMOTE_AGENT_SURFACE
 from daita.host.server import AREAS
 from daita.hosting.sources import SourceEditResult
 from daita.llm.models import ModelSensitivity
 from daita.llm.subscription_auth import CodexOAuthCredential
+from daita.sources.models import SourceRegistration
 from tests.host.conftest import StartHost
 from tests.support.host import (
     error_code,

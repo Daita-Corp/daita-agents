@@ -11,20 +11,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .._json import canonical_json
-from ..catalog.models import ResourceKind, catalog_resource_id
-from ..domains.data.sql.analysis import (
+from ...._json import canonical_json
+from ....catalog.models import ResourceKind, catalog_resource_id
+from ....domains.data.sql.analysis import (
     _load_sqlglot,
     analyze_postgresql_write,
     stash_escape_strings,
 )
-from ..domains.data.sql.contracts import (
+from ....domains.data.sql.contracts import (
     SqlAnalysis,
     SqlAnalysisError,
     SqlValidationIssue,
     WriteFacts,
 )
-from ..domains.data.sql.read_validation import (
+from ....domains.data.sql.read_validation import (
     check_postgresql_relation,
     fold_postgresql,
     function_issues,

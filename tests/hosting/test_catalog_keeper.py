@@ -8,11 +8,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
-from daita.adapters.models import SourceProbe
-from daita.adapters.registry import SourceFreshness
 from daita.catalog.models import CatalogCommitSummary, CatalogSourceState
 from daita.hosting import keeper as keeper_module
 from daita.hosting.keeper import CatalogKeeper, KeeperRead, KeptSource
+from daita.sources.models import SourceProbe
+from daita.sources.registry import SourceFreshness
 
 _START = datetime(2026, 11, 7, 9, 0, tzinfo=UTC)
 _SOURCE = KeptSource("src", "demo")

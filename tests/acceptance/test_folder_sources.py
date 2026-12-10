@@ -10,7 +10,6 @@ from typing import cast
 import pytest
 
 from daita import Agent, FolderSource, SQLiteSource
-from daita.adapters.registry import UnknownSourceTypeError
 from daita.catalog import CatalogTraversalRequest
 from daita.catalog.models import ResourceKind
 from daita.domains.data.controller import SOURCE_FILE_CAPABILITY_IDS
@@ -23,6 +22,7 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.loop.models import Transcript
+from daita.sources.registry import UnknownSourceTypeError
 from tests.catalog._schema_support import _mapping_sequence, _schema
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 from tests.support.workspace import workspace_for

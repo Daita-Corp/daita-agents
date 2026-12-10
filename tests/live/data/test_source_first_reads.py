@@ -17,13 +17,13 @@ from typing import cast
 import pytest
 
 from daita import Agent, PostgreSQLSource
-from daita.adapters.postgresql_query import PostgreSQLQueryError
-from daita.adapters.registry import SourceOperation
 from daita.capability_runtime import CapabilityRuntime
 from daita.catalog.models import ResourceKind, catalog_resource_id
 from daita.llm.models import ModelProfile, ToolCall
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.registry import SourceOperation
+from daita.sources.types.postgresql.postgresql_query import PostgreSQLQueryError
 from tests.catalog._schema_support import _OBSERVED_AT
 from tests.support.capability_runtime import execute_projected
 from tests.support.checked_read import checked_read

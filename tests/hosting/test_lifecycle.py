@@ -13,8 +13,6 @@ from daita import (
     PostgreSQLSource,
     SQLiteSource,
 )
-from daita.adapters.models import SourceRegistration
-from daita.adapters.sqlite import SQLiteResourceAdapter
 from daita.catalog.models import CatalogTier, ResourceBatch
 from daita.hosting.embedded import AgentHomeError, HostActiveError
 from daita.hosting.execution_governor import PermitKind, WorkloadClass
@@ -28,6 +26,8 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.security import SecretReference
+from daita.sources.models import SourceRegistration
+from daita.sources.types.sqlite.sqlite import SQLiteResourceAdapter
 from daita.storage.sqlite_records import SourceReadMode
 from tests.support.source_refresh import settled, stale_probes
 from tests.support.workspace import workspace_for
@@ -562,7 +562,9 @@ async def test_a_failed_postgresql_check_gives_a_code_and_no_connection_text(
             return password
 
     driver = Driver()
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
     agent = await Agent.create(
         "check-postgresql",
         root=tmp_path,
@@ -769,8 +771,8 @@ async def test_public_pool_policy_is_applied_closed_and_not_persisted(tmp_path):
 async def test_pool_backend_construction_owns_no_unclosed_resources(
     tmp_path, monkeypatch, failure
 ):
-    from daita.adapters.postgresql_query import PostgreSQLQueryBackend
     from daita.hosting.execution_governor import RunAdmissionCoordinator
+    from daita.sources.types.postgresql.postgresql_query import PostgreSQLQueryBackend
 
     closed = []
     original_close = PostgreSQLQueryBackend.close

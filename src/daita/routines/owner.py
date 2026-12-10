@@ -11,12 +11,12 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from .._json import FrozenJsonObject
-from ..adapters.models import SourceRegistration
 from ..capabilities import RecoveryKind, ToolRecovery, recovery_details
 from ..distribution import Delivery, OutcomeArtifactReference
 from ..errors import DaitaError, ErrorRetryability
 from ..loop.models import LoopExit, Transcript
 from ..scope import SOURCE_REF_PREFIX, ScopeRefs, scope_refs
+from ..sources.models import SourceRegistration
 from .models import (
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
     MAX_ROUTINE_LIST_PAGE_SIZE,

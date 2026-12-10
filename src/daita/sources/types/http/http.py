@@ -39,22 +39,22 @@ from urllib.parse import (
 )
 from uuid import uuid4
 
-from .._json import FrozenJsonObject, canonical_json
-from ..errors import DaitaError
-from ..llm.models import ModelSensitivity
-from ..security import SecretProvider, SecretReference
-from ..security.secrets import SecretResolutionError
-from ..storage.sqlite_records import SourceReadMode
-from .folder import FolderBackend, FolderResourceAdapter, FolderSource
-from .local_workspace import SOURCE_DATA_DIRECTORY
-from .models import SourceRegistration
-from .registry import SourceConnectForm
+from ...._json import FrozenJsonObject, canonical_json
+from ....adapters.local_workspace import SOURCE_DATA_DIRECTORY
+from ....errors import DaitaError
+from ....llm.models import ModelSensitivity
+from ....security import SecretProvider, SecretReference
+from ....security.secrets import SecretResolutionError
+from ....storage.sqlite_records import SourceReadMode
+from ...models import SourceRegistration
+from ...registry import SourceConnectForm
+from ..folder.folder import FolderBackend, FolderResourceAdapter, FolderSource
 
 if TYPE_CHECKING:
     import httpx
 
-    from ..domains.data.source_files import SourceFileResult
-    from .registry import SourceBackendContext
+    from ....domains.data.source_files import SourceFileResult
+    from ...registry import SourceBackendContext
 
 HTTP_ADAPTER_ID = "http"
 
@@ -591,7 +591,7 @@ class HttpFetchBackend:
         self._pacing_locks: dict[str, asyncio.Lock] = {}
 
     async def fetch(self, request: FetchRequest) -> SourceFileResult:
-        from ..domains.data.source_files import SourceFileResult
+        from ....domains.data.source_files import SourceFileResult
 
         registration = await self._store.load_source(
             request.agent_id, request.source_id
@@ -813,7 +813,7 @@ class HttpFetchBackend:
     ) -> tuple[str, int, str, str, int, str]:
         import httpx
 
-        from .._version import __version__
+        from ...._version import __version__
 
         try:
             secret = (
@@ -1133,7 +1133,7 @@ async def fetch_url_text(
 
     import httpx
 
-    from .._version import __version__
+    from ...._version import __version__
 
     limits = HttpFetchLimits() if limits is None else limits
     host = url_fetch_host(url)
@@ -1711,7 +1711,7 @@ def _saved_json(item: _Saved) -> dict[str, object]:
 
 
 def http_backends(context: SourceBackendContext) -> Mapping[Any, object]:
-    from .registry import SourceOperation
+    from ...registry import SourceOperation
 
     folders = FolderBackend(
         context, adapter_id=HTTP_ADAPTER_ID, folder_of=http_folder_of

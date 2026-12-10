@@ -16,7 +16,6 @@ from typing import cast
 from uuid import uuid4
 
 from .._json import canonical_json
-from ..adapters.registry import SourceTypeRegistry
 from ..config import AgentConfig
 from ..llm.errors import ModelProviderError, ProviderErrorCode
 from ..llm.factory import create_model_route_provider
@@ -52,6 +51,7 @@ from ..security import (
     SecretProvider,
     SecretReference,
 )
+from ..sources.registry import SourceTypeRegistry
 from .errors import (
     AgentHomeError,
     AgentModelConfigurationError,

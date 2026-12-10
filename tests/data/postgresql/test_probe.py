@@ -8,13 +8,13 @@ from typing import Any
 import pytest
 
 from daita import Agent
-from daita.adapters import (
+from daita.security import EmptySecretProvider, SecretReference
+from daita.sources.types.postgresql import postgresql
+from daita.sources.types.postgresql.postgresql import (
     PostgreSQLProbeResult,
     PostgreSQLSource,
     PostgreSQLSourceError,
-    postgresql,
 )
-from daita.security import EmptySecretProvider, SecretReference
 from tests.support.workspace import workspace_for
 
 
@@ -111,7 +111,9 @@ async def test_postgresql_probe_uses_fixed_bounded_sql_and_always_closes(
         )
     )
     driver = _Asyncpg(connection)
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
     secrets = _Secrets()
 
     result = await _source(secrets).probe()
@@ -141,7 +143,9 @@ async def test_postgresql_probe_accepts_supabase_pooler_role_names(
 ):
     connection = _Connection(())
     driver = _Asyncpg(connection)
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
 
     await _source(_Secrets(), username="postgres.project_ref").probe()
 
@@ -155,7 +159,7 @@ async def test_postgresql_probe_accepts_asyncpg_record_shaped_rows(
     assert not isinstance(row, Mapping)
     connection = _Connection((row,))
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
 
@@ -178,7 +182,7 @@ async def test_postgresql_probe_reports_schema_presentation_truncation(
         )
     )
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
 
@@ -198,7 +202,7 @@ async def test_postgresql_probe_rejects_out_of_contract_results_and_cleans_up(
     )
     connection = _Connection(rows)
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
 
@@ -215,7 +219,7 @@ async def test_postgresql_probe_failure_is_normalized_without_server_diagnostics
     diagnostic = "password=DO-NOT-EXPOSE host=attacker.example"
     connection = _Connection(failure=RuntimeError(diagnostic))
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
 
@@ -234,7 +238,7 @@ async def test_postgresql_probe_cancellation_closes_the_connection(
 ):
     connection = _Connection(failure=asyncio.CancelledError())
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
 
@@ -248,7 +252,9 @@ async def test_postgresql_probe_missing_secret_is_normalized_before_connect(
     monkeypatch: pytest.MonkeyPatch,
 ):
     driver = _Asyncpg(_Connection())
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
 
     with pytest.raises(PostgreSQLSourceError) as raised:
         await _source(EmptySecretProvider()).probe()
@@ -261,9 +267,11 @@ async def test_public_only_postgresql_probe_rejects_private_or_mixed_dns(
     monkeypatch: pytest.MonkeyPatch,
 ):
     driver = _Asyncpg(_Connection())
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
     monkeypatch.setattr(
-        "daita.adapters.postgresql.socket.getaddrinfo",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
         lambda *_args, **_kwargs: [
             (2, 1, 6, "", ("93.184.216.34", 5432)),
             (2, 1, 6, "", ("127.0.0.1", 5432)),
@@ -281,9 +289,11 @@ async def test_public_only_postgresql_probe_connects_after_public_dns_validation
     monkeypatch: pytest.MonkeyPatch,
 ):
     driver = _Asyncpg(_Connection())
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
     monkeypatch.setattr(
-        "daita.adapters.postgresql.socket.getaddrinfo",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
         lambda *_args, **_kwargs: [
             (2, 1, 6, "", ("93.184.216.34", 5432)),
             (10, 1, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", 5432, 0, 0)),
@@ -336,10 +346,14 @@ async def test_postgresql_dns_and_connect_share_one_eight_second_budget(
             return await super().connect(**kwargs)
 
     driver = SlowAsyncpg(_Connection())
-    monkeypatch.setattr("daita.adapters.postgresql._load_asyncpg", lambda: driver)
-    monkeypatch.setattr("daita.adapters.postgresql._CONNECT_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(
-        "daita.adapters.postgresql.socket.getaddrinfo",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._CONNECT_TIMEOUT_SECONDS", 0.01
+    )
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
         lambda *_args, **_kwargs: [(2, 1, 6, "", ("93.184.216.34", 5432))],
     )
 
@@ -355,7 +369,7 @@ async def test_agent_postgresql_probe_persists_no_source_or_catalog_snapshot(
 ):
     connection = _Connection(({"schema_name": "analytics", "has_base_tables": True},))
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg",
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
         lambda: _Asyncpg(connection),
     )
     secrets = _Secrets()
@@ -398,7 +412,8 @@ async def _health(
     monkeypatch: pytest.MonkeyPatch, connection: _Connection
 ) -> tuple[Any, _Connection]:
     monkeypatch.setattr(
-        "daita.adapters.postgresql._load_asyncpg", lambda: _Asyncpg(connection)
+        "daita.sources.types.postgresql.postgresql._load_asyncpg",
+        lambda: _Asyncpg(connection),
     )
     now = datetime(2026, 11, 4, tzinfo=UTC)
     adapter = await _source(_Secrets()).open(

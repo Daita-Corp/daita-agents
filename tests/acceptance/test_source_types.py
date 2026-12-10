@@ -11,12 +11,6 @@ from typing import cast
 import pytest
 
 from daita import Agent, AgentConfig, SQLiteSource
-from daita.adapters.registry import (
-    SourceBackendContext,
-    SourceOperation,
-    SourceType,
-    SourceTypeRegistry,
-)
 from daita.domains.data.capabilities import (
     SqlReadResult,
 )
@@ -32,6 +26,12 @@ from daita.llm.models import (
 )
 from daita.loop.models import Transcript
 from daita.security import EmptySecretProvider
+from daita.sources.registry import (
+    SourceBackendContext,
+    SourceOperation,
+    SourceType,
+    SourceTypeRegistry,
+)
 from tests.support.memory_source import (
     MEMORY_ADAPTER_ID,
     MEMORY_TYPE,

@@ -29,9 +29,10 @@ from typing import Any
 
 import pytest
 
-from daita.adapters import postgresql
-from daita.adapters.models import DiscoveryRequest, SourceRegistration
-from daita.adapters.postgresql import (
+from daita.catalog.models import ResourceKind, TabularFacet
+from daita.sources.models import DiscoveryRequest, SourceRegistration
+from daita.sources.types.postgresql import postgresql
+from daita.sources.types.postgresql.postgresql import (
     _BULK_COLUMNS_SQL,
     _BULK_INDEXES_SQL,
     _HEALTH_SQL,
@@ -44,7 +45,6 @@ from daita.adapters.postgresql import (
     _TableStructure,
     columns_from_rows,
 )
-from daita.catalog.models import ResourceKind, TabularFacet
 from tests.support.source_contract import reconcile_pass
 
 pytestmark = [

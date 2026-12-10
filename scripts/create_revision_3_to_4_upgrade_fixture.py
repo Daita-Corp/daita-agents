@@ -19,7 +19,6 @@ from decimal import Decimal
 from pathlib import Path
 
 from daita import AgentConfig
-from daita.adapters.models import SourceRegistration, source_registration_id
 from daita.hosting.configuration import _model_route, _write_model_configuration
 from daita.hosting.home_upgrade import upgrade_state_directory
 from daita.routines.models import (
@@ -28,6 +27,7 @@ from daita.routines.models import (
     ScheduledRoutine,
     text_digest,
 )
+from daita.sources.models import SourceRegistration, source_registration_id
 from daita.storage.sqlite_codecs import (
     encode_catalog_snapshot,
     encode_catalog_sync,

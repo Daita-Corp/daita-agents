@@ -29,8 +29,6 @@ from typing import Any
 import pytest
 
 from daita import Agent
-from daita.adapters.models import DiscoveryRequest, SourceProbe, SourceRegistration
-from daita.adapters.postgresql import _batches, _load_structure, probe_tokens
 from daita.catalog.models import (
     CatalogSync,
     CatalogSyncStatus,
@@ -51,6 +49,12 @@ from daita.semantics import (
     SemanticResourceFact,
     SemanticSubject,
     inspect_semantic_annotations,
+)
+from daita.sources.models import DiscoveryRequest, SourceProbe, SourceRegistration
+from daita.sources.types.postgresql.postgresql import (
+    _batches,
+    _load_structure,
+    probe_tokens,
 )
 from daita.storage.sqlite import SQLiteStateStore
 from tests.data.postgresql._large_fixture_support import ATTACHED_SCHEMAS, _Secrets

@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters.sqlite import SQLiteResourceAdapter
 from daita.catalog.models import CatalogFreshness
 from daita.host.registry import _has_background_work
 from daita.hosting import embedded as embedded_module
+from daita.sources.types.sqlite.sqlite import SQLiteResourceAdapter
 from tests.support.source_refresh import settled, stale_probes, sync_count
 from tests.support.workspace import workspace_for
 

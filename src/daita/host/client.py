@@ -33,10 +33,6 @@ from ..adapters.mcp import (
     MCPServerInspection,
     MCPToolSelection,
 )
-from ..adapters.models import LinkCheck, SourceHealth, SourceRegistration
-from ..adapters.postgresql import PostgreSQLProbeResult
-from ..adapters.postgresql_write import RelationalWriteReadiness
-from ..adapters.protocols import ResourceSource
 from ..artifacts.models import (
     ArtifactDeliveryReceipt,
     ArtifactDestination,
@@ -74,6 +70,10 @@ from ..routines import (
 from ..security import SecretReference
 from ..semantics import SemanticAnnotationState, SemanticAnnotationView, SemanticKind
 from ..skills import Skill, SkillSummary
+from ..sources.models import LinkCheck, SourceHealth, SourceRegistration
+from ..sources.protocols import ResourceSource
+from ..sources.types.postgresql.postgresql import PostgreSQLProbeResult
+from ..sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from ..storage.sqlite_records import (
     EffectReceipt,
     EffectResolutionDecision,

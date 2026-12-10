@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 
-from daita.adapters import postgresql_query as postgresql_query_module
-from daita.adapters.models import SourceRegistration
 from daita.security import EmptySecretProvider
+from daita.sources.models import SourceRegistration
+from daita.sources.types.postgresql import postgresql_query as postgresql_query_module
 from daita.storage.sqlite_records import SourceReadMode, SourceReadScope
 
 

@@ -12,8 +12,6 @@ from typing import cast
 import pytest
 
 from daita._json import FrozenJsonObject, canonical_json, thaw_json
-from daita.adapters import SQLiteQueryError
-from daita.adapters.registry import SourceOperation, SourceTypeRegistry
 from daita.capabilities import (
     AccessMode,
     CallTargetLane,
@@ -59,6 +57,8 @@ from daita.loop.models import (
     RunStartEnvelope,
 )
 from daita.run_modes import MODE_POLICIES, RunMode
+from daita.sources.registry import SourceOperation, SourceTypeRegistry
+from daita.sources.types.sqlite.sqlite_query import SQLiteQueryError
 from tests.support.capability_runtime import frozen_execution_bindings
 from tests.support.checked_read import checked_read
 from tests.support.distribution import inbox_distribution_plan

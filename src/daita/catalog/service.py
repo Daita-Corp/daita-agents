@@ -64,7 +64,7 @@ from .search_text import (
 )
 
 if TYPE_CHECKING:
-    from ..adapters.protocols import SourceStore
+    from ..sources.protocols import SourceStore
 
 _INSPECT_INCIDENT_RELATIONSHIP_LIMIT = 50
 _INCIDENT_RELATIONSHIP_LIMIT = CATALOG_TRAVERSAL_MAX_EDGES + 1

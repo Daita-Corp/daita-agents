@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daita.adapters.models import SourceRegistration, source_registration_id
 from daita.catalog.models import (
     CatalogChangeKind,
     CatalogLink,
@@ -37,6 +36,7 @@ from daita.semantics import (
     SemanticKind,
     SemanticSubject,
 )
+from daita.sources.models import SourceRegistration, source_registration_id
 from daita.storage import catalog_rows
 from tests.support.catalog_records import (
     OBSERVED_AT,

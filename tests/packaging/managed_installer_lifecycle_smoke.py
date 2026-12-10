@@ -272,7 +272,7 @@ from pathlib import Path
 import sys
 
 from daita import Agent, LocalWorkspace
-from daita.adapters.models import SourceRegistration
+from daita.sources.models import SourceRegistration
 
 
 async def main():
@@ -366,7 +366,7 @@ from pathlib import Path
 import sys
 
 from daita import Agent, LocalWorkspace
-from daita.adapters.models import source_registration_id
+from daita.sources.models import source_registration_id
 
 
 async def main():

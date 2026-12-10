@@ -24,7 +24,6 @@ import pytest
 
 from daita import Agent, AgentConfig, HostCapacityLimits
 from daita._json import canonical_json
-from daita.adapters.sqlite_query import SQLiteQueryBackend
 from daita.llm.models import (
     FinishReason,
     MessageRole,
@@ -35,6 +34,7 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.loop.models import LoopExitKind
+from daita.sources.types.sqlite.sqlite_query import SQLiteQueryBackend
 from tests.support.job_benchmarks import p95_bootstrap_interval
 from tests.support.workspace import workspace_for
 

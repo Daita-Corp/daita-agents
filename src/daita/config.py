@@ -11,7 +11,7 @@ from .llm.routing import ModelRoute
 from .loop.models import LoopLimits
 
 if TYPE_CHECKING:
-    from .adapters.registry import SourceType
+    from .sources.registry import SourceType
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +201,7 @@ class AgentConfig:
     source_types: tuple[SourceType, ...] = ()
 
     def __post_init__(self) -> None:
-        from .adapters.registry import SourceType
+        from .sources.registry import SourceType
 
         if self.model_route is not None and not isinstance(
             self.model_route, ModelRoute

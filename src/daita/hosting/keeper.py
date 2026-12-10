@@ -15,10 +15,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from ..adapters.models import SourceProbe
-from ..adapters.protocols import ChangeProbeBackend
-from ..adapters.registry import SourceFreshness
 from ..catalog.models import CatalogCommitSummary, CatalogSourceState
+from ..sources.models import SourceProbe
+from ..sources.protocols import ChangeProbeBackend
+from ..sources.registry import SourceFreshness
 
 _LOGGER = logging.getLogger("daita.hosting.keeper")
 

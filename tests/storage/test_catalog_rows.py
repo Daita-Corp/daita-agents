@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from daita.adapters.models import SourceRegistration, source_registration_id
 from daita.catalog.models import (
     CatalogChangeKind,
     CatalogEntry,
@@ -35,6 +34,7 @@ from daita.semantics import (
     SemanticSubject,
     inspect_semantic_annotations,
 )
+from daita.sources.models import SourceRegistration, source_registration_id
 from daita.storage import catalog_rows, sql
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_codecs import decode_semantic_annotation

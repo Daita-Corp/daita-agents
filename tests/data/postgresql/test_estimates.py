@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
-from daita.adapters import postgresql
+from daita.sources.types.postgresql import postgresql
 
 _ANALYZED = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 

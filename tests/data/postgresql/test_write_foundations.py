@@ -7,9 +7,6 @@ from datetime import UTC, datetime
 import pytest
 
 from daita import Agent, PostgreSQLSource
-from daita.adapters import postgresql as postgresql_module
-from daita.adapters.models import DiscoveryRequest, SourceRegistration
-from daita.adapters.registry import SourceTypeRegistry
 from daita.catalog.models import (
     CatalogFacet,
     CatalogSync,
@@ -29,6 +26,9 @@ from daita.domains.data.controller import (
     RELATIONAL_WRITE_PREVIEW_CAPABILITY_ID,
 )
 from daita.security import EmptySecretProvider, SecretReference
+from daita.sources.models import DiscoveryRequest, SourceRegistration
+from daita.sources.registry import SourceTypeRegistry
+from daita.sources.types.postgresql import postgresql as postgresql_module
 from daita.storage.sqlite_records import SourceReadMode, SourceReadScope
 from tests.support.workspace import workspace_for
 

@@ -21,10 +21,6 @@ import pytest
 
 from daita import Agent, SQLiteSource
 from daita._json import canonical_json
-from daita.adapters import (
-    postgresql_query as postgresql_query_module,
-    sqlite_query as sqlite_query_module,
-)
 from daita.artifacts.models import ArtifactAuthorship, ArtifactError
 from daita.artifacts.renderers import (
     MAX_XLSX_BYTES,
@@ -54,6 +50,8 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.loop.models import LoopExitKind
+from daita.sources.types.postgresql import postgresql_query as postgresql_query_module
+from daita.sources.types.sqlite import sqlite_query as sqlite_query_module
 from tests.support.toolbox_model import (
     ToolboxAwareMockModelProvider as MockModelProvider,
 )

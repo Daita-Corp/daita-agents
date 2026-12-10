@@ -8,15 +8,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
 
-from daita.adapters.models import (
-    DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
-    SourceHealth,
-    SourceRegistration,
-)
-from daita.adapters.protocols import SourceClosedError, latest_snapshot
-from daita.adapters.registry import SourceBackendContext, SourceOperation, SourceType
 from daita.catalog.models import (
     CatalogEntry,
     CatalogFacet,
@@ -35,6 +26,15 @@ from daita.domains.data.capabilities import (
     TabularFilter,
 )
 from daita.domains.data.results import BoundedResultProjection, project_result_rows
+from daita.sources.models import (
+    DiscoveryRequest,
+    ResourceRef,
+    ResourceSnapshot,
+    SourceHealth,
+    SourceRegistration,
+)
+from daita.sources.protocols import SourceClosedError, latest_snapshot
+from daita.sources.registry import SourceBackendContext, SourceOperation, SourceType
 
 MEMORY_NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 

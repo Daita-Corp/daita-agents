@@ -25,7 +25,7 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from ..adapters.models import SourceRegistration
+    from ..sources.models import SourceRegistration
 
 
 def _required_text(value: str, field_name: str) -> None:

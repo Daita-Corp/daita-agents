@@ -10,9 +10,9 @@ from enum import Enum
 from hashlib import sha256
 
 from .._json import FrozenJsonObject, canonical_json
-from ..adapters.models import SourceRegistration
 from ..capabilities import EffectEvidenceBasis, EffectObservation, EffectOutcome
 from ..llm.models import ModelSensitivity
+from ..sources.models import SourceRegistration
 from .errors import StorageError
 
 _SOURCE_PERMISSION_HASH = re.compile(r"sha256:[0-9a-f]{64}\Z")

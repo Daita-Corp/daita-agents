@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 
 from daita import Agent, ApprovalDecision, ApprovalRequest
-from daita.adapters import postgresql_write as native
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.capabilities import EffectEvidenceBasis, EffectOutcome
 from daita.llm.models import ModelSensitivity
 from daita.security import SecretReference
+from daita.sources.types.postgresql import postgresql_write as native
 from daita.storage.sqlite_records import EffectReceipt
 from tests.support.mcp import mock_transport
 from tests.support.native_writes import (

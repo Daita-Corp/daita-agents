@@ -19,14 +19,6 @@ from daita import (
     SQLiteSource,
 )
 from daita._json import canonical_json
-from daita.adapters.models import (
-    DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
-    SourceHealth,
-    SourceRegistration,
-)
-from daita.adapters.protocols import ResourceAdapter
 from daita.capabilities import (
     AccessMode,
     Capability,
@@ -56,6 +48,14 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import LoopLimits, RunInput, Transcript
+from daita.sources.models import (
+    DiscoveryRequest,
+    ResourceRef,
+    ResourceSnapshot,
+    SourceHealth,
+    SourceRegistration,
+)
+from daita.sources.protocols import ResourceAdapter
 from tests.support.capability_runtime import StaticTestDomain
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 

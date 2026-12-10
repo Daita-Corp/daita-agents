@@ -11,9 +11,6 @@ from dataclasses import dataclass, replace
 from typing import cast
 
 from .._json import canonical_json
-from ..adapters.models import SourceRegistration
-from ..adapters.postgresql_write import RelationalWriteError
-from ..adapters.registry import SourceOperation, SourceTypeRegistry
 from ..catalog.models import (
     CatalogResource,
     ResourceKind,
@@ -21,6 +18,9 @@ from ..catalog.models import (
 )
 from ..catalog.protocols import CatalogStoreError
 from ..domains.data import CatalogDataView
+from ..sources.errors import RelationalWriteError
+from ..sources.models import SourceRegistration
+from ..sources.registry import SourceOperation, SourceTypeRegistry
 from ..storage.protocols import StateStore
 from ..storage.sqlite_records import (
     RelationalWriteScope,

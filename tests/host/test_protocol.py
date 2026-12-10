@@ -17,8 +17,6 @@ from daita.adapters.mcp import (
     MCPRemoteToolError,
     MCPTransportError,
 )
-from daita.adapters.protocols import ResourceAdapterError
-from daita.adapters.sqlite import SQLiteSourceError
 from daita.artifacts.models import ArtifactError
 from daita.errors import (
     AgentError,
@@ -58,6 +56,8 @@ from daita.hosting.errors import (
     HostActiveError,
 )
 from daita.observation import AgentEvent, AgentEventKind
+from daita.sources.protocols import ResourceAdapterError
+from daita.sources.types.sqlite.sqlite import SQLiteSourceError
 
 pytestmark = pytest.mark.unit
 

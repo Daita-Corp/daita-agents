@@ -20,8 +20,22 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
-from .._json import FrozenJsonObject, canonical_json
-from ..catalog.models import (
+from ...._json import FrozenJsonObject, canonical_json
+from ....adapters.local_file_query import (
+    LocalFileQueryError,
+    LocalFileQueryLimits,
+    LocalFileQueryResult,
+    ScratchArea,
+)
+from ....adapters.local_workspace import (
+    LocalWorkspaceBackend,
+    LocalWorkspaceError,
+    LocalWorkspaceLimits,
+    is_source_data_folder,
+    physical_revision_for_facts,
+    structured_file_format,
+)
+from ....catalog.models import (
     CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
@@ -39,25 +53,11 @@ from ..catalog.models import (
     TabularFacet,
     catalog_resource_id,
 )
-from ..errors import DaitaError
-from ..llm.models import ModelSensitivity
-from ..storage.sqlite_records import SourceReadMode
-from ..workspace import LocalFileAccess, LocalWorkspace
-from .local_file_query import (
-    LocalFileQueryError,
-    LocalFileQueryLimits,
-    LocalFileQueryResult,
-    ScratchArea,
-)
-from .local_workspace import (
-    LocalWorkspaceBackend,
-    LocalWorkspaceError,
-    LocalWorkspaceLimits,
-    is_source_data_folder,
-    physical_revision_for_facts,
-    structured_file_format,
-)
-from .models import (
+from ....errors import DaitaError
+from ....llm.models import ModelSensitivity
+from ....storage.sqlite_records import SourceReadMode
+from ....workspace import LocalFileAccess, LocalWorkspace
+from ...models import (
     DiscoveryRequest,
     ResourceRef,
     ResourceSnapshot,
@@ -65,7 +65,7 @@ from .models import (
     SourceProbe,
     SourceRegistration,
 )
-from .protocols import (
+from ...protocols import (
     DESCRIBE_MAX_COLUMNS,
     DESCRIBE_MAX_LISTED_TABLES,
     ResourceAdapterError,
@@ -75,15 +75,15 @@ from .protocols import (
 )
 
 if TYPE_CHECKING:
-    from ..domains.data.capabilities import SqlReadResult
-    from ..domains.data.source_files import (
+    from ....domains.data.capabilities import SqlReadResult
+    from ....domains.data.source_files import (
         FileSearchRequest,
         PathPatternQueryRequest,
         SourceFileResult,
         TextReadRequest,
     )
-    from ..domains.data.sql import CheckedRead
-    from .registry import SourceBackendContext
+    from ....domains.data.sql import CheckedRead
+    from ...registry import SourceBackendContext
 
 FOLDER_ADAPTER_ID = "folder"
 _UNREADABLE_PATH_CODES = frozenset(
@@ -810,7 +810,7 @@ class FolderBackend:
         sensitivity: ModelSensitivity,
         **overrides: object,
     ) -> SourceFileResult:
-        from ..domains.data.source_files import SourceFileResult
+        from ....domains.data.source_files import SourceFileResult
 
         return SourceFileResult(
             data=FrozenJsonObject.from_mapping(
@@ -1083,8 +1083,8 @@ class FolderBackend:
     ) -> SqlReadResult:
         """Serve a combined-query input through the same attached-folder route."""
 
-        from ..domains.data.capabilities import SqlReadResult
-        from ..domains.data.results import BoundedResultProjection
+        from ....domains.data.capabilities import SqlReadResult
+        from ....domains.data.results import BoundedResultProjection
 
         if read.path_pattern is None or read.parameters:
             raise FolderSourceError(

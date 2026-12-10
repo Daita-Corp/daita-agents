@@ -9,15 +9,6 @@ from hashlib import sha256
 from typing import cast
 
 from ..._json import FrozenJsonObject
-from ...adapters.folder import SessionFolderSource
-from ...adapters.models import SourceRegistration
-from ...adapters.protocols import (
-    DESCRIBE_MAX_COLUMNS,
-    SUMMARY_MAX_COLUMNS,
-    SourcePermissionStore,
-    column_summary,
-)
-from ...adapters.registry import SourceOperation, SourceTypeRegistry
 from ...catalog.models import (
     CATALOG_SCHEMA_TOOL_DEFAULT_RELATIONSHIPS,
     CatalogResource,
@@ -37,6 +28,15 @@ from ...semantics import (
     SemanticStore,
     inspect_semantic_annotations,
 )
+from ...sources.models import SourceRegistration
+from ...sources.protocols import (
+    DESCRIBE_MAX_COLUMNS,
+    SUMMARY_MAX_COLUMNS,
+    SourcePermissionStore,
+    column_summary,
+)
+from ...sources.registry import SourceOperation, SourceTypeRegistry
+from ...sources.types.folder.folder import SessionFolderSource
 from ...storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,

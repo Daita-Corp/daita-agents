@@ -6,7 +6,6 @@ Runs inside one caller-owned read connection when a store opens.
 from __future__ import annotations
 
 from ..adapters.mcp import MCP_MAX_BINDINGS_PER_AGENT
-from ..adapters.models import SourceRegistration
 from ..artifacts.models import MAX_ARTIFACTS_PER_AGENT
 from ..distribution.models import (
     MAX_DELIVERIES_PER_AGENT,
@@ -30,6 +29,7 @@ from ..routines.models import (
     ScheduledRoutine,
 )
 from ..routines.schedule import validate_schedule
+from ..sources.models import SourceRegistration
 from . import (
     sql_artifacts as _artifact_store,
     sql_mcp as _mcp_store,

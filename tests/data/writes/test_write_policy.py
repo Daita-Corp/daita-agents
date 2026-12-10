@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import pytest
 
-from daita.adapters.postgresql_write_sql import (
+from daita.catalog.models import ResourceKind, catalog_resource_id
+from daita.domains.data.sql import WriteFacts, write_permission_issue
+from daita.sources.types.postgresql.postgresql_write_sql import (
     WRITE_MAX_VALUES_ROWS,
     PostgreSQLStatement,
     derived_select,
     describe_write,
 )
-from daita.catalog.models import ResourceKind, catalog_resource_id
-from daita.domains.data.sql import WriteFacts, write_permission_issue
 from daita.storage.sqlite_records import RelationalWriteScope
 
 SOURCE_ID = "source:sha256:" + "a" * 64

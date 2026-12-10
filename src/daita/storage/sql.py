@@ -18,7 +18,6 @@ from ..adapters.mcp import (
     MCP_MAX_BINDING_CANONICAL_BYTES,
     MCPServerBinding,
 )
-from ..adapters.models import SourceRegistration
 from ..artifacts.models import (
     ArtifactRecord,
     ArtifactRef,
@@ -77,6 +76,7 @@ from ..routines.schedule import (
     validate_schedule,
 )
 from ..semantics import SemanticAnnotation
+from ..sources.models import SourceRegistration
 from . import (
     catalog_rows,
     sql_analysis as _analysis_store,

@@ -16,39 +16,47 @@ from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from typing import Any, TypeVar, cast
 from uuid import UUID
 
-from .._json import FrozenJsonObject, canonical_json
-from ..artifacts.models import ArtifactError
-from ..artifacts.renderers import (
+from ...._json import FrozenJsonObject, canonical_json
+from ....artifacts.models import ArtifactError
+from ....artifacts.renderers import (
     ExactArrowRenderer,
     ExactCsvRenderer,
     ExactXlsxProvenance,
     ExactXlsxRenderer,
     arrow_schema,
 )
-from ..config import PostgreSQLReadLimits
-from ..domains.data.capabilities import PostgreSQLReadResult, refused_read_details
-from ..domains.data.export_capabilities import (
+from ....config import PostgreSQLReadLimits
+from ....domains.data.capabilities import PostgreSQLReadResult, refused_read_details
+from ....domains.data.export_capabilities import (
     ExactTabularExportResult,
     ExactTabularProgress,
     resolved_exact_export_sensitivity,
 )
-from ..domains.data.results import project_result_rows
-from ..domains.data.sql import CheckedRead, denied_relations, resource_id_in_scope
-from ..errors import DaitaError, ErrorRetryability
-from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
-from ..run_modes import MAX_QUERY_STATEMENT_SECONDS
-from ..security import SecretProvider, SecretReference, default_secret_provider
-from ..storage.sqlite_records import (
+from ....domains.data.results import project_result_rows
+from ....domains.data.sql import CheckedRead, denied_relations, resource_id_in_scope
+from ....errors import DaitaError, ErrorRetryability
+from ....observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
+from ....run_modes import MAX_QUERY_STATEMENT_SECONDS
+from ....security import SecretProvider, SecretReference, default_secret_provider
+from ....storage.sqlite_records import (
     SourcePermissionStateError,
     SourceReadMode,
     SourceReadScope,
 )
-from .models import SourceProbe, SourceRegistration
+from ...models import SourceProbe, SourceRegistration
+from ...protocols import (
+    DESCRIBE_MAX_COLUMNS,
+    DESCRIBE_MAX_LISTED_TABLES,
+    SourceReadScopeStore,
+    column_summary,
+)
+from ...registry import SourceOperation
 from .postgresql import (
     COLUMNS_SQL,
     FOREIGN_KEYS_FROM_SQL,
     INDEXES_SQL,
     LISTED_RELATION_SQL,
+    POSTGRESQL_ADAPTER_ID,
     READABLE_COLUMN_SQL,
     READABLE_FOREIGN_KEY_SQL,
     READABLE_RELATION_SQL,
@@ -60,12 +68,6 @@ from .postgresql import (
     _rollback_postgresql_transaction,
     columns_from_rows,
     probe_tokens,
-)
-from .protocols import (
-    DESCRIBE_MAX_COLUMNS,
-    DESCRIBE_MAX_LISTED_TABLES,
-    SourceReadScopeStore,
-    column_summary,
 )
 
 _T = TypeVar("_T")
@@ -1968,4 +1970,15 @@ def _json_value(value: object, *, _depth: int = 0) -> object:
     )
 
 
-__all__ = ["PostgreSQLQueryBackend", "PostgreSQLQueryError"]
+def read_diagnostics(
+    backends: Mapping[SourceOperation, Mapping[str, object]],
+) -> PostgreSQLReadDiagnostics:
+    """Pool diagnostics of the PostgreSQL read backend among an agent's backends."""
+
+    backend = backends[SourceOperation.SQL_READ][POSTGRESQL_ADAPTER_ID]
+    if not isinstance(backend, PostgreSQLQueryBackend):
+        raise TypeError("the PostgreSQL SQL read backend is not PostgreSQLQueryBackend")
+    return backend.diagnostics()
+
+
+__all__ = ["PostgreSQLQueryBackend", "PostgreSQLQueryError", "read_diagnostics"]

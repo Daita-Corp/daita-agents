@@ -268,6 +268,7 @@ def test_common_runtime_has_one_owner_and_no_domain_dependencies():
         runtime_path = PACKAGE / name
         assert not {
             "adapters",
+            "sources",
             "catalog",
             "domains.data",
             "memory",
@@ -475,7 +476,7 @@ def test_mcp_is_server_neutral_lazy_and_uses_existing_runtime_owners():
 def test_folder_queries_stay_lazy_private_and_inside_existing_owners():
     adapter_path = PACKAGE / "adapters" / "local_file_query.py"
     workspace_path = PACKAGE / "adapters" / "local_workspace.py"
-    folder_path = PACKAGE / "adapters" / "folder.py"
+    folder_path = PACKAGE / "sources/types/folder/folder.py"
     capability_path = PACKAGE / "domains" / "data" / "source_files.py"
     controller_path = PACKAGE / "domains" / "data" / "controller.py"
     embedded = (PACKAGE / "hosting" / "embedded.py").read_text(encoding="utf-8")
@@ -503,7 +504,7 @@ def test_folder_queries_stay_lazy_private_and_inside_existing_owners():
     assert "os.system" not in adapter + workspace
     assert _class_owners("LocalFileQueryBackend") == {"adapters/local_file_query.py"}
     assert _class_owners("PathQueryExecutor") == {"domains/data/source_files.py"}
-    assert _class_owners("FolderBackend") == {"adapters/folder.py"}
+    assert _class_owners("FolderBackend") == {"sources/types/folder/folder.py"}
     owners = adapter + workspace + folder + capabilities + controller
     assert "CapabilityRuntime(" not in owners
     assert "CapabilityRegistry(" not in owners
@@ -943,13 +944,13 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
     {
         # Frozen historical conversion of records that name their adapter.
         "storage/home_migrations/revision_0004.py",
-        "adapters/sqlite.py",  # SQLite adapter owns its adapter id
-        "adapters/sqlite_query.py",  # SQLite read/export backend checks its own type
-        "adapters/postgresql.py",  # PostgreSQL adapter owns its adapter id
-        "adapters/postgresql_query.py",  # PostgreSQL read backend checks its own type
-        "adapters/postgresql_write.py",  # PostgreSQL write backend checks its own type
-        "adapters/postgresql_write_sql.py",  # PostgreSQL write language
-        "adapters/registry.py",  # built-in SourceType registrations
+        "sources/types/sqlite/sqlite.py",  # SQLite adapter owns its adapter id
+        "sources/types/sqlite/sqlite_query.py",  # SQLite read/export backend checks its own type
+        "sources/types/postgresql/postgresql.py",  # PostgreSQL adapter owns its adapter id
+        "sources/types/postgresql/postgresql_query.py",  # PostgreSQL read backend checks its own type
+        "sources/types/postgresql/postgresql_write.py",  # PostgreSQL write backend checks its own type
+        "sources/types/postgresql/postgresql_write_sql.py",  # PostgreSQL write language
+        "sources/registry.py",  # built-in SourceType registrations
         "domains/data/sql/analysis.py",  # SQL dialect parsing
         "domains/data/sql/contracts.py",  # SQL dialect identifier rules
         "domains/data/sql/read_validation.py",  # SQL dialect validators and quoting
@@ -965,9 +966,9 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
 # Files that may name the built-in folder type literally.
 _FOLDER_LITERAL_FILES = frozenset(
     {
-        "adapters/folder.py",  # folder adapter owns its adapter id
-        "adapters/http.py",  # HTTP source's "folder" configuration key
-        "adapters/registry.py",  # built-in SourceType registration
+        "sources/types/folder/folder.py",  # folder adapter owns its adapter id
+        "sources/types/http/http.py",  # HTTP source's "folder" configuration key
+        "sources/registry.py",  # built-in SourceType registration
         "catalog/models.py",  # ResourceKind.FOLDER resource vocabulary
         "cli.py",  # per-type `daita attach` flow
         "tui/screens/onboarding.py",  # per-type onboarding form
@@ -978,8 +979,8 @@ _FOLDER_LITERAL_FILES = frozenset(
 # Files that may name a built-in type through its adapter-id constant.
 _ADAPTER_ID_CONSTANT_FILES = frozenset(
     {
-        "adapters/folder.py",  # folder adapter owns its adapter id
-        "adapters/postgresql.py",  # PostgreSQL adapter owns its adapter id
+        "sources/types/folder/folder.py",  # folder adapter owns its adapter id
+        "sources/types/postgresql/postgresql.py",  # PostgreSQL adapter owns its adapter id
         # PostgreSQL-only public conveniences: read diagnostics, update
         # readiness and keychain password storage.
         "hosting/embedded.py",
@@ -1410,9 +1411,9 @@ async def test_database_writes_register_only_the_relational_write_slice(
             assert f'"{dormant_name}"' not in package_text
             assert f"'{dormant_name}'" not in package_text
         assert "class RelationalWriteExecutor" in package_text
-        write_backend = (PACKAGE / "adapters" / "postgresql_write.py").read_text(
-            encoding="utf-8"
-        )
+        write_backend = (
+            PACKAGE / "sources/types/postgresql/postgresql_write.py"
+        ).read_text(encoding="utf-8")
         assert "start_effect_receipt" in runtime
         assert "start_effect_receipt" not in write_backend
         assert "finish_effect_receipt" in runtime
@@ -1456,7 +1457,7 @@ def test_database_write_control_plane_keeps_current_owners():
         "EmbeddedAgent",
     )
     backend_methods = _class_methods(
-        PACKAGE / "adapters" / "postgresql_write.py",
+        PACKAGE / "sources/types/postgresql/postgresql_write.py",
         "PostgreSQLWriteBackend",
     )
     controller = (PACKAGE / "domains" / "data" / "controller.py").read_text(
@@ -1471,7 +1472,9 @@ def test_database_write_control_plane_keeps_current_owners():
     assert "relational_write_readiness" in agent_methods
     assert "relational_write_readiness" in embedded_methods
     assert "relational_write_readiness" in backend_methods
-    assert _class_owners("RelationalWriteReadiness") == {"adapters/postgresql_write.py"}
+    assert _class_owners("RelationalWriteReadiness") == {
+        "sources/types/postgresql/postgresql_write.py"
+    }
     assert "relational_write_readiness" not in controller
     assert "relational_write_readiness" not in context
     assert ".relational_write_readiness(" in cli
@@ -1607,6 +1610,7 @@ def test_cli_remains_a_presentation_over_the_public_agent_api():
 
     forbidden_import_roots = {
         "adapters",
+        "sources",
         "capabilities",
         "catalog",
         "domains",
@@ -1653,6 +1657,7 @@ def test_terminal_application_remains_a_presentation_over_the_public_agent_api()
 
     forbidden_import_roots = {
         "adapters",
+        "sources",
         "catalog",
         "domains",
         "hosting",
@@ -2026,6 +2031,7 @@ def test_schema_multi_selector_has_no_data_runtime_or_persisted_state_owner():
     }
     forbidden_fragments = (
         "adapters",
+        "sources",
         "capabilities",
         "catalog",
         "executors",
@@ -2391,13 +2397,13 @@ def test_exact_tabular_extends_existing_adapter_capability_and_renderer_owners()
     assert _class_owners("ExactCsvRenderer") == {"artifacts/renderers.py"}
     assert _class_owners("ExactXlsxRenderer") == {"artifacts/renderers.py"}
     for adapter, class_name in (
-        ("sqlite_query.py", "SQLiteQueryBackend"),
-        ("postgresql_query.py", "PostgreSQLQueryBackend"),
+        ("types/sqlite/sqlite_query.py", "SQLiteQueryBackend"),
+        ("types/postgresql/postgresql_query.py", "PostgreSQLQueryBackend"),
     ):
-        methods = _class_methods(PACKAGE / "adapters" / adapter, class_name)
+        methods = _class_methods(PACKAGE / "sources" / adapter, class_name)
         assert "execute_exact_tabular" in methods
         assert "execute_exact_csv" not in methods
-        tree = ast.parse((PACKAGE / "adapters" / adapter).read_text(encoding="utf-8"))
+        tree = ast.parse((PACKAGE / "sources" / adapter).read_text(encoding="utf-8"))
         method = next(
             node
             for node in ast.walk(tree)
@@ -2505,7 +2511,7 @@ def test_artifact_payloads_and_destination_grants_never_enter_sqlite_messages_or
 def test_local_workspace_read_path_never_imports_or_constructs_artifact_bytes():
     for relative in (
         "adapters/local_workspace.py",
-        "adapters/folder.py",
+        "sources/types/folder/folder.py",
         "domains/data/source_files.py",
     ):
         text = (PACKAGE / relative).read_text(encoding="utf-8")
@@ -2835,8 +2841,8 @@ def test_read_io_never_consults_the_catalog():
     assert (
         _catalog_consumers(
             (
-                PACKAGE / "adapters" / "postgresql_query.py",
-                PACKAGE / "adapters" / "sqlite_query.py",
+                PACKAGE / "sources/types/postgresql/postgresql_query.py",
+                PACKAGE / "sources/types/sqlite/sqlite_query.py",
                 PACKAGE / "domains" / "data" / "sql" / "analysis.py",
                 PACKAGE / "domains" / "data" / "sql" / "contracts.py",
                 PACKAGE / "domains" / "data" / "key_read.py",
@@ -2852,8 +2858,8 @@ def test_write_io_never_consults_the_catalog():
     assert (
         _catalog_consumers(
             (
-                PACKAGE / "adapters" / "postgresql_write.py",
-                PACKAGE / "adapters" / "postgresql_write_sql.py",
+                PACKAGE / "sources/types/postgresql/postgresql_write.py",
+                PACKAGE / "sources/types/postgresql/postgresql_write_sql.py",
             )
         )
         == {}
