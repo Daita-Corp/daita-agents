@@ -981,8 +981,10 @@ _ADAPTER_ID_CONSTANT_FILES = frozenset(
     {
         "sources/types/folder/folder.py",  # folder adapter owns its adapter id
         "sources/types/postgresql/postgresql.py",  # PostgreSQL adapter owns its adapter id
-        # PostgreSQL-only public conveniences: read diagnostics, update
-        # readiness and keychain password storage.
+        # PostgreSQL read backend finds itself for read diagnostics
+        "sources/types/postgresql/postgresql_query.py",
+        # PostgreSQL-only public conveniences: update readiness and keychain
+        # password storage.
         "hosting/embedded.py",
     }
 )
