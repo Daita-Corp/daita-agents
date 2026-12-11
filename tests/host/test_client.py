@@ -44,6 +44,7 @@ from daita.host.codec import supports
 from daita.host.protocol import (
     CLIENT_ONLY_MEMBERS,
     CLIENT_SIDE_ANNOTATIONS,
+    CLIENT_WRAPPER_MEMBERS,
     REMOTE_AGENT_SURFACE,
     ConversationBusyError,
     EventType,
@@ -126,12 +127,16 @@ def _shape(member: object, client_side: frozenset[str]) -> list[object]:
 
 @pytest.mark.unit
 def test_remote_agent_has_exactly_the_surface_members() -> None:
-    assert _public(RemoteAgent) == REMOTE_AGENT_SURFACE | CLIENT_ONLY_MEMBERS
-    assert not REMOTE_AGENT_SURFACE & CLIENT_ONLY_MEMBERS
+    assert _public(RemoteAgent) == (
+        REMOTE_AGENT_SURFACE | CLIENT_ONLY_MEMBERS | CLIENT_WRAPPER_MEMBERS
+    )
+    assert not REMOTE_AGENT_SURFACE & (CLIENT_ONLY_MEMBERS | CLIENT_WRAPPER_MEMBERS)
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("member", sorted(REMOTE_AGENT_SURFACE))
+@pytest.mark.parametrize(
+    "member", sorted(REMOTE_AGENT_SURFACE | CLIENT_WRAPPER_MEMBERS)
+)
 def test_each_member_keeps_the_agent_signature(member: str) -> None:
     client_side = CLIENT_SIDE_ANNOTATIONS.get(member, frozenset())
 
@@ -322,6 +327,9 @@ async def _sources(agent: Any, seeded: Seeded) -> object:
         await agent.list_sources(),
         await agent.resolve_source("Orders copy"),
         await agent.inspect_source_permissions(edited.source.id),
+        await agent.test_source(
+            "folder", {"root": str(seeded.work), "subpaths": ("reports",)}
+        ),
     )
 
 

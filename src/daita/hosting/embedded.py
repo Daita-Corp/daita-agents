@@ -300,16 +300,14 @@ from ..sources.protocols import (
 )
 from ..sources.registry import (
     SourceBackendContext,
+    SourceConnectForm,
     SourceOperation,
+    SourceTestResult,
     SourceType,
     SourceTypeRegistry,
 )
 from ..sources.types.folder.folder import SessionFolderSource
-from ..sources.types.postgresql.postgresql import (
-    POSTGRESQL_ADAPTER_ID,
-    PostgreSQLProbeResult,
-    PostgreSQLSource,
-)
+from ..sources.types.postgresql.postgresql import POSTGRESQL_ADAPTER_ID
 from ..sources.types.postgresql.postgresql_query import (
     PostgreSQLReadDiagnostics,
     read_diagnostics,
@@ -318,7 +316,6 @@ from ..sources.types.postgresql.postgresql_write import (
     PostgreSQLWriteBackend,
     RelationalWriteReadiness,
 )
-from ..sources.types.sqlite.sqlite import SQLiteSource
 from ..storage.advisory import AdvisoryStorage
 from ..storage.protocols import StateStore
 from ..storage.sqlite import (
@@ -363,7 +360,6 @@ from .configuration import (
     _admit_host_model,
     _configuration_was_injected,
     _credential_account,
-    _credential_account_prefix,
     _credential_reference_is_owned,
     _diagnostic_sink,
     _injected_concurrency_key,
@@ -4637,41 +4633,6 @@ class EmbeddedAgent:
                         if not committed:
                             raise
 
-    async def attach_sqlite(
-        self,
-        path: str | Path,
-        *,
-        name: str | None = None,
-    ) -> SourceRegistration:
-        """Attach one ordinary read-only SQLite source."""
-
-        return await self.attach(SQLiteSource(path=path, name=name))
-
-    async def edit_sqlite_source(
-        self,
-        source_id: str,
-        path: str | Path,
-        *,
-        confirmation_handler: SourceEditConfirmationHandler,
-        name: str | None = None,
-    ) -> SourceEditResult | None:
-        return await self.edit_source(
-            source_id,
-            SQLiteSource(path=path, name=name),
-            confirmation_handler=confirmation_handler,
-        )
-
-    async def store_postgresql_password(self, password: str) -> SecretReference:
-        """Store one database password for an in-process onboarding attempt."""
-
-        if (
-            not isinstance(password, str)
-            or not password
-            or len(password.encode("utf-8")) > 64 * 1_024
-        ):
-            raise ValueError("PostgreSQL password must be non-empty and at most 64 KiB")
-        return await self.store_source_credential(POSTGRESQL_ADAPTER_ID, password)
-
     async def store_source_credential(
         self, adapter_id: str, secret: str
     ) -> SecretReference:
@@ -4713,24 +4674,6 @@ class EmbeddedAgent:
             finally:
                 credential = ""
 
-    async def delete_postgresql_password(
-        self,
-        reference: SecretReference,
-    ) -> None:
-        """Delete one exact credential created for this agent's source setup."""
-
-        if (
-            not isinstance(reference, SecretReference)
-            or reference.scheme != "keychain"
-            or not reference.name.startswith(
-                _credential_account_prefix(self.identity.id, POSTGRESQL_ADAPTER_ID)
-            )
-        ):
-            raise ValueError(
-                "credential does not belong to this agent's PostgreSQL setup"
-            )
-        await self.delete_source_credential(POSTGRESQL_ADAPTER_ID, reference)
-
     async def delete_source_credential(
         self, adapter_id: str, reference: SecretReference
     ) -> None:
@@ -4746,95 +4689,136 @@ class EmbeddedAgent:
             self._require_open()
             await self._keychain.delete(reference)
 
-    async def probe_postgresql(
-        self,
-        *,
-        host: str,
-        database: str,
-        username: str,
-        credential: SecretReference,
-        port: int = 5432,
-        ssl_mode: str = "require",
-        public_network_only: bool = False,
-    ) -> PostgreSQLProbeResult:
-        """Run the adapter-owned read-only schema probe without persistence."""
+    def _connect_form(self, adapter_id: str) -> tuple[SourceType, SourceConnectForm]:
+        source_type = self._source_types.require(adapter_id)
+        if source_type.connect is None:
+            raise ValueError(f"{source_type.label} sources have no connect form")
+        return source_type, source_type.connect
 
-        self._require_open()
-        source = PostgreSQLSource(
-            host=host,
-            port=port,
-            database=database,
-            username=username,
-            credential=credential,
-            schemas=("public",),
-            ssl_mode=ssl_mode,
-            public_network_only=public_network_only,
-            secret_provider=self._secret_provider or self._keychain,
+    def _source_from_settings(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        credential: SecretReference | None,
+        name: str | None,
+    ) -> ResourceSource:
+        _, form = self._connect_form(adapter_id)
+        return form.source(
+            settings, name, credential, self._secret_provider or self._keychain
         )
-        return await source.probe()
 
-    async def attach_postgresql(
+    async def connect_source(
         self,
+        adapter_id: str,
+        settings: Mapping[str, object],
         *,
-        host: str,
-        database: str,
-        username: str,
-        credential: SecretReference,
-        schemas: tuple[str, ...],
-        port: int = 5432,
-        ssl_mode: str = "require",
-        public_network_only: bool = False,
+        credential: SecretReference | None = None,
         name: str | None = None,
     ) -> SourceRegistration:
-        """Construct and attach one ordinary selected-schema PostgreSQL source."""
+        """Attach one source from its type's form settings."""
 
         return await self.attach(
-            PostgreSQLSource(
-                host=host,
-                port=port,
-                database=database,
-                username=username,
-                credential=credential,
-                schemas=schemas,
-                ssl_mode=ssl_mode,
-                public_network_only=public_network_only,
-                name=name,
-                secret_provider=self._secret_provider or self._keychain,
-            )
+            self._source_from_settings(adapter_id, settings, credential, name)
         )
 
-    async def edit_postgresql_source(
+    async def test_source(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        credential: SecretReference | None = None,
+    ) -> SourceTestResult:
+        """Check a source is reachable, without storing anything."""
+
+        self._require_open()
+        _, form = self._connect_form(adapter_id)
+        # Every check attaching would make on the settings, before any I/O.
+        self._source_from_settings(adapter_id, settings, credential, None)
+        if form.test is None:
+            return SourceTestResult()
+        result = await form.test(
+            settings, credential, self._secret_provider or self._keychain
+        )
+        if not isinstance(result, SourceTestResult):
+            raise TypeError("a source test must return SourceTestResult")
+        return result
+
+    async def edit_source_settings(
         self,
         source_id: str,
+        adapter_id: str,
+        settings: Mapping[str, object],
         *,
-        host: str,
-        database: str,
-        username: str,
-        credential: SecretReference,
-        schemas: tuple[str, ...],
         confirmation_handler: SourceEditConfirmationHandler,
-        port: int = 5432,
-        ssl_mode: str = "require",
-        public_network_only: bool = False,
+        credential: SecretReference | None = None,
         name: str | None = None,
     ) -> SourceEditResult | None:
-        """Edit PostgreSQL through the ordinary validated source boundary."""
+        """Edit one source from its type's form settings.
 
+        Without ``credential`` the source keeps its current one. A setting its
+        form marks not editable after create must keep its current value.
+        """
+
+        if not isinstance(source_id, str) or not source_id:
+            raise ValueError("source_id must be a non-empty string")
+        self._require_open()
+        source_type, form = self._connect_form(adapter_id)
+        current = await self._store.load_source(self.identity.id, source_id)
+        if current is None or not current.active:
+            raise ValueError("source edit requires an active owned source")
+        if current.adapter_id != adapter_id:
+            raise ValueError("source edit cannot change source type")
+        if form.from_configuration is not None:
+            before = form.from_configuration(current.configuration)
+            fixed = sorted(
+                key
+                for key, item in form.fields.items()
+                if not item.editable_after_create
+                and _comparable(settings.get(key, item.default))
+                != _comparable(before.get(key, item.default))
+            )
+            if fixed:
+                raise ValueError(
+                    f"{source_type.label} cannot change {', '.join(fixed)} after "
+                    "it is connected; detach it and connect it again"
+                )
+        if credential is None:
+            credential = _current_credential(source_type, current.configuration)
+        source = self._source_from_settings(adapter_id, settings, credential, name)
+        if isinstance(source, HomeBoundSource):
+            raise ValueError(
+                f"{source_type.label} sources keep their own data folder and "
+                "cannot be edited; detach it and connect it again"
+            )
         return await self.edit_source(
+            source_id, source, confirmation_handler=confirmation_handler
+        )
+
+    async def replace_source_credential(
+        self,
+        source_id: str,
+        credential: SecretReference,
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+    ) -> SourceEditResult | None:
+        """Give one source a new credential and keep its settings and name."""
+
+        if not isinstance(credential, SecretReference):
+            raise TypeError("credential must be a SecretReference")
+        self._require_open()
+        current = await self._store.load_source(self.identity.id, source_id)
+        if current is None or not current.active:
+            raise ValueError("source edit requires an active owned source")
+        source_type, form = self._connect_form(current.adapter_id)
+        if not source_type.credential_fields or form.from_configuration is None:
+            raise ValueError(f"{source_type.label} sources take no credential")
+        return await self.edit_source_settings(
             source_id,
-            PostgreSQLSource(
-                host=host,
-                port=port,
-                database=database,
-                username=username,
-                credential=credential,
-                schemas=schemas,
-                ssl_mode=ssl_mode,
-                public_network_only=public_network_only,
-                name=name,
-                secret_provider=self._secret_provider or self._keychain,
-            ),
+            current.adapter_id,
+            form.from_configuration(current.configuration),
             confirmation_handler=confirmation_handler,
+            credential=credential,
+            name=current.display_name,
         )
 
     async def inspect_source_permissions(
@@ -5842,6 +5826,22 @@ async def _await_async_completion(
             cancelled = True
             continue
     return worker.result(), cancelled
+
+
+def _comparable(value: object) -> object:
+    return tuple(value) if isinstance(value, list | tuple) else value
+
+
+def _current_credential(
+    source_type: SourceType, configuration: Mapping[str, object]
+) -> SecretReference | None:
+    """The credential a source was connected with, kept by an edit."""
+
+    for name in source_type.credential_fields:
+        value = configuration.get(name)
+        if isinstance(value, str):
+            return SecretReference.parse(value)
+    return None
 
 
 __all__ = [

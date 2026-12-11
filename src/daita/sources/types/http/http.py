@@ -47,7 +47,12 @@ from ....security import SecretProvider, SecretReference
 from ....security.secrets import SecretResolutionError
 from ....storage.sqlite_records import SourceReadMode
 from ...models import SourceRegistration
-from ...registry import SourceConnectForm
+from ...registry import (
+    SourceConnectForm,
+    SourceFieldKind,
+    SourceFormField,
+    SourceTestResult,
+)
 from ..folder.folder import FolderBackend, FolderResourceAdapter, FolderSource
 
 if TYPE_CHECKING:
@@ -483,8 +488,38 @@ def _connect_http(
         auth_name=cast(str | None, settings.get("auth_name")),
         post_paths=tuple(cast(list[str], settings.get("post_paths", ()))),
         download_hosts=tuple(cast(list[str], settings.get("download_hosts", ()))),
+        requests_per_minute=cast(int, settings.get("requests_per_minute", 60)),
     )
 
+
+async def _test_http(
+    settings: Mapping[str, object],
+    credential: SecretReference | None,
+    secrets: SecretProvider,
+) -> SourceTestResult:
+    # Nothing is fetched before the person connects it: the first request goes
+    # through api_fetch's own checks. The declaration itself must hold.
+    _connect_http(settings, None, credential, secrets)
+    return SourceTestResult()
+
+
+def _http_settings(configuration: Mapping[str, object]) -> dict[str, object]:
+    settings: dict[str, object] = {
+        "url": configuration["base_url"],
+        "auth": configuration["auth"],
+        "post_paths": list(cast(list[str], configuration["post_paths"])),
+        "download_hosts": list(cast(list[str], configuration["download_hosts"])),
+        "requests_per_minute": configuration["requests_per_minute"],
+    }
+    if configuration["auth_name"] is not None:
+        settings["auth_name"] = configuration["auth_name"]
+    return settings
+
+
+_KEYED = tuple(item.value for item in HttpAuth if item is not HttpAuth.NONE)
+# The source keeps its responses in the folder it was connected with, so an
+# edit cannot move it; detach it and connect it again instead.
+_EDITABLE = False
 
 _TEXT_LIST: dict[str, object] = {
     "type": "array",
@@ -522,6 +557,53 @@ HTTP_CONNECT_FORM = SourceConnectForm(
     hint="a key goes as auth bearer, header or query; header and query need auth_name",
     needs_credential=lambda settings: settings.get("auth", HttpAuth.NONE.value)
     != HttpAuth.NONE.value,
+    fields={
+        "url": SourceFormField(
+            "Base URL",
+            placeholder="https://api.example.com/v1",
+            editable_after_create=_EDITABLE,
+        ),
+        "auth": SourceFormField(
+            "Key sent as",
+            SourceFieldKind.ENUM,
+            default=HttpAuth.NONE.value,
+            editable_after_create=_EDITABLE,
+        ),
+        "auth_name": SourceFormField(
+            "Header or query name",
+            placeholder="X-Api-Key",
+            visible_when={"auth": (HttpAuth.HEADER.value, HttpAuth.QUERY.value)},
+            editable_after_create=_EDITABLE,
+        ),
+        "api_key": SourceFormField(
+            "API key",
+            SourceFieldKind.SECRET,
+            help="Kept in the keychain, never in the source's settings.",
+            visible_when={"auth": _KEYED},
+        ),
+        "post_paths": SourceFormField(
+            "POST paths",
+            SourceFieldKind.LIST,
+            help="Paths whose POST only reads, such as a search.",
+            default=[],
+            editable_after_create=_EDITABLE,
+        ),
+        "download_hosts": SourceFormField(
+            "Download hosts",
+            SourceFieldKind.LIST,
+            help="Other hosts the API links files on; they never get the key.",
+            default=[],
+            editable_after_create=_EDITABLE,
+        ),
+        "requests_per_minute": SourceFormField(
+            "Requests per minute",
+            SourceFieldKind.NUMBER,
+            default=60,
+            editable_after_create=_EDITABLE,
+        ),
+    },
+    test=_test_http,
+    from_configuration=_http_settings,
 )
 
 

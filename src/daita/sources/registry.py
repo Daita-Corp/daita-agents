@@ -7,7 +7,7 @@ always registered; callers add their own types explicitly at agent composition.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -123,14 +123,95 @@ ConnectBuilder = Callable[
 ]
 
 
+class SourceFieldKind(str, Enum):
+    """How a person enters one form field."""
+
+    TEXT = "text"
+    PATH = "path"
+    # The credential: entered privately and kept as a reference, never a setting.
+    SECRET = "secret"
+    ENUM = "enum"
+    LIST = "list"
+    NUMBER = "number"
+    BOOLEAN = "boolean"
+
+
+@dataclass(frozen=True, slots=True)
+class SourceFormField:
+    """What a person sees for one setting: its label, help and how to enter it."""
+
+    title: str
+    kind: SourceFieldKind = SourceFieldKind.TEXT
+    help: str | None = None
+    placeholder: str | None = None
+    default: object = None
+    # Shown only while each named setting has one of the listed values.
+    visible_when: Mapping[str, tuple[object, ...]] = field(default_factory=dict)
+    # False: an edit keeps the value the source was connected with.
+    editable_after_create: bool = True
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", SourceFieldKind(self.kind))
+        if not isinstance(self.title, str) or not self.title.strip():
+            raise ValueError("form field title must be non-empty text")
+        for text in (self.help, self.placeholder):
+            if text is not None and (not isinstance(text, str) or not text):
+                raise ValueError("form field help and placeholder must be text")
+        if not isinstance(self.visible_when, Mapping) or any(
+            not isinstance(values, tuple) or not values
+            for values in self.visible_when.values()
+        ):
+            raise TypeError("form field visible_when maps settings to value tuples")
+        object.__setattr__(
+            self, "visible_when", MappingProxyType(dict(self.visible_when))
+        )
+        if type(self.editable_after_create) is not bool:
+            raise TypeError("form field editable_after_create must be bool")
+
+
+@dataclass(frozen=True, slots=True)
+class SourceChoice:
+    """One value a test offers for a setting, e.g. a schema to read."""
+
+    value: str
+    # Offered first or preselected, e.g. a schema that contains tables.
+    suggested: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SourceTestResult:
+    """A reachable source, and the values it offers for one of its settings."""
+
+    # The setting ``choices`` fill; None when the test offers none.
+    setting: str | None = None
+    choices: tuple[SourceChoice, ...] = ()
+    truncated: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.choices, tuple) or any(
+            not isinstance(item, SourceChoice) for item in self.choices
+        ):
+            raise TypeError("source test choices must be a tuple of SourceChoice")
+        if self.choices and self.setting is None:
+            raise ValueError("source test choices must name the setting they fill")
+
+
+SourceTester = Callable[
+    [Mapping[str, object], SecretReference | None, SecretProvider],
+    Awaitable[SourceTestResult],
+]
+
+
 @dataclass(frozen=True, slots=True)
 class SourceConnectForm:
-    """The settings an agent may declare to connect one source of this type.
+    """The settings that connect one source of this type, for people and agents.
 
-    ``settings`` maps each setting to a JSON schema; the model fills them from
-    the person's request and a person approves the result. A credential is never
-    a setting: ``build`` receives it as a reference to a secret the person
-    entered on the approval card, or to an environment variable they named.
+    ``settings`` maps each setting an agent may declare to a JSON schema; the
+    model fills them from the person's request and a person approves the
+    result. ``fields`` describes every setting a person can give, including
+    ones only people set, which the agent never sees. A credential is never a
+    setting: ``build`` receives it as a reference to a secret the person
+    entered on a card or the keychain, or to an environment variable they named.
     """
 
     settings: Mapping[str, Mapping[str, object]]
@@ -143,6 +224,20 @@ class SourceConnectForm:
     needs_credential: Callable[[Mapping[str, object]], bool] | None = None
     # One short model-facing note on filling the settings.
     hint: str | None = None
+    # Whether source_connect offers this type to the agent.
+    agent: bool = True
+    # Person-facing fields, keyed by setting; a SECRET field describes the
+    # credential and is never a setting.
+    fields: Mapping[str, SourceFormField] = field(default_factory=dict)
+    # A pasted connection URL -> (settings, secret it carried or None).
+    shortcut: Callable[[str], tuple[dict[str, object], str | None]] | None = None
+    # Checks the source is reachable; may offer choices for one setting.
+    test: SourceTester | None = None
+    # A stored configuration -> the settings that connected it, to prefill an
+    # edit. The credential is not a setting; an edit keeps the current one.
+    from_configuration: Callable[[Mapping[str, object]], dict[str, object]] | None = (
+        None
+    )
 
     def __post_init__(self) -> None:
         if not self.settings or not set(self.required) <= set(self.settings):
@@ -151,11 +246,122 @@ class SourceConnectForm:
             raise TypeError("connect form build must be callable")
         if self.needs_credential is not None and self.credential_label is None:
             raise ValueError("a connect form that needs a credential must label it")
+        if type(self.agent) is not bool:
+            raise TypeError("connect form agent must be bool")
+        if not isinstance(self.fields, Mapping) or any(
+            not isinstance(item, SourceFormField) for item in self.fields.values()
+        ):
+            raise TypeError("connect form fields must be SourceFormField values")
+        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+        secrets = [
+            name
+            for name, item in self.fields.items()
+            if item.kind is SourceFieldKind.SECRET
+        ]
+        if len(secrets) > 1 or secrets and self.credential_label is None:
+            raise ValueError("a form's one secret field describes its credential")
+        if set(secrets) & set(self.settings):
+            raise ValueError("a secret is never a setting")
+        if self.fields and not set(self.settings) <= set(self.fields):
+            raise ValueError("connect form fields must describe every setting")
+        for name, item in self.fields.items():
+            if not set(item.visible_when) <= set(self.fields) - {name}:
+                raise ValueError(f"form field {name} is visible after unknown fields")
+            if item.kind is SourceFieldKind.ENUM and not self._options(name):
+                raise ValueError(f"enum form field {name} needs options in settings")
+        for hook in (self.shortcut, self.test, self.from_configuration):
+            if hook is not None and not callable(hook):
+                raise TypeError("connect form hooks must be callable")
 
     def credential_needed(self, settings: Mapping[str, object]) -> bool:
         if self.credential_label is None:
             return False
         return self.needs_credential is None or self.needs_credential(settings)
+
+    def _options(self, name: str) -> tuple[object, ...]:
+        return tuple(cast(list[object], self.settings.get(name, {}).get("enum", ())))
+
+    def source(
+        self,
+        settings: Mapping[str, object],
+        name: str | None,
+        credential: SecretReference | None,
+        secrets: SecretProvider,
+    ) -> ResourceSource:
+        """Check settings a person gave against the fields, then build the source.
+
+        Values are checked by kind here; the source itself checks the rest.
+        """
+
+        if not isinstance(settings, Mapping):
+            raise TypeError("source settings must be a mapping")
+        fields = self.fields or {
+            key: SourceFormField(key) for key in self.settings
+        }  # a form with no person-facing fields takes its agent settings
+        secret = next(
+            (key for key in settings if key in fields and _is_secret(fields[key])),
+            None,
+        )
+        if secret is not None:
+            raise ValueError(
+                f"{secret} is a secret, never a setting: store it and pass "
+                "its credential reference"
+            )
+        unknown = sorted(set(settings) - set(fields))
+        missing = sorted(set(self.required) - set(settings))
+        if unknown or missing:
+            raise ValueError(
+                "source settings are invalid: "
+                + "; ".join(
+                    part
+                    for part in (
+                        unknown and "unknown " + ", ".join(unknown),
+                        missing and "missing " + ", ".join(missing),
+                    )
+                    if part
+                )
+            )
+        for key, value in settings.items():
+            _check_kind(key, value, fields[key].kind, self._options(key))
+        if credential is not None and not isinstance(credential, SecretReference):
+            raise TypeError("credential must be a SecretReference or None")
+        try:
+            return self.build(
+                settings,
+                name,
+                credential,
+                secrets,
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"source settings are invalid: {error}") from None
+
+
+def _is_secret(item: SourceFormField) -> bool:
+    return item.kind is SourceFieldKind.SECRET
+
+
+def _check_kind(
+    key: str, value: object, kind: SourceFieldKind, options: tuple[object, ...]
+) -> None:
+    if kind is SourceFieldKind.BOOLEAN:
+        valid = type(value) is bool
+    elif kind is SourceFieldKind.NUMBER:
+        valid = isinstance(value, int | float) and not isinstance(value, bool)
+    elif kind is SourceFieldKind.LIST:
+        valid = isinstance(value, list | tuple) and all(
+            isinstance(item, str) for item in value
+        )
+    elif kind is SourceFieldKind.ENUM:
+        valid = value in options
+    elif kind is SourceFieldKind.PATH:
+        # A host serves clients in other folders, so it never guesses one.
+        if isinstance(value, str | Path) and not Path(value).is_absolute():
+            raise ValueError(f"source setting {key} must be an absolute path")
+        valid = isinstance(value, str | Path)
+    else:
+        valid = isinstance(value, str)
+    if not valid:
+        raise ValueError(f"source setting {key} is not a valid {kind.value}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,12 +624,16 @@ def _builtin_source_types() -> tuple[SourceType, ...]:
 
 __all__ = [
     "SourceBackendContext",
+    "SourceChoice",
     "SourceConnectForm",
+    "SourceFieldKind",
+    "SourceFormField",
     "SourceErrors",
     "SourceFreshness",
     "SourceOperation",
     "SourceReconstructor",
     "SourceRequirements",
+    "SourceTestResult",
     "SourceType",
     "SourceTypeRegistry",
     "UnknownSourceTypeError",

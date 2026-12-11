@@ -8,7 +8,6 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +16,7 @@ from daita import (
     ConversationRun,
     DeliveryInspection,
     DeliveryView,
-    FolderSource,
     HttpAuth,
-    HttpSource,
     LocalFileAccess,
     LocalWorkspace,
     LoopExit,
@@ -156,6 +153,8 @@ SOURCE_REFRESH_ERRORS = dict(SourceTypeRegistry().errors().guidance)
 
 # The HTTP API source type's adapter id.
 _HTTP_TYPE = "http"
+_POSTGRESQL_TYPE = "postgresql"
+_EDITABLE_TYPES = frozenset({"sqlite", _POSTGRESQL_TYPE})
 
 
 class PresentationController:
@@ -430,10 +429,14 @@ class PresentationController:
         )
 
     async def attach_sqlite(self, path: Path, *, name: str | None) -> Any:
-        return await self.require_agent().attach_sqlite(path, name=name)
+        return await self.require_agent().connect_source(
+            "sqlite", {"path": os.path.abspath(path)}, name=name
+        )
 
     async def attach_folder(self, path: Path, *, name: str | None) -> Any:
-        return await self.require_agent().attach(FolderSource(path, name=name))
+        return await self.require_agent().connect_source(
+            "folder", {"root": os.path.abspath(path)}, name=name
+        )
 
     async def attach_http(
         self,
@@ -455,36 +458,62 @@ class PresentationController:
         agent = self.require_agent()
         if auth is not HttpAuth.NONE and not api_key:
             raise UserInputError("Enter the API key, or choose No key.")
+        settings: dict[str, object] = {
+            "url": url,
+            "auth": auth.value,
+            "post_paths": tuple(post_paths),
+            "download_hosts": tuple(download_hosts),
+        }
+        if auth_name is not None:
+            settings["auth_name"] = auth_name
         # Validate everything before anything reaches the keychain.
-        declared = HttpSource(
-            url,
-            name=name,
+        await agent.test_source(
+            _HTTP_TYPE,
+            settings,
             credential=(
                 None if auth is HttpAuth.NONE else SecretReference.keychain("unsaved")
             ),
-            auth=auth,
-            auth_name=auth_name,
-            post_paths=post_paths,
-            download_hosts=download_hosts,
         )
         credential = None
         if auth is not HttpAuth.NONE and api_key:
             credential = await agent.store_source_credential(_HTTP_TYPE, api_key)
         try:
-            return await agent.attach(replace(declared, credential=credential))
+            return await agent.connect_source(
+                _HTTP_TYPE, settings, credential=credential, name=name
+            )
         except BaseException:
             if credential is not None:
                 await agent.delete_source_credential(_HTTP_TYPE, credential)
             raise
 
     async def store_postgresql_password(self, password: str) -> SecretReference:
-        return await self.require_agent().store_postgresql_password(password)
+        return await self.require_agent().store_source_credential(
+            _POSTGRESQL_TYPE, password
+        )
 
     async def delete_postgresql_password(self, reference: SecretReference) -> None:
-        await self.require_agent().delete_postgresql_password(reference)
+        await self.require_agent().delete_source_credential(_POSTGRESQL_TYPE, reference)
 
-    async def probe_postgresql(self, **kwargs: Any) -> Any:
-        return await self.require_agent().probe_postgresql(**kwargs)
+    async def probe_postgresql(
+        self,
+        *,
+        host: str,
+        database: str,
+        username: str,
+        credential: SecretReference,
+        port: int = 5432,
+        ssl_mode: str = "require",
+    ) -> Any:
+        # The schema pickers read PostgreSQL's probe record until they render
+        # from the form; the wrapper is test_source underneath.
+        return await self.require_agent().probe_postgresql(
+            host=host,
+            database=database,
+            username=username,
+            credential=credential,
+            port=port,
+            ssl_mode=ssl_mode,
+        )
 
     async def probe_postgresql_source(
         self,
@@ -499,25 +528,19 @@ class PresentationController:
     ) -> Any:
         """Probe edited PostgreSQL fields without changing the saved source."""
 
-        if source.adapter_id != "postgresql":
+        if source.adapter_id != _POSTGRESQL_TYPE:
             raise UserInputError("Only PostgreSQL sources expose schema discovery.")
-        agent = self.require_agent()
-        reference_text = source.configuration.get("credential_ref")
-        credential = (
-            SecretReference.parse(reference_text)
-            if isinstance(reference_text, str)
-            else None
-        )
+        credential = _saved_credential(source)
         temporary_credential: SecretReference | None = None
         try:
             if password:
-                temporary_credential = await agent.store_postgresql_password(password)
+                temporary_credential = await self.store_postgresql_password(password)
                 credential = temporary_credential
             if credential is None:
                 raise UserInputError(
                     "This PostgreSQL source has no saved password; enter a new password."
                 )
-            return await agent.probe_postgresql(
+            return await self.probe_postgresql(
                 host=host,
                 port=port,
                 database=database,
@@ -528,36 +551,58 @@ class PresentationController:
         finally:
             password = None
             if temporary_credential is not None:
-                await agent.delete_postgresql_password(temporary_credential)
+                await self.delete_postgresql_password(temporary_credential)
 
-    async def attach_postgresql(self, **kwargs: Any) -> Any:
-        return await self.require_agent().attach_postgresql(**kwargs)
+    async def attach_postgresql(
+        self,
+        *,
+        host: str,
+        database: str,
+        username: str,
+        credential: SecretReference,
+        schemas: tuple[str, ...],
+        port: int = 5432,
+        ssl_mode: str = "require",
+        name: str | None = None,
+    ) -> Any:
+        return await self.require_agent().connect_source(
+            _POSTGRESQL_TYPE,
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "schemas": tuple(schemas),
+                "ssl_mode": ssl_mode,
+            },
+            credential=credential,
+            name=name,
+        )
 
     def source_edit_defaults(self, source: Any) -> dict[str, Any]:
         """Return safe editable connection fields from one public registration."""
 
-        configuration = source.configuration
-        defaults: dict[str, Any] = {
-            "source_id": source.id,
-            "adapter_id": source.adapter_id,
-            "name": source.display_name,
-        }
-        if source.adapter_id == "sqlite":
-            defaults["path"] = _configuration_text(configuration, "path")
-        elif source.adapter_id == "postgresql":
-            defaults.update(
-                host=_configuration_text(configuration, "host"),
-                port=_configuration_port(configuration),
-                database=_configuration_text(configuration, "database"),
-                username=_configuration_text(configuration, "username"),
-                schemas=_configuration_schemas(configuration),
-                ssl_mode=_configuration_text(configuration, "ssl_mode"),
-            )
-        else:
+        # The edit screen draws SQLite and PostgreSQL fields by hand for now.
+        source_type = SourceTypeRegistry().get(source.adapter_id)
+        form = None if source_type is None else source_type.connect
+        if (
+            source.adapter_id not in _EDITABLE_TYPES
+            or form is None
+            or form.from_configuration is None
+        ):
             raise UserInputError(
                 f"Source type {source.adapter_id!r} cannot be edited here."
             )
-        return defaults
+        try:
+            settings = form.from_configuration(source.configuration)
+        except (KeyError, TypeError, ValueError) as error:
+            raise UserInputError("The saved source settings are invalid.") from error
+        return {
+            "source_id": source.id,
+            "adapter_id": source.adapter_id,
+            "name": source.display_name,
+            **settings,
+        }
 
     async def edit_source_connection(
         self,
@@ -580,13 +625,14 @@ class PresentationController:
         if source.adapter_id == "sqlite":
             if path is None:
                 raise UserInputError("SQLite requires an absolute file path.")
-            return await agent.edit_sqlite_source(
+            return await agent.edit_source_settings(
                 source.id,
-                path,
+                "sqlite",
+                {"path": os.path.abspath(path)},
                 name=name,
                 confirmation_handler=confirmation_handler,
             )
-        if source.adapter_id != "postgresql":
+        if source.adapter_id != _POSTGRESQL_TYPE:
             raise UserInputError(
                 f"Source type {source.adapter_id!r} cannot be edited here."
             )
@@ -599,31 +645,29 @@ class PresentationController:
             or port is None
         ):
             raise UserInputError("Complete all PostgreSQL connection fields.")
-        reference_text = source.configuration.get("credential_ref")
-        credential = (
-            SecretReference.parse(reference_text)
-            if isinstance(reference_text, str)
-            else None
-        )
+        credential = _saved_credential(source)
         created_credential: SecretReference | None = None
         result: Any = None
         try:
             if password:
-                created_credential = await agent.store_postgresql_password(password)
+                created_credential = await self.store_postgresql_password(password)
                 credential = created_credential
             if credential is None:
                 raise UserInputError(
                     "This PostgreSQL source has no saved password; enter a new password."
                 )
-            result = await agent.edit_postgresql_source(
+            result = await agent.edit_source_settings(
                 source.id,
-                host=host,
-                port=port,
-                database=database,
-                username=username,
+                _POSTGRESQL_TYPE,
+                {
+                    "host": host,
+                    "port": port,
+                    "database": database,
+                    "username": username,
+                    "schemas": tuple(schemas),
+                    "ssl_mode": ssl_mode,
+                },
                 credential=credential,
-                schemas=schemas,
-                ssl_mode=ssl_mode,
                 name=name,
                 confirmation_handler=confirmation_handler,
             )
@@ -631,7 +675,7 @@ class PresentationController:
         finally:
             password = None
             if created_credential is not None and result is None:
-                await agent.delete_postgresql_password(created_credential)
+                await self.delete_postgresql_password(created_credential)
 
     async def catalog_summary(self) -> Any:
         return await self.require_agent().catalog_summary()
@@ -1786,33 +1830,13 @@ def summarize_sources(sources: tuple[Any, ...]) -> str:
     return f"{len(active)} sources"
 
 
-def _configuration_text(configuration: Any, key: str) -> str:
-    value = configuration.get(key)
-    if not isinstance(value, str) or not value:
-        raise UserInputError(f"saved source {key} is invalid")
-    return value
-
-
-def _configuration_port(configuration: Any) -> int:
-    value = configuration.get("port")
-    if (
-        not isinstance(value, int)
-        or isinstance(value, bool)
-        or not 1 <= value <= 65_535
-    ):
-        raise UserInputError("saved source port is invalid")
-    return value
-
-
-def _configuration_schemas(configuration: Any) -> tuple[str, ...]:
-    value = configuration.get("schemas")
-    if (
-        not isinstance(value, (list, tuple))
-        or not value
-        or any(not isinstance(schema, str) or not schema for schema in value)
-    ):
-        raise UserInputError("saved source schemas are invalid")
-    return tuple(value)
+def _saved_credential(source: Any) -> SecretReference | None:
+    reference_text = source.configuration.get("credential_ref")
+    return (
+        SecretReference.parse(reference_text)
+        if isinstance(reference_text, str)
+        else None
+    )
 
 
 def _configuration_integer(configuration: Any, key: str) -> int:

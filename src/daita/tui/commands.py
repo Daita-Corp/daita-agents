@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from typing import Any, cast
+
+from daita import SourceTypeRegistry
 
 from .models import (
-    MAX_POSTGRESQL_CONNECTION_URL_BYTES,
-    SSL_MODES,
     UserInputError,
     source_type_label,
 )
@@ -281,84 +280,20 @@ def parse_source_override(message: str) -> tuple[str, str] | None:
 def parse_postgresql_connection_url(
     value: str,
 ) -> tuple[str, int, str, str, str | None, str]:
-    if not isinstance(value, str):
-        raise ValueError("PostgreSQL connection URL must be text")
-    try:
-        encoded_length = len(value.encode("utf-8"))
-    except UnicodeEncodeError:
-        raise ValueError("PostgreSQL connection URL is invalid") from None
-    if (
-        not value
-        or encoded_length > MAX_POSTGRESQL_CONNECTION_URL_BYTES
-        or any(ord(character) < 32 or ord(character) == 127 for character in value)
-    ):
-        raise ValueError("PostgreSQL connection URL is invalid")
-    try:
-        parsed = urlsplit(value)
-        host = parsed.hostname
-        port = 5432 if parsed.port is None else parsed.port
-        raw_username = parsed.username
-        raw_password = parsed.password
-    except (TypeError, ValueError):
-        raise ValueError("PostgreSQL connection URL is invalid") from None
-    if (
-        parsed.scheme not in {"postgres", "postgresql"}
-        or parsed.fragment
-        or host is None
-        or not host
-        or "," in host
-        or not 1 <= port <= 65_535
-        or raw_username is None
-        or not raw_username
-        or not parsed.path.startswith("/")
-        or parsed.path == "/"
-    ):
-        raise ValueError("PostgreSQL connection URL is invalid")
-    username = _decode_postgresql_url_component(raw_username)
-    database = _decode_postgresql_url_component(parsed.path[1:])
-    password = (
-        None
-        if raw_password is None or not raw_password
-        else _decode_postgresql_url_component(raw_password)
+    """The PostgreSQL form's URL shortcut, in the order the setup screen reads."""
+
+    form = SourceTypeRegistry().require("postgresql").connect
+    if form is None or form.shortcut is None:
+        raise ValueError("PostgreSQL connection URLs are not supported")
+    settings, password = form.shortcut(value)
+    return (
+        cast(str, settings["host"]),
+        cast(int, settings["port"]),
+        cast(str, settings["database"]),
+        cast(str, settings["username"]),
+        password,
+        cast(str, settings["ssl_mode"]),
     )
-    ssl_mode = "require"
-    if parsed.query:
-        try:
-            parameters = parse_qsl(
-                parsed.query,
-                keep_blank_values=True,
-                strict_parsing=True,
-                max_num_fields=2,
-            )
-        except ValueError:
-            raise ValueError("PostgreSQL connection URL is invalid") from None
-        if (
-            len(parameters) != 1
-            or parameters[0][0] != "sslmode"
-            or parameters[0][1] not in SSL_MODES
-        ):
-            raise ValueError("PostgreSQL connection URL is invalid")
-        ssl_mode = parameters[0][1]
-    return host, port, database, username, password, ssl_mode
-
-
-def _decode_postgresql_url_component(value: str) -> str:
-    position = value.find("%")
-    while position >= 0:
-        if (
-            position + 2 >= len(value)
-            or value[position + 1] not in "0123456789abcdefABCDEF"
-            or value[position + 2] not in "0123456789abcdefABCDEF"
-        ):
-            raise ValueError("PostgreSQL connection URL is invalid")
-        position = value.find("%", position + 3)
-    try:
-        decoded = unquote(value, encoding="utf-8", errors="strict")
-    except UnicodeDecodeError:
-        raise ValueError("PostgreSQL connection URL is invalid") from None
-    if not decoded:
-        raise ValueError("PostgreSQL connection URL is invalid")
-    return decoded
 
 
 def render_skill_editor_document(name: str, description: str, instructions: str) -> str:

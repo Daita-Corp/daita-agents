@@ -86,15 +86,12 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         # Sources and catalog
         "list_sources",
         "attach",
-        "attach_sqlite",
-        "attach_postgresql",
-        "probe_postgresql",
-        "store_postgresql_password",
-        "delete_postgresql_password",
+        "connect_source",
+        "test_source",
+        "edit_source_settings",
+        "replace_source_credential",
         "store_source_credential",
         "delete_source_credential",
-        "edit_sqlite_source",
-        "edit_postgresql_source",
         "detach",
         "refresh_source",
         "check_source",
@@ -173,6 +170,20 @@ CLIENT_ONLY_MEMBERS: Final = frozenset(
     }
 )
 
+# Agent members RemoteAgent implements itself over the surface above: the
+# per-type source methods, which call the generic source members.
+CLIENT_WRAPPER_MEMBERS: Final = frozenset(
+    {
+        "attach_sqlite",
+        "edit_sqlite_source",
+        "store_postgresql_password",
+        "delete_postgresql_password",
+        "probe_postgresql",
+        "attach_postgresql",
+        "edit_postgresql_source",
+    }
+)
+
 # In-process composition the host owns; "return" marks the RemoteAgent the
 # client builds itself instead of receiving one.
 _COMPOSITION = frozenset(
@@ -210,8 +221,8 @@ CLIENT_SIDE_ANNOTATIONS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "authenticate_model_subscription": frozenset(
             {"on_verification", "on_progress"}
         ),
-        "edit_sqlite_source": frozenset({"confirmation_handler"}),
-        "edit_postgresql_source": frozenset({"confirmation_handler"}),
+        "edit_source_settings": frozenset({"confirmation_handler"}),
+        "replace_source_credential": frozenset({"confirmation_handler"}),
         "create_routine": frozenset({"confirmation_handler"}),
         "update_routine": frozenset({"confirmation_handler"}),
     }
@@ -389,6 +400,7 @@ def _fields(payload: JsonValue, names: set[str]) -> dict[str, JsonValue]:
 
 __all__ = [
     "CLIENT_ONLY_MEMBERS",
+    "CLIENT_WRAPPER_MEMBERS",
     "CLIENT_SIDE_ANNOTATIONS",
     "CWD_HEADER",
     "ERROR_CODES",

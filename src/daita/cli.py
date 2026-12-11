@@ -30,21 +30,17 @@ from . import (
     ArtifactError,
     EffectReceipt,
     EffectResolutionDecision,
-    FolderSource,
     HttpAuth,
-    HttpSource,
     LocalFileAccess,
     LocalWorkspace,
     MCPAuthentication,
     MCPBindingStatus,
     MCPServerInspection,
     MCPToolSelection,
-    PostgreSQLSource,
     RoutineIntent,
     RoutineState,
     SecretApproval,
     SourceTypeRegistry,
-    SQLiteSource,
     __version__,
     create_llm_provider,
 )
@@ -1164,7 +1160,7 @@ async def _demo(
             None,
         )
         if source is None:
-            source = await agent.attach(SQLiteSource(database))
+            source = await agent.connect_source("sqlite", {"path": str(database)})
         open_command = ["daita", "chat", args.name]
         if args.root is not None:
             open_command[1:1] = ["--root", str(args.root)]
@@ -1504,8 +1500,13 @@ async def _execute(args: argparse.Namespace) -> object:
                 destination = await agent.reset_export_destination()
             return artifact_destination_to_mapping(destination)
         if args.command == "attach":
-            source = _source_from_attach_args(args)
-            registration = await agent.attach(source)
+            adapter_id, settings, source_credential = _source_from_attach_args(args)
+            registration = await agent.connect_source(
+                adapter_id,
+                settings,
+                credential=source_credential,
+                name=args.source_name,
+            )
             try:
                 connection = connection_facts(await agent.check_source(registration.id))
             except Exception:
@@ -1753,15 +1754,17 @@ async def _execute(args: argparse.Namespace) -> object:
 
 def _source_from_attach_args(
     args: argparse.Namespace,
-) -> SQLiteSource | PostgreSQLSource | FolderSource | HttpSource:
+) -> tuple[str, dict[str, object], SecretReference | None]:
+    """The source type, its form settings and credential, from attach flags."""
+
     if args.kind == "sqlite":
         if args.path is None:
             raise ValueError("attach sqlite requires a path")
-        return SQLiteSource(args.path, name=args.source_name)
+        return "sqlite", {"path": os.path.abspath(args.path)}, None
     if args.kind == "folder":
         if args.path is None:
             raise ValueError("attach folder requires a path")
-        return FolderSource(args.path, name=args.source_name)
+        return "folder", {"root": os.path.abspath(args.path)}, None
     if args.kind == "http":
         if args.url is None:
             raise ValueError("attach http requires --url")
@@ -1769,19 +1772,19 @@ def _source_from_attach_args(
             raise ValueError(
                 "attach http takes no path; the agent keeps the API's responses"
             )
-        return HttpSource(
-            args.url,
-            name=args.source_name,
-            credential=(
-                None
-                if args.secret_ref is None
-                else SecretReference.parse(args.secret_ref)
-            ),
-            auth=HttpAuth(args.auth),
-            auth_name=args.auth_name,
-            post_paths=tuple(args.post_paths or ()),
-            download_hosts=tuple(args.download_hosts or ()),
-            requests_per_minute=args.requests_per_minute,
+        settings: dict[str, object] = {
+            "url": args.url,
+            "auth": args.auth,
+            "post_paths": tuple(args.post_paths or ()),
+            "download_hosts": tuple(args.download_hosts or ()),
+            "requests_per_minute": args.requests_per_minute,
+        }
+        if args.auth_name is not None:
+            settings["auth_name"] = args.auth_name
+        return (
+            "http",
+            settings,
+            None if args.secret_ref is None else SecretReference.parse(args.secret_ref),
         )
     if args.kind != "postgresql":
         raise ValueError(f"attach {args.kind} has no command-line form")
@@ -1800,15 +1803,17 @@ def _source_from_attach_args(
         if args.password_env is None
         else SecretReference.environment(args.password_env)
     )
-    return PostgreSQLSource(
-        host=args.host,
-        port=args.port,
-        database=args.database,
-        username=args.username,
-        credential=credential,
-        schemas=tuple(args.schemas or ("public",)),
-        ssl_mode=args.ssl_mode,
-        name=args.source_name,
+    return (
+        "postgresql",
+        {
+            "host": args.host,
+            "port": args.port,
+            "database": args.database,
+            "username": args.username,
+            "schemas": tuple(args.schemas or ("public",)),
+            "ssl_mode": args.ssl_mode,
+        },
+        credential,
     )
 
 

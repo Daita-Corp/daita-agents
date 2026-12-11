@@ -86,10 +86,7 @@ from daita.semantics import (
 from daita.skills.store import Skill, SkillSummary
 from daita.sources.models import LinkCheck, SourceHealth, SourceRegistration
 from daita.sources.protocols import ResourceSource
-from daita.sources.types.postgresql.postgresql import (
-    PostgreSQLProbeResult,
-    PostgreSQLProbeSchema,
-)
+from daita.sources.registry import SourceChoice, SourceTestResult
 from daita.sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_records import (
@@ -304,6 +301,7 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             LocalWorkspace | None: (workspace,),
             LocalWorkspace: (agent.workspace,),
             SecretReference: (password,),
+            SecretReference | None: (password, None),
             MCPAuthentication
             | None: (
                 MCPAuthentication(MCPAuthenticationMode.BEARER, password),
@@ -445,13 +443,16 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             EffectReceipt: (receipt,),
             EffectReceipt | None: (receipt,),
             tuple[EffectReceipt, ...]: ((receipt,),),
-            PostgreSQLProbeResult: (
-                PostgreSQLProbeResult(
-                    schemas=(
-                        PostgreSQLProbeSchema("public", has_base_tables=True),
-                        PostgreSQLProbeSchema("staging", has_base_tables=False),
+            SourceTestResult: (
+                SourceTestResult(
+                    setting="schemas",
+                    choices=(
+                        SourceChoice("public", suggested=True),
+                        SourceChoice("staging"),
                     ),
+                    truncated=True,
                 ),
+                SourceTestResult(),
             ),
             RelationalWriteReadiness: (_readiness(source.id),),
         }

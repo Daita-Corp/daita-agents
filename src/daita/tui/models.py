@@ -26,7 +26,6 @@ SUBSCRIPTION_PROVIDER_IDS = _DEFINED_SUBSCRIPTION_PROVIDER_IDS
 SSL_MODES = frozenset(
     {"disable", "prefer", "allow", "require", "verify-ca", "verify-full"}
 )
-MAX_POSTGRESQL_CONNECTION_URL_BYTES = 64 * 1_024
 POSTGRESQL_CONNECTION_URL_ERROR = (
     "Enter a valid postgres:// or postgresql:// URL with a username, host, "
     "and database. Only the sslmode query parameter is supported."

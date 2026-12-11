@@ -235,7 +235,9 @@ limits resolve from a default `AgentConfig`, and a host without local files omit
 it exactly when it reads local files. The factory returns a
 `SourceFixture`: the source, the catalog names of the two tables, and, for
 `CHANGE_PROBE`, scripted mutations. `memory_source_type` is an in-memory type with
-tabular reads only, for tests of types that have no SQL.
+tabular reads only, for tests of types that have no SQL. When a type declares a
+connect form, the kit also connects the attached source again from the form's
+prefill and runs the form's test.
 `daita.adapters` keeps MCP and local workspace code, plus aliases for the
 source names it used to export. One composed `SourceTypeRegistry` per agent maps each
 `adapter_id` to its factory, credential fields, read capacity, `SqlDialect` and
@@ -271,8 +273,8 @@ Each type owns its settings, and shared code reads them without naming a type:
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
 Pass the composing `AgentConfig` to `Agent.delete` so credentials of its source
-types are removed too. PostgreSQL read diagnostics (found through the type's `read_diagnostics`), update
-readiness and keychain password storage remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded. Local
+types are removed too. PostgreSQL read diagnostics (found through the type's `read_diagnostics`) and update
+readiness remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded. Local
 workspace access uses only admitted relative logical paths and rejects
 symlink, traversal, secret-file, and special-file access. PostgreSQL and MCP
 credentials remain secret references and are resolved only at the integration
@@ -596,15 +598,61 @@ source type is registered. Nothing is attached or saved; a long response is
 computed on with `python_execute` through the call's `result_ref`. An HTTP 401
 or 403 points the model at `source_connect`.
 
-A source type opts in with a `SourceConnectForm` on its `SourceType.connect`
-(`sources/registry.py`): the settings the model may fill (each a JSON schema),
-which are required, a `build` that turns settings, a display name and a
-credential reference into the type's source, and the label of the one secret it
-takes. HTTP and PostgreSQL declare one; folders and SQLite do not, because a
-person picks local paths.
+Every type declares one `SourceConnectForm` on its `SourceType.connect`
+(`sources/registry.py`), and every surface connects, tests and edits through
+it:
+
+- `settings`: the settings an agent may fill, each a JSON schema, and
+  `required`. `build` turns settings, a display name and a credential reference
+  into the type's source; `credential_label` names its one secret and
+  `needs_credential` says when the settings need it.
+- `agent`: whether `source_connect` offers the type. HTTP and PostgreSQL do;
+  folders and SQLite do not, because a person picks local paths.
+- `fields`: what a person sees for every setting (`SourceFormField`: title,
+  help, placeholder, default, kind, `visible_when`, `editable_after_create`).
+  The kinds are `text`, `path`, `secret`, `enum`, `list`, `number` and
+  `boolean`. A field may be person-only: HTTP's `requests_per_minute` and
+  PostgreSQL's `public_network_only` are not in `settings`, so the model never
+  sees them. One `secret` field describes the credential; it is never a
+  setting, and settings that name it are refused (invariant 8). An `enum`
+  field takes its options from its JSON schema.
+- `shortcut`: a pasted connection URL to settings plus the secret it carried
+  (PostgreSQL's `postgres://` parser lives here, not in the TUI).
+- `test(settings, credential, secrets)`: checks the source is reachable and may
+  return choices for one setting (`SourceTestResult`, `SourceChoice`).
+  PostgreSQL lists the schemas a person can read, SQLite opens the file
+  read-only, a folder must be one a person may give, and HTTP only validates:
+  nothing is fetched before the person connects it.
+- `from_configuration`: a stored configuration back to the settings that
+  connected it, to prefill an edit. The credential is not one of them; an edit
+  without a new credential keeps the current one.
+
+`SourceConnectForm.source(settings, name, credential, secrets)` checks settings a
+person gave against the fields (unknown or missing settings, each value's kind,
+and that a `path` is absolute, since a host serves clients in other folders),
+then builds the source. The generic API on `Agent`, `EmbeddedAgent` and
+`RemoteAgent` goes through it, keyed by adapter id:
+`connect_source(adapter_id, settings, *, credential, name)`,
+`test_source(adapter_id, settings, *, credential)`,
+`edit_source_settings(source_id, adapter_id, settings, *, confirmation_handler,
+credential, name)` and `replace_source_credential(source_id, credential, *,
+confirmation_handler)`; secrets are stored first with `store_source_credential`.
+An edit refuses a changed field its form marks not editable after create, and a
+type whose sources keep their own data folder (HTTP) cannot be edited. The host
+serves them at `POST /sources/connect`, `POST /sources/test`,
+`POST /sources/{source_id}/settings` and `POST /sources/{source_id}/credential`;
+there are no per-type source routes. `Agent.attach_sqlite`,
+`attach_postgresql`, `probe_postgresql`, `edit_sqlite_source`,
+`edit_postgresql_source`, `store_postgresql_password` and
+`delete_postgresql_password` remain as thin wrappers over the generic members,
+on `RemoteAgent` too (`CLIENT_WRAPPER_MEMBERS`). The CLI's `attach` flags and
+the TUI's hand-drawn setup and edit screens map their fields to form settings
+and call the generic members; rendering those screens from the form comes later.
+The conformance kit connects a stored source again from its form's prefill and
+runs its test.
 
 `source_connect` (`source.connect`, `domains/source_connect.py`) is one
-`CHANGE_INFRASTRUCTURE` capability over every such form, offered only to runs a
+`CHANGE_INFRASTRUCTURE` capability over every form the agent may use, offered only to runs a
 person started (`RunOrigin.USER`; its owner is also in
 `MACHINE_RUN_EXCLUDED_OWNERS`). Preflight validates the declaration by building
 the source with a placeholder credential, and refuses a setting that looks like

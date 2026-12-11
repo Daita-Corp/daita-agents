@@ -16,7 +16,6 @@ from daita.host.server import AREAS
 from daita.hosting.sources import SourceEditResult
 from daita.llm.models import ModelSensitivity
 from daita.llm.subscription_auth import CodexOAuthCredential
-from daita.sources.models import SourceRegistration
 from tests.host.conftest import StartHost
 from tests.support.host import (
     error_code,
@@ -93,24 +92,26 @@ async def test_relative_client_paths_resolve_against_the_request_folder_only(
             headers=cwd,
         )
     )
-    source = value(
-        await harness.http.post(
-            "/v1/agents/sales/sources/sqlite",
-            json={"path": "orders.sqlite"},
-            headers=cwd,
-        )
+    without_folder = await harness.http.put(
+        "/v1/agents/sales/export-destination",
+        json={"directory": {"$type": "path", "v": "exports"}},
     )
-    without_folder = await harness.http.post(
-        "/v1/agents/sales/sources/sqlite", json={"path": "orders.sqlite"}
+    # A setting is not a path argument: the host never guesses its folder.
+    relative_setting = await harness.http.post(
+        "/v1/agents/sales/sources/connect",
+        json={
+            "adapter_id": "sqlite",
+            "settings": {"$type": "dict", "v": {"path": "orders.sqlite"}},
+        },
+        headers=cwd,
     )
 
     assert isinstance(destination, ArtifactDestination)
     assert destination.kind is ArtifactDestinationKind.LOCAL_DIRECTORY
-    assert isinstance(source, SourceRegistration)
-    assert Path(str(source.configuration["path"])) == database.resolve()
-    assert value(await harness.http.get("/v1/agents/sales/sources")) == (source,)
     assert error_code(without_folder) == "invalid_value"
     assert CWD_HEADER in without_folder.json()["error"]["message"]
+    assert error_code(relative_setting) == "invalid_value"
+    assert value(await harness.http.get("/v1/agents/sales/sources")) == ()
 
 
 async def test_a_source_edit_waits_for_its_confirmation_interaction(
@@ -124,16 +125,26 @@ async def test_a_source_edit_waits_for_its_confirmation_interaction(
             connection.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
     source = value(
         await harness.http.post(
-            "/v1/agents/sales/sources/sqlite",
-            json={"path": str(folder / "orders.sqlite")},
+            "/v1/agents/sales/sources/connect",
+            json={
+                "adapter_id": "sqlite",
+                "settings": {
+                    "$type": "dict",
+                    "v": {"path": str(folder / "orders.sqlite")},
+                },
+            },
         )
     )
 
     edit = asyncio.create_task(
         harness.http.post(
-            f"/v1/agents/sales/sources/{source.id}/sqlite",
+            f"/v1/agents/sales/sources/{source.id}/settings",
             json={
-                "path": str(folder / "orders-copy.sqlite"),
+                "adapter_id": "sqlite",
+                "settings": {
+                    "$type": "dict",
+                    "v": {"path": str(folder / "orders-copy.sqlite")},
+                },
                 "confirmation_handler": True,
             },
         )

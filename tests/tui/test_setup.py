@@ -7,12 +7,19 @@ from typing import Any
 
 from textual.widgets import Label
 
-from daita import AgentConfig, HttpAuth, HttpSource, MCPToolSelection
+from daita import (
+    AgentConfig,
+    HttpAuth,
+    HttpSource,
+    MCPToolSelection,
+    SourceTypeRegistry,
+)
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.host.client import RemoteAgent
 from daita.llm.discovery import DiscoveredModel
 from daita.llm.models import FinishReason, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
+from daita.security import EmptySecretProvider
 from daita.sources.models import SourceHealth
 from daita.tui.screens.chat import welcome_text
 from tests.support.host import StartHost, host_workspace, remote_agent, short_root
@@ -1416,9 +1423,21 @@ async def test_http_attach_keeps_the_key_only_while_the_source_exists(
             assert (adapter_id, reference) == ("http", stored)
             calls.append("delete")
 
-        async def attach(self, source: HttpSource) -> object:
+        @staticmethod
+        def _build(adapter_id: str, settings, credential) -> object:
+            form = SourceTypeRegistry().require(adapter_id).connect
+            assert form is not None
+            return form.source(settings, None, credential, EmptySecretProvider())
+
+        async def test_source(self, adapter_id: str, settings, *, credential=None):
+            self._build(adapter_id, settings, credential)
+
+        async def connect_source(
+            self, adapter_id: str, settings, *, credential=None, name=None
+        ) -> object:
             calls.append("attach")
-            assert source.credential == stored
+            source = self._build(adapter_id, settings, credential)
+            assert isinstance(source, HttpSource) and source.credential == stored
             raise RuntimeError("attach failed")
 
     monkeypatch.setattr(app.controller, "require_agent", lambda: _Agent())

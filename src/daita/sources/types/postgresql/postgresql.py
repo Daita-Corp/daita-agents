@@ -19,7 +19,7 @@ from datetime import datetime
 from hashlib import sha256
 from itertools import islice
 from typing import Any, cast
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from ...._json import canonical_json
 from ....catalog.models import (
@@ -55,7 +55,13 @@ from ...models import (
 from ...protocols import (
     ResourceAdapterError,
 )
-from ...registry import SourceConnectForm
+from ...registry import (
+    SourceChoice,
+    SourceConnectForm,
+    SourceFieldKind,
+    SourceFormField,
+    SourceTestResult,
+)
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}\Z")
 _ROLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]{0,127}\Z")
@@ -1933,9 +1939,157 @@ def _connect_postgresql(
         credential=credential,
         schemas=tuple(cast(list[str], settings.get("schemas", ("public",)))),
         ssl_mode=cast(str, settings.get("ssl_mode", "require")),
+        public_network_only=cast(bool, settings.get("public_network_only", False)),
         name=name,
         secret_provider=secrets,
     )
+
+
+async def _test_postgresql(
+    settings: Mapping[str, object],
+    credential: SecretReference | None,
+    secrets: SecretProvider,
+) -> SourceTestResult:
+    """Connect and list the schemas a person can choose to read."""
+
+    probe = await _connect_postgresql(settings, None, credential, secrets).probe()
+    return SourceTestResult(
+        setting="schemas",
+        choices=tuple(
+            SourceChoice(item.name, suggested=item.has_base_tables)
+            for item in probe.schemas
+        ),
+        truncated=probe.truncated,
+    )
+
+
+def postgresql_probe_result(result: SourceTestResult) -> PostgreSQLProbeResult:
+    """The schema probe a PostgreSQL test found, in its original record."""
+
+    return PostgreSQLProbeResult.build(
+        [(item.value, item.suggested) for item in result.choices],
+        truncated=result.truncated,
+    )
+
+
+def _postgresql_settings(configuration: Mapping[str, object]) -> dict[str, object]:
+    settings: dict[str, object] = {
+        "host": _configuration_text(configuration, "host"),
+        "port": _configuration_port(configuration),
+        "database": _configuration_text(configuration, "database"),
+        "username": _configuration_text(configuration, "username"),
+        "schemas": _schemas(_configuration_sequence(configuration, "schemas")),
+        "ssl_mode": _configuration_text(configuration, "ssl_mode"),
+    }
+    if configuration.get("public_network_only") is True:
+        settings["public_network_only"] = True
+    return settings
+
+
+def _configuration_sequence(
+    configuration: Mapping[str, object], key: str
+) -> Sequence[str]:
+    # A registration read in memory may hold a list where storage holds a tuple.
+    value = configuration.get(key)
+    if not isinstance(value, list | tuple):
+        raise PostgreSQLSourceError(
+            "postgresql_configuration_invalid",
+            "PostgreSQL source schema configuration is invalid.",
+        )
+    return value
+
+
+MAX_POSTGRESQL_CONNECTION_URL_BYTES = 64 * 1_024
+
+
+def parse_postgresql_url(value: str) -> tuple[dict[str, object], str | None]:
+    """Read connection settings, and any password, from a postgres:// URL."""
+
+    if not isinstance(value, str):
+        raise ValueError("PostgreSQL connection URL must be text")
+    try:
+        encoded_length = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("PostgreSQL connection URL is invalid") from None
+    if (
+        not value
+        or encoded_length > MAX_POSTGRESQL_CONNECTION_URL_BYTES
+        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+    ):
+        raise ValueError("PostgreSQL connection URL is invalid")
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+        port = 5432 if parsed.port is None else parsed.port
+        raw_username = parsed.username
+        raw_password = parsed.password
+    except (TypeError, ValueError):
+        raise ValueError("PostgreSQL connection URL is invalid") from None
+    if (
+        parsed.scheme not in {"postgres", "postgresql"}
+        or parsed.fragment
+        or host is None
+        or not host
+        or "," in host
+        or not 1 <= port <= 65_535
+        or raw_username is None
+        or not raw_username
+        or not parsed.path.startswith("/")
+        or parsed.path == "/"
+    ):
+        raise ValueError("PostgreSQL connection URL is invalid")
+    username = _decode_url_component(raw_username)
+    database = _decode_url_component(parsed.path[1:])
+    password = (
+        None
+        if raw_password is None or not raw_password
+        else _decode_url_component(raw_password)
+    )
+    ssl_mode = "require"
+    if parsed.query:
+        try:
+            parameters = parse_qsl(
+                parsed.query,
+                keep_blank_values=True,
+                strict_parsing=True,
+                max_num_fields=2,
+            )
+        except ValueError:
+            raise ValueError("PostgreSQL connection URL is invalid") from None
+        if (
+            len(parameters) != 1
+            or parameters[0][0] != "sslmode"
+            or parameters[0][1] not in _SSL_MODES
+        ):
+            raise ValueError("PostgreSQL connection URL is invalid")
+        ssl_mode = parameters[0][1]
+    settings: dict[str, object] = {
+        "host": host,
+        "port": port,
+        "database": database,
+        "username": username,
+        "ssl_mode": ssl_mode,
+    }
+    return settings, password
+
+
+def _decode_url_component(value: str) -> str:
+    position = value.find("%")
+    while position >= 0:
+        if (
+            position + 2 >= len(value)
+            or value[position + 1] not in "0123456789abcdefABCDEF"
+            or value[position + 2] not in "0123456789abcdefABCDEF"
+        ):
+            raise ValueError("PostgreSQL connection URL is invalid")
+        position = value.find("%", position + 3)
+    try:
+        decoded = unquote(value, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise ValueError("PostgreSQL connection URL is invalid") from None
+    if not decoded:
+        raise ValueError("PostgreSQL connection URL is invalid")
+    return decoded
 
 
 POSTGRESQL_CONNECT_FORM = SourceConnectForm(
@@ -1955,10 +2109,40 @@ POSTGRESQL_CONNECT_FORM = SourceConnectForm(
     required=("host", "database", "username"),
     build=_connect_postgresql,
     credential_label="Password",
+    fields={
+        "host": SourceFormField("Host", placeholder="db.example.com"),
+        "port": SourceFormField("Port", SourceFieldKind.NUMBER, default=5432),
+        "database": SourceFormField("Database"),
+        "username": SourceFormField("Username", help="A read-only role is best."),
+        "password": SourceFormField(
+            "Password",
+            SourceFieldKind.SECRET,
+            help="Kept in the keychain, never in the source's settings.",
+        ),
+        "schemas": SourceFormField(
+            "Schemas",
+            SourceFieldKind.LIST,
+            help="The schemas the agent may read; a test lists them.",
+            default=["public"],
+        ),
+        "ssl_mode": SourceFormField(
+            "SSL mode", SourceFieldKind.ENUM, default="require"
+        ),
+        "public_network_only": SourceFormField(
+            "Public network only",
+            SourceFieldKind.BOOLEAN,
+            help="Refuse a host that resolves to a private address.",
+            default=False,
+        ),
+    },
+    shortcut=parse_postgresql_url,
+    test=_test_postgresql,
+    from_configuration=_postgresql_settings,
 )
 
 
 __all__ = [
+    "MAX_POSTGRESQL_CONNECTION_URL_BYTES",
     "POSTGRESQL_CONNECT_FORM",
     "POSTGRESQL_ADAPTER_ID",
     "PostgreSQLProbeResult",
@@ -1966,5 +2150,7 @@ __all__ = [
     "PostgreSQLResourceAdapter",
     "PostgreSQLSource",
     "PostgreSQLSourceError",
+    "parse_postgresql_url",
+    "postgresql_probe_result",
     "postgresql_source_from_registration",
 ]

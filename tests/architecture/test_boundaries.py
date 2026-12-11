@@ -957,11 +957,13 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
         # Kept analyze_sqlite_sql/analyze_postgresql_sql exports look dialects up
         # by name; the read policy itself names none.
         "domains/data/sql/analysis.py",
-        "cli.py",  # per-type `daita attach` flow and its PostgreSQL flags
-        "tui/controller.py",  # per-type source edit and probe flows
+        "agent.py",  # kept per-type wrappers over the generic source API
+        "host/client.py",  # the same wrappers on the host client
+        "cli.py",  # per-type `daita attach` flags, mapped to form settings
+        "tui/controller.py",  # hand-drawn per-type source edit and probe screens
         "tui/screens/onboarding.py",  # per-type onboarding form
         "tui/screens/source_edit.py",  # per-type source edit form
-        "tui/commands.py",  # postgresql:// connection-URL scheme parsing
+        "tui/commands.py",  # the PostgreSQL form's URL shortcut for the setup screen
     }
 )
 
@@ -986,8 +988,7 @@ _ADAPTER_ID_CONSTANT_FILES = frozenset(
         "sources/types/postgresql/postgresql.py",  # PostgreSQL adapter owns its adapter id
         # PostgreSQL read backend finds itself for read diagnostics
         "sources/types/postgresql/postgresql_query.py",
-        # PostgreSQL-only public conveniences: update readiness and keychain
-        # password storage.
+        # PostgreSQL-only public convenience: update readiness.
         "hosting/embedded.py",
     }
 )
