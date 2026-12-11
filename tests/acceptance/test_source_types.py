@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -146,6 +147,17 @@ def test_registry_rejects_a_duplicate_adapter_id() -> None:
         SourceTypeRegistry((MEMORY_TYPE, MEMORY_TYPE))
     with pytest.raises(ValueError, match="already registered"):
         SourceTypeRegistry((registry.require("sqlite"),))
+
+
+@pytest.mark.unit
+def test_a_host_without_local_files_omits_every_type_that_reads_them() -> None:
+    local = replace(MEMORY_TYPE, local_files=True)
+
+    hosted = SourceTypeRegistry((local,), local_files=False)
+
+    assert hosted.types() and not any(item.local_files for item in hosted.types())
+    assert hosted.get(local.adapter_id) is None
+    assert SourceTypeRegistry((local,)).get(local.adapter_id) is local
 
 
 def test_registry_rejects_a_type_with_an_unsupported_sql_dialect() -> None:

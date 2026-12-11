@@ -1,0 +1,66 @@
+"""The folder source type's declaration."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from ....config import HostCapacityLimits
+from ...backends import SourceBackend
+from ...dialects import DUCKDB
+from ...registry import (
+    SourceBackendContext,
+    SourceErrors,
+    SourceFreshness,
+    SourceOperation,
+    SourceRequirements,
+    SourceType,
+)
+from .folder import folder_source_from_registration
+
+# Reads run in the shared local file-query worker, which loads DuckDB itself.
+FOLDER_REQUIREMENTS = SourceRequirements(("duckdb",))
+FOLDER_ERRORS = SourceErrors(time_limits=frozenset({"folder_query_timeout"}))
+
+
+def folder_read_capacity(host_capacity: HostCapacityLimits) -> int:
+    # Local file reads are independent descriptor reads; only execution
+    # capacity bounds them, as it did before folders were sources.
+    return host_capacity.execution_capacity
+
+
+def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceBackend]:
+    from .folder import FolderBackend
+
+    backend = FolderBackend(context)
+    return {
+        SourceOperation.SQL_READ: backend,
+        SourceOperation.PATH_QUERY: backend,
+        SourceOperation.FILE_SEARCH: backend,
+        SourceOperation.TEXT_READ: backend,
+        SourceOperation.LIVE_LOOKUP: backend,
+        SourceOperation.CHANGE_PROBE: backend,
+    }
+
+
+SOURCE_TYPE = SourceType(
+    adapter_id="folder",
+    label="Folder",
+    from_registration=folder_source_from_registration,
+    read_capacity=folder_read_capacity,
+    dialect=DUCKDB,
+    operations=frozenset(
+        {
+            SourceOperation.SQL_READ,
+            SourceOperation.PATH_QUERY,
+            SourceOperation.FILE_SEARCH,
+            SourceOperation.TEXT_READ,
+            SourceOperation.LIVE_LOOKUP,
+            SourceOperation.CHANGE_PROBE,
+        }
+    ),
+    create_backends=_backends,
+    freshness=SourceFreshness(5.0, 300.0, 86_400.0),
+    errors=FOLDER_ERRORS,
+    requires=FOLDER_REQUIREMENTS,
+    local_files=True,
+)

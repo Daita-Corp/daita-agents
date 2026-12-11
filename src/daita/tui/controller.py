@@ -149,46 +149,9 @@ MODEL_SETUP_ERRORS = {
         "Choose the model configuration again."
     ),
 }
-POSTGRESQL_ERRORS = {
-    "postgresql_connect_failed": (
-        "Could not connect to PostgreSQL. Check that the database is running and "
-        "verify the host, port, database, username, password, and SSL mode."
-    ),
-    "postgresql_credential_unavailable": (
-        "The saved database password could not be read from the OS keychain. "
-        "Replace it and retry."
-    ),
-    "postgresql_credential_invalid": (
-        "The saved database password is empty or invalid. Replace it and retry."
-    ),
-    "postgresql_probe_failed": (
-        "Connected to PostgreSQL, but schemas could not be inspected. "
-        "Check the reader role's catalog permissions and retry."
-    ),
-    "postgresql_probe_result_invalid": (
-        "PostgreSQL returned an invalid schema listing. Retry or check the "
-        "server's catalog compatibility."
-    ),
-}
-SOURCE_REFRESH_ERRORS = {
-    **POSTGRESQL_ERRORS,
-    "postgresql_discovery_failed": (
-        "PostgreSQL was reached, but its current catalog could not be read. "
-        "Check the saved role's schema and catalog permissions, then retry."
-    ),
-    "postgresql_metadata_invalid": (
-        "PostgreSQL returned catalog metadata this Daita release cannot admit. "
-        "Check server compatibility, then retry."
-    ),
-    "sqlite_open_failed": (
-        "The saved SQLite source could not be opened read-only. "
-        "Check that it is a valid SQLite database, then retry."
-    ),
-    "sqlite_path_invalid": (
-        "The saved SQLite file is unavailable or its path is no longer safe. "
-        "Check that the source is available at its original path, then retry."
-    ),
-}
+# What each built-in source type tells a person about its refresh and check
+# failures; the types are those of source_types().
+SOURCE_REFRESH_ERRORS = dict(SourceTypeRegistry().errors().guidance)
 
 
 # The HTTP API source type's adapter id.

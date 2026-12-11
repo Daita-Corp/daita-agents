@@ -316,9 +316,11 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 ### Add a source type
 1. Put the type in its own package, `sources/types/<name>/`, and register a
    `SourceType`: built-in in `sources/registry.py`, or passed at composition
-   through `AgentConfig.source_types`. Keep type-specific logic in the type's
-   package; shared code should dispatch through the registry. Import drivers
-   only inside the type's modules, at first use (invariant 11).
+   through `AgentConfig.source_types`. A built-in type declares its
+   `SOURCE_TYPE` in `sources/types/<name>/source_type.py`. Keep type-specific
+   logic in the type's package; shared code should dispatch through the
+   registry. Import drivers only inside the type's modules, at first use
+   (invariant 11), through `SourceType.driver`.
 2. Subclass `DiscoveryAdapter` (`sources/discovery.py`) and write `_discover`:
    one INVENTORY batch listing every resource up to `max_inventory`, then the
    DETAIL batch within the `DiscoveryRequest` budgets, marking what a budget cuts
@@ -339,7 +341,13 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
    names no engine; folding, quoting, limits, parameter style and model hints are
    dialect fields, and engine rules (relation placement, refused functions,
    server lookups) are its hooks. Every field is required.
-5. Give each declared operation a backend with that operation's protocol
+5. Declare the type's own settings on `SourceType`, never in shared code:
+   `read_capacity` and `limits` (its read limits from `AgentConfig`, given to
+   its backends as `context.read_limits`), `errors` (guidance per error code,
+   tool-card titles and time-limit codes), `requires` (driver modules and the
+   `daita-agents[extra]` that installs them; no extra for a core dependency)
+   and `local_files` (hosted hosts skip a type that reads local files).
+6. Give each declared operation a backend with that operation's protocol
    (`sources/backends.py`; checked when an agent is composed). Run
    `assert_source_type(source_type, factory)` from `daita.sources.testing`: the
    factory seeds the standard dataset, and every declared operation must pass its
@@ -607,7 +615,7 @@ what protects the user in its place.
 | `src/daita/capability_toolbox.py`, `capability_results.py`, `capability_domain_calls.py`, `capability_programmatic_reads.py` | runtime helpers: toolbox contracts, result shaping, domain hooks, analysis child reads |
 | `src/daita/context.py` | model-request construction |
 | `src/daita/scope.py` | effective source scope: admitted sources, tables and display names |
-| `src/daita/sources/registry.py` | source type registry and built-in source types |
+| `src/daita/sources/registry.py` | source type registry, `SourceType` and its settings records |
 | `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
 | `src/daita/sources/backends.py`, `discovery.py` | backend protocol per operation; discovery adapter base and helpers |
 | `src/daita/sources/testing.py` | shipped conformance kit: `assert_source_type`, standard dataset, in-memory type |

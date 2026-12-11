@@ -209,7 +209,7 @@ type registry (`registry.py`), shared write errors (`errors.py`), the backend
 protocol each operation takes (`backends.py`), the discovery base and helpers
 (`discovery.py`) and the conformance kit (`testing.py`); each built-in
 type is one package under `sources/types/` (`sqlite`, `postgresql`, `folder`,
-`http`). Importing `daita.sources` loads no type package, so no driver; the
+`http`), declared once in its `source_type.py` as `SOURCE_TYPE`. Importing `daita.sources` loads no type package, so no driver; the
 request and result types the protocols name stay in the data domain and are
 reachable from `daita.sources` by name.
 
@@ -229,7 +229,10 @@ budgets parent folders and keeps a file's schema by its physical revision.
 `assert_source_type(source_type, factory)` attaches a source seeded with the
 standard dataset (`customers`, `orders`, one foreign key, one view; `seed_sqlite`,
 `seed_folder`, `standard_sql`) to a throwaway agent and runs the contract of each
-declared operation; an operation without a contract fails. The factory returns a
+declared operation; an operation without a contract fails. It first checks the
+type's settings: every declared driver imports, read capacity is positive, its
+limits resolve from a default `AgentConfig`, and a host without local files omits
+it exactly when it reads local files. The factory returns a
 `SourceFixture`: the source, the catalog names of the two tables, and, for
 `CHANGE_PROBE`, scripted mutations. `memory_source_type` is an in-memory type with
 tabular reads only, for tests of types that have no SQL.
@@ -243,6 +246,28 @@ every operation except `TABULAR_READ`, `FILE_SEARCH`, `TEXT_READ`, `LIVE_LOOKUP`
 requires a `SqlDialect`, checked at registration. `SourceType(sql_dialect="sqlite")`
 still works: a built-in dialect's name resolves to its object, and an unknown name
 is refused at registration.
+
+Each type owns its settings, and shared code reads them without naming a type:
+
+- `read_capacity(HostCapacityLimits)`: reads one source may run at once, an
+  admission capacity (PostgreSQL's comes from `postgresql_read_capacity`).
+- `limits(AgentConfig)`: the type's read limits; the composition hands the result
+  to that type's backends as `SourceBackendContext.read_limits` (PostgreSQL's are
+  `AgentConfig.postgresql_reads`). Without a config the backends get `None` and
+  use their defaults.
+- `errors` (`SourceErrors`): person-facing guidance per error code (the TUI's
+  refresh and check messages, `SOURCE_REFRESH_ERRORS`), short titles for failed
+  tool cards, and the codes meaning a read ran out of time, after which a chat's
+  `data_query` offers a background job. `SourceTypeRegistry.errors()` merges them;
+  the data domain adds its own deadline and the local file-query worker's.
+- `requires` (`SourceRequirements`): driver modules and the extra that installs
+  them. `SourceType.driver(module)` imports a declared one; a missing one raises
+  `ImportError` naming `pip install '<extra>'`, or the repair command when the
+  driver ships with Daita (`asyncpg`, `duckdb` and `httpx` do).
+- `local_files`: the type reads the computer's files. A registry built with
+  `local_files=False` (hosted compositions) skips such types, built-in or passed
+  in `AgentConfig.source_types`, so their stored sources stay unavailable.
+
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
 Pass the composing `AgentConfig` to `Agent.delete` so credentials of its source
@@ -620,7 +645,7 @@ kinds of folder source:
   folder. It lists every data file up to the inventory limit and describes up to
   1,000 within a fixed walk and schema budget; a pass that reaches either commits
   with `CatalogSync.truncated`. Attached folders are always contained to their root;
-  hosted compositions do not register the folder type. Like any source, they
+  hosted compositions do not register the folder type (`local_files`). Like any source, they
   are in scope for scheduled and job runs; the session folder never is.
 - The **session folder source** is built by the composition root from the
   session's `LocalWorkspace`. Its `source:workspace:sha256:` ID is stable for the agent

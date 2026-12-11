@@ -11,16 +11,20 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
+from importlib import import_module
 from pathlib import Path
+from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Protocol, cast
 
-from ..config import HostCapacityLimits, PostgreSQLReadLimits
+from .._installation import repair_guidance
+from ..config import HostCapacityLimits
 from ..security import SecretProvider, SecretReference
 from .models import SourceRegistration
 from .protocols import ResourceSource, SourcePermissionStore
 
 if TYPE_CHECKING:
     from ..adapters.local_workspace import LocalWorkspaceBackend
+    from ..config import AgentConfig
     from ..domains.data.catalog import CatalogDataView
     from ..observation import AgentObserver
     from .backends import SourceBackend
@@ -66,7 +70,9 @@ class SourceBackendContext:
     secret_provider: SecretProvider
     clock: Callable[[], datetime]
     host_capacity: HostCapacityLimits
-    postgresql_reads: PostgreSQLReadLimits | None
+    # The building type's own read limits (``SourceType.limits``); None means
+    # the type's defaults.
+    read_limits: object | None
     deadline_reader: Callable[[], float | None]
     observer: AgentObserver | None
     # The local agent home, and the session's live folder, when the host has them.
@@ -111,9 +117,6 @@ class SourceFreshness:
             raise ValueError("full_check_seconds must be positive or None")
 
 
-_DAY = 86_400.0
-
-
 ConnectBuilder = Callable[
     [Mapping[str, object], str | None, SecretReference | None, SecretProvider],
     ResourceSource,
@@ -156,6 +159,57 @@ class SourceConnectForm:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceErrors:
+    """What a person is told about a source type's error codes."""
+
+    # Code -> what to check or do, shown when a refresh or check fails.
+    guidance: Mapping[str, str] = field(default_factory=dict)
+    # Code -> a short title for a failed tool call's card.
+    headings: Mapping[str, str] = field(default_factory=dict)
+    # Codes meaning a read ran out of time; a chat offers to continue as a job.
+    time_limits: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for table in (self.guidance, self.headings):
+            if not isinstance(table, Mapping) or any(
+                not isinstance(item, str) or not item
+                for pair in table.items()
+                for item in pair
+            ):
+                raise TypeError("source error tables map codes to non-empty text")
+        object.__setattr__(self, "guidance", MappingProxyType(dict(self.guidance)))
+        object.__setattr__(self, "headings", MappingProxyType(dict(self.headings)))
+        object.__setattr__(self, "time_limits", frozenset(self.time_limits))
+        if any(not isinstance(item, str) or not item for item in self.time_limits):
+            raise TypeError("source error time_limits must be codes")
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRequirements:
+    """The driver modules a source type imports, and how a person installs them."""
+
+    modules: tuple[str, ...] = ()
+    # The extra that installs them, e.g. "daita-agents[mysql]"; None when they
+    # ship with Daita itself, so a missing one means a damaged installation.
+    extra: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.modules, tuple) or any(
+            not isinstance(item, str) or not item for item in self.modules
+        ):
+            raise TypeError("source requirements modules must be a tuple of names")
+        if self.extra is not None and (
+            not isinstance(self.extra, str) or not self.extra
+        ):
+            raise ValueError("source requirements extra must be non-empty text")
+
+    def install_hint(self) -> str:
+        if self.extra is None:
+            return repair_guidance()
+        return f"Install it with: pip install '{self.extra}'"
+
+
+@dataclass(frozen=True, slots=True)
 class SourceType:
     """One source adapter's identity, factory and declared operations."""
 
@@ -178,6 +232,14 @@ class SourceType:
     connect: SourceConnectForm | None = None
     # The SQL rules the read policy applies; None for a type without SQL.
     dialect: SqlDialect | None = None
+    # The type's read limits from the agent's configuration; its backends get
+    # them as ``context.read_limits``. None: the type has no configurable limits.
+    limits: Callable[[AgentConfig], object] | None = None
+    errors: SourceErrors = SourceErrors()
+    requires: SourceRequirements = SourceRequirements()
+    # Reads the local computer's files; a host without local file authority
+    # (hosted mode) does not register it.
+    local_files: bool = False
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -222,6 +284,27 @@ class SourceType:
             raise TypeError("source type owned_folder must be callable or None")
         if self.connect is not None and not isinstance(self.connect, SourceConnectForm):
             raise TypeError("source type connect must be SourceConnectForm or None")
+        if self.limits is not None and not callable(self.limits):
+            raise TypeError("source type limits must be callable or None")
+        if not isinstance(self.errors, SourceErrors):
+            raise TypeError("source type errors must be SourceErrors")
+        if not isinstance(self.requires, SourceRequirements):
+            raise TypeError("source type requires must be SourceRequirements")
+        if type(self.local_files) is not bool:
+            raise TypeError("source type local_files must be bool")
+
+    def driver(self, module: str) -> ModuleType:
+        """Import one declared driver; a missing one says how to install it."""
+
+        if module not in self.requires.modules:
+            raise ValueError(f"source type {self.adapter_id} does not require {module}")
+        try:
+            return import_module(module)
+        except ImportError as error:
+            raise ImportError(
+                f"Daita's {self.label} runtime dependency is unavailable. "
+                f"{self.requires.install_hint()}"
+            ) from error
 
     def backends(
         self, context: SourceBackendContext
@@ -256,17 +339,20 @@ class SourceTypeRegistry:
     ) -> None:
         """Register the built-ins, then ``types``.
 
-        Hosts without local file authority (``local_files=False``) omit the
-        built-in folder type, so a stored folder source stays unavailable.
+        Hosts without local file authority (``local_files=False``) omit every
+        type that reads local files, so a stored source of one stays unavailable.
         """
 
         self._types: dict[str, SourceType] = {}
-        for source_type in (*_builtin_source_types(local_files), *types):
+        self._local_files = local_files
+        for source_type in (*_builtin_source_types(), *types):
             self.register(source_type)
 
     def register(self, source_type: SourceType) -> None:
         if not isinstance(source_type, SourceType):
             raise TypeError("source type registration requires SourceType")
+        if source_type.local_files and not self._local_files:
+            return
         if source_type.adapter_id in self._types:
             raise ValueError(
                 f"source type {source_type.adapter_id} is already registered"
@@ -301,193 +387,43 @@ class SourceTypeRegistry:
         source_type = self._types.get(adapter_id)
         return 1 if source_type is None else source_type.read_capacity(host_capacity)
 
+    def errors(self) -> SourceErrors:
+        """Every registered type's error guidance, headings and time-limit codes."""
 
-def _sqlite_operations(
-    context: SourceBackendContext,
-) -> Mapping[SourceOperation, SourceBackend]:
-    from .types.sqlite.sqlite_query import SQLiteQueryBackend
-
-    backend = SQLiteQueryBackend(context.store)
-    return {
-        SourceOperation.SQL_READ: backend,
-        SourceOperation.TABULAR_EXPORT: backend,
-        SourceOperation.LIVE_LOOKUP: backend,
-        SourceOperation.CHANGE_PROBE: backend,
-    }
-
-
-def _postgresql_operations(
-    context: SourceBackendContext,
-) -> Mapping[SourceOperation, SourceBackend]:
-    from .types.postgresql.postgresql_query import PostgreSQLQueryBackend
-    from .types.postgresql.postgresql_write import PostgreSQLWriteBackend
-
-    reads = PostgreSQLQueryBackend(
-        context.store,
-        context.secret_provider,
-        read_limits=context.postgresql_reads,
-        source_capacity=context.host_capacity.postgresql_read_capacity,
-        deadline_reader=context.deadline_reader,
-        observer=context.observer,
-    )
-    writes = PostgreSQLWriteBackend(
-        context.store,
-        context.secret_provider,
-        clock=context.clock,
-    )
-    return {
-        SourceOperation.SQL_READ: reads,
-        SourceOperation.TABULAR_EXPORT: reads,
-        SourceOperation.LIVE_LOOKUP: reads,
-        SourceOperation.CHANGE_PROBE: reads,
-        SourceOperation.RELATIONAL_WRITE: writes,
-    }
+        types = self._types.values()
+        return SourceErrors(
+            guidance={
+                code: text
+                for item in types
+                for code, text in item.errors.guidance.items()
+            },
+            headings={
+                code: text
+                for item in types
+                for code, text in item.errors.headings.items()
+            },
+            time_limits=frozenset().union(*(item.errors.time_limits for item in types)),
+        )
 
 
-def _folder_operations(
-    context: SourceBackendContext,
-) -> Mapping[SourceOperation, SourceBackend]:
-    from .types.folder.folder import FolderBackend
-
-    backend = FolderBackend(context)
-    return {
-        SourceOperation.SQL_READ: backend,
-        SourceOperation.PATH_QUERY: backend,
-        SourceOperation.FILE_SEARCH: backend,
-        SourceOperation.TEXT_READ: backend,
-        SourceOperation.LIVE_LOOKUP: backend,
-        SourceOperation.CHANGE_PROBE: backend,
-    }
-
-
-def _folder_read_capacity(host_capacity: HostCapacityLimits) -> int:
-    # Local file reads are independent descriptor reads; only execution
-    # capacity bounds them, as it did before folders were sources.
-    return host_capacity.execution_capacity
-
-
-def _postgresql_read_capacity(host_capacity: HostCapacityLimits) -> int:
-    return host_capacity.postgresql_read_capacity
-
-
-def _http_operations(
-    context: SourceBackendContext,
-) -> Mapping[SourceOperation, SourceBackend]:
-    from .types.http.http import http_backends
-
-    return http_backends(context)
-
-
-def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
-    from .dialects import DUCKDB, POSTGRESQL, SQLITE
-    from .types.folder.folder import folder_source_from_registration
-    from .types.http.http import (
-        HTTP_CONNECT_FORM,
-        http_owned_folder,
-        http_source_from_registration,
-    )
-    from .types.postgresql.postgresql import (
-        POSTGRESQL_CONNECT_FORM,
-        postgresql_source_from_registration,
-    )
-    from .types.sqlite.sqlite import sqlite_source_from_registration
+def _builtin_source_types() -> tuple[SourceType, ...]:
+    from .types.folder.source_type import SOURCE_TYPE as FOLDER
+    from .types.http.source_type import SOURCE_TYPE as HTTP
+    from .types.postgresql.source_type import SOURCE_TYPE as POSTGRESQL
+    from .types.sqlite.source_type import SOURCE_TYPE as SQLITE
 
     # Registration order fixes declared enums such as the export adapter list.
-    return (
-        SourceType(
-            adapter_id="sqlite",
-            label="SQLite",
-            from_registration=sqlite_source_from_registration,
-            dialect=SQLITE,
-            operations=frozenset(
-                {
-                    SourceOperation.SQL_READ,
-                    SourceOperation.TABULAR_EXPORT,
-                    SourceOperation.LIVE_LOOKUP,
-                    SourceOperation.CHANGE_PROBE,
-                }
-            ),
-            create_backends=_sqlite_operations,
-            freshness=SourceFreshness(5.0, 300.0, _DAY),
-        ),
-        SourceType(
-            adapter_id="postgresql",
-            label="PostgreSQL",
-            from_registration=postgresql_source_from_registration,
-            credential_fields=("credential_ref",),
-            read_capacity=_postgresql_read_capacity,
-            dialect=POSTGRESQL,
-            operations=frozenset(
-                {
-                    SourceOperation.SQL_READ,
-                    SourceOperation.TABULAR_EXPORT,
-                    SourceOperation.LIVE_LOOKUP,
-                    SourceOperation.CHANGE_PROBE,
-                    SourceOperation.RELATIONAL_WRITE,
-                }
-            ),
-            create_backends=_postgresql_operations,
-            freshness=SourceFreshness(20.0, 900.0, _DAY),
-            connect=POSTGRESQL_CONNECT_FORM,
-        ),
-        *(
-            (
-                SourceType(
-                    adapter_id="folder",
-                    label="Folder",
-                    from_registration=folder_source_from_registration,
-                    read_capacity=_folder_read_capacity,
-                    dialect=DUCKDB,
-                    operations=frozenset(
-                        {
-                            SourceOperation.SQL_READ,
-                            SourceOperation.PATH_QUERY,
-                            SourceOperation.FILE_SEARCH,
-                            SourceOperation.TEXT_READ,
-                            SourceOperation.LIVE_LOOKUP,
-                            SourceOperation.CHANGE_PROBE,
-                        }
-                    ),
-                    create_backends=_folder_operations,
-                    freshness=SourceFreshness(5.0, 300.0, _DAY),
-                ),
-                # An API whose responses are saved to, and read from, a folder.
-                SourceType(
-                    adapter_id="http",
-                    label="HTTP API",
-                    from_registration=http_source_from_registration,
-                    credential_fields=("credential_ref",),
-                    read_capacity=_folder_read_capacity,
-                    dialect=DUCKDB,
-                    operations=frozenset(
-                        {
-                            SourceOperation.SQL_READ,
-                            SourceOperation.PATH_QUERY,
-                            SourceOperation.FILE_SEARCH,
-                            SourceOperation.TEXT_READ,
-                            SourceOperation.LIVE_LOOKUP,
-                            SourceOperation.CHANGE_PROBE,
-                            SourceOperation.FETCH,
-                        }
-                    ),
-                    create_backends=_http_operations,
-                    freshness=SourceFreshness(5.0, 300.0, _DAY),
-                    owned_folder=http_owned_folder,
-                    connect=HTTP_CONNECT_FORM,
-                ),
-            )
-            if local_files
-            else ()
-        ),
-    )
+    return (SQLITE, POSTGRESQL, FOLDER, HTTP)
 
 
 __all__ = [
     "SourceBackendContext",
     "SourceConnectForm",
+    "SourceErrors",
     "SourceFreshness",
     "SourceOperation",
     "SourceReconstructor",
+    "SourceRequirements",
     "SourceType",
     "SourceTypeRegistry",
     "UnknownSourceTypeError",

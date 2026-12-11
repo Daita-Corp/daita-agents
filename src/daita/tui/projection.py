@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from functools import cache
 from typing import Any
 
-from daita import ConversationRun, LoopExit, LoopExitKind, Transcript
+from daita import (
+    ConversationRun,
+    LoopExit,
+    LoopExitKind,
+    SourceTypeRegistry,
+    Transcript,
+)
 from daita.capabilities import DEFAULT_APPROVAL_REASON
 from daita.jobs import Job, JobState
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
@@ -52,11 +59,12 @@ CAPABILITY_LABELS = {
     "routine_save": "Save routine",
     "routine_control": "Control routine",
 }
-_TOOL_ERROR_HEADINGS = {
-    "postgresql_connect_failed": "Connection unavailable",
-    "postgresql_credential_unavailable": "Credentials unavailable",
-    "postgresql_credential_invalid": "Credentials invalid",
-}
+
+
+@cache
+def _tool_error_headings() -> Mapping[str, str]:
+    # The built-in source types' titles for their error codes.
+    return SourceTypeRegistry().errors().headings
 
 
 def redact_presentation_value(value: object, *, key: str = "") -> object:
@@ -157,7 +165,7 @@ def project_tool_details(call: ToolCall, result: ToolResultBlock) -> ToolCardDet
             if error_details not in (None, {}, [])
             else None
         )
-        error_heading = _TOOL_ERROR_HEADINGS.get(error_code, error_code)
+        error_heading = _tool_error_headings().get(error_code, error_code)
         summary = one_logical_line(f"{error_heading} · {error_message}")
         evidence = tool_outcome_summary(result)
         if evidence is not None:

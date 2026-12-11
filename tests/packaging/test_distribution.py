@@ -29,6 +29,7 @@ from daita.llm.providers.gemini import GeminiProvider
 from daita.llm.providers.openai import OpenAIResponsesProvider
 from daita.llm.providers.openai_compatible import OpenAICompatibleProvider
 from daita.security import KeychainSecretProvider
+from daita.sources import registry
 from daita.sources.types.postgresql import postgresql
 from scripts.release_identity import read_project_identity
 from scripts.render_managed_installer import inspect_wheel
@@ -406,7 +407,7 @@ def test_missing_default_runtime_dependencies_use_pipx_repair_guidance(
 
 
 def test_missing_asyncpg_uses_pipx_repair_guidance():
-    with patch.object(postgresql, "import_module", side_effect=ImportError):
+    with patch.object(registry, "import_module", side_effect=ImportError):
         with pytest.raises(ImportError) as caught:
             postgresql._load_asyncpg()
 

@@ -484,7 +484,9 @@ _PROBE_ROWS = 10
 _AGGREGATE_CALL = re.compile(r"\b(?:sum|avg|count)\s*\(", re.IGNORECASE)
 
 
-def _with_job_offer(error: Exception, mode: RunMode) -> Exception:
+def _with_job_offer(
+    error: Exception, mode: RunMode, time_limit_codes: frozenset[str]
+) -> Exception:
     """In chat, a read that ran out of time may continue as a background job.
 
     Jobs allow minutes per statement (the run-mode table); the advice names the
@@ -492,7 +494,7 @@ def _with_job_offer(error: Exception, mode: RunMode) -> Exception:
     """
 
     code = getattr(error, "code", None)
-    if mode is RunMode.CHAT and code in _TIME_LIMIT_CODES:
+    if mode is RunMode.CHAT and code in time_limit_codes:
         job = MODE_POLICIES[RunMode.JOB]
         details = getattr(error, "details", None)
         error.details = recovery_details(  # type: ignore[attr-defined]
@@ -509,14 +511,9 @@ def _with_job_offer(error: Exception, mode: RunMode) -> Exception:
     return error
 
 
-_TIME_LIMIT_CODES = frozenset(
-    {
-        "query_time_limit",
-        "postgresql_query_timeout",
-        "sqlite_query_timeout",
-        "folder_query_timeout",
-    }
-)
+# This module's own deadline and the local file-query worker's (folders, the
+# scratchpad and artifact inputs); source types declare their own.
+_TIME_LIMIT_CODES = frozenset({"query_time_limit", "folder_query_timeout"})
 
 
 class DataQueryError(DaitaError):
@@ -547,11 +544,13 @@ class DataQueryExecutor:
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         request_refresh: RefreshRequest = lambda source_id, names: None,
         scratch: ScratchQueries | None = None,
+        time_limit_codes: frozenset[str] = frozenset(),
     ) -> None:
         self._agent_id = agent_id
         self._request_refresh = request_refresh
         self._backends = dict(backends)
         self._scratch = scratch
+        self._time_limit_codes = _TIME_LIMIT_CODES | time_limit_codes
         self._max_rows = max_rows
         self._max_bytes = max_bytes
         self._clock = clock
@@ -561,7 +560,7 @@ class DataQueryExecutor:
         try:
             return await self._execute(request)
         except Exception as error:
-            raise _with_job_offer(error, request.run_mode)
+            raise _with_job_offer(error, request.run_mode, self._time_limit_codes)
 
     async def _execute(self, request: ToolExecution) -> ToolOutput:
         source_id = request.arguments["source_id"]
@@ -1055,11 +1054,13 @@ class DataQueryCombinedExecutor:
         clock: Callable[[], float] = time.monotonic,
         request_refresh: RefreshRequest = lambda source_id, names: None,
         scratch: ScratchQueries | None = None,
+        time_limit_codes: frozenset[str] = frozenset(),
     ) -> None:
         self._agent_id = agent_id
         self._request_refresh = request_refresh
         self._backends = dict(backends)
         self._scratch = scratch
+        self._time_limit_codes = _TIME_LIMIT_CODES | time_limit_codes
         self._tabular_backends = dict(tabular_backends or {})
         self._engine = engine
         self._clock = clock
@@ -1068,7 +1069,7 @@ class DataQueryCombinedExecutor:
         try:
             return await self._execute(request)
         except Exception as error:
-            raise _with_job_offer(error, request.run_mode)
+            raise _with_job_offer(error, request.run_mode, self._time_limit_codes)
 
     async def _execute(self, request: ToolExecution) -> ToolOutput:
         given = cast(tuple[Mapping[str, object], ...], request.arguments["inputs"])
@@ -1612,16 +1613,22 @@ def data_query_declarations(
     path_backends: Mapping[str, PathPatternReadBackend] | None = None,
     request_refresh: RefreshRequest = lambda source_id, names: None,
     scratch: ScratchQueries | None = None,
+    time_limit_codes: frozenset[str] = frozenset(),
 ) -> DataQueryDeclarations:
     """Declare data_query over SQL backends.
 
     Path-pattern backends add the ``path_pattern`` route; a combined engine
-    adds the multi-source ``inputs`` route.
+    adds the multi-source ``inputs`` route. ``time_limit_codes`` are the source
+    types' codes for a read that ran out of time.
     """
 
     executors: tuple[Executor, ...] = (
         DataQueryExecutor(
-            agent_id, backends, request_refresh=request_refresh, scratch=scratch
+            agent_id,
+            backends,
+            request_refresh=request_refresh,
+            scratch=scratch,
+            time_limit_codes=time_limit_codes,
         ),
     )
     if path_backends:
@@ -1635,6 +1642,7 @@ def data_query_declarations(
                 tabular_backends=tabular_backends,
                 request_refresh=request_refresh,
                 scratch=scratch,
+                time_limit_codes=time_limit_codes,
             ),
         )
     declarations = data_query_capability_declarations(
