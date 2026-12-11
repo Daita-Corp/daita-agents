@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import cast
 
 from ..._json import FrozenJsonObject
 from ...capabilities import (
@@ -30,6 +30,7 @@ from ...capabilities import (
     source_id_schema,
 )
 from ...security import looks_like_secret
+from ...sources.backends import FetchBackend
 from .controller import (
     FETCH_CAPABILITY_ID,
     FETCH_OUTPUT_KIND,
@@ -37,7 +38,6 @@ from .controller import (
     FETCH_URL_OUTPUT_KIND,
     ApprovedHosts,
 )
-from .source_files import SourceFileResult
 
 FETCH_EXECUTOR_ID = "data.fetch.executor"
 FETCH_URL_EXECUTOR_ID = "data.fetch_url.executor"
@@ -82,10 +82,6 @@ _URL_ROUTE_NOTE = (
     "python_execute and the call's result_ref."
 )
 _SCALAR = {"type": ["string", "number", "boolean"]}
-
-
-class FetchBackend(Protocol):
-    async def fetch(self, request: object) -> SourceFileResult: ...
 
 
 RefreshRequest = Callable[[str, tuple[str, ...]], None]

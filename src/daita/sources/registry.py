@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from ..adapters.local_workspace import LocalWorkspaceBackend
     from ..domains.data.catalog import CatalogDataView
     from ..observation import AgentObserver
+    from .backends import SourceBackend
 
 
 class SourceOperation(str, Enum):
@@ -85,8 +86,13 @@ def _one_read(_: HostCapacityLimits) -> int:
     return 1
 
 
-def _no_backends(_: SourceBackendContext) -> Mapping[SourceOperation, object]:
+def _no_backends(_: SourceBackendContext) -> Mapping[SourceOperation, SourceBackend]:
     return {}
+
+
+BackendFactory = Callable[
+    [SourceBackendContext], Mapping[SourceOperation, "SourceBackend"]
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,9 +165,7 @@ class SourceType:
     read_capacity: Callable[[HostCapacityLimits], int] = _one_read
     sql_dialect: str | None = None
     operations: frozenset[SourceOperation] = field(default_factory=frozenset)
-    create_backends: Callable[
-        [SourceBackendContext], Mapping[SourceOperation, object]
-    ] = _no_backends
+    create_backends: BackendFactory = _no_backends
     # Only meaningful with CHANGE_PROBE; a type without one is just fully rechecked.
     freshness: SourceFreshness = SourceFreshness(300.0, 3_600.0, None)
     # The folder a source's data lives in; deleted on detach when the agent
@@ -203,14 +207,22 @@ class SourceType:
 
     def backends(
         self, context: SourceBackendContext
-    ) -> Mapping[SourceOperation, object]:
-        """Build exactly one backend for each declared operation."""
+    ) -> Mapping[SourceOperation, SourceBackend]:
+        """Build exactly one backend of the right shape for each declared operation."""
+
+        from .backends import OPERATION_BACKENDS
 
         created = dict(self.create_backends(context))
         if frozenset(created) != self.operations:
             raise ValueError(
                 f"source type {self.adapter_id} must supply one backend per operation"
             )
+        for operation, backend in created.items():
+            if not isinstance(backend, OPERATION_BACKENDS[operation]):
+                raise TypeError(
+                    f"source type {self.adapter_id} {operation.value} backend lacks "
+                    f"the {OPERATION_BACKENDS[operation].__name__} methods"
+                )
         return created
 
 
@@ -279,7 +291,7 @@ class SourceTypeRegistry:
 
 def _sqlite_operations(
     context: SourceBackendContext,
-) -> Mapping[SourceOperation, object]:
+) -> Mapping[SourceOperation, SourceBackend]:
     from .types.sqlite.sqlite_query import SQLiteQueryBackend
 
     backend = SQLiteQueryBackend(context.store)
@@ -293,7 +305,7 @@ def _sqlite_operations(
 
 def _postgresql_operations(
     context: SourceBackendContext,
-) -> Mapping[SourceOperation, object]:
+) -> Mapping[SourceOperation, SourceBackend]:
     from .types.postgresql.postgresql_query import PostgreSQLQueryBackend
     from .types.postgresql.postgresql_write import PostgreSQLWriteBackend
 
@@ -321,7 +333,7 @@ def _postgresql_operations(
 
 def _folder_operations(
     context: SourceBackendContext,
-) -> Mapping[SourceOperation, object]:
+) -> Mapping[SourceOperation, SourceBackend]:
     from .types.folder.folder import FolderBackend
 
     backend = FolderBackend(context)
@@ -347,7 +359,7 @@ def _postgresql_read_capacity(host_capacity: HostCapacityLimits) -> int:
 
 def _http_operations(
     context: SourceBackendContext,
-) -> Mapping[SourceOperation, object]:
+) -> Mapping[SourceOperation, SourceBackend]:
     from .types.http.http import http_backends
 
     return http_backends(context)

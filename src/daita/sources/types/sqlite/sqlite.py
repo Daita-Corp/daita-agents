@@ -8,43 +8,36 @@ import re
 import sqlite3
 import stat
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from ....catalog.models import (
-    CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
-    CatalogResource,
-    CatalogResourceRevision,
     CatalogTier,
-    FacetKind,
     RelationshipFieldPair,
-    RelationshipKind,
-    RelationshipProvenance,
     ResourceBatch,
     ResourceKind,
-    Sensitivity,
     TabularColumn,
     TabularFacet,
     TabularIndex,
     catalog_resource_id,
 )
+from ...discovery import (
+    DiscoveryAdapter,
+    detailed_entry,
+    linked_revisions,
+    plan_detail,
+    references,
+)
 from ...models import (
     DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
     SourceHealth,
     SourceRegistration,
 )
-from ...protocols import (
-    ResourceAdapterError,
-    ResourceNotFoundError,
-    SourceClosedError,
-    latest_snapshot,
-)
+from ...protocols import ResourceAdapterError
 
 
 def _native_identity(name: str) -> str:
@@ -115,7 +108,7 @@ def sqlite_source_from_registration(
     return SQLiteSource(path=path, name=registration.display_name)
 
 
-class SQLiteResourceAdapter:
+class SQLiteResourceAdapter(DiscoveryAdapter):
     def __init__(
         self,
         *,
@@ -123,75 +116,41 @@ class SQLiteResourceAdapter:
         connection: sqlite3.Connection,
         clock: Callable[[], datetime],
     ) -> None:
-        self._registration = registration
+        super().__init__(registration=registration, clock=clock)
         self._connection = connection
-        self._clock = clock
-        self._lock = asyncio.Lock()
-        self._closed = False
-        self._latest: ResourceBatch | None = None
 
-    @property
-    def registration(self) -> SourceRegistration:
-        return self._registration
-
-    async def reconcile(
+    async def _discover(
         self, request: DiscoveryRequest
-    ) -> AsyncIterator[ResourceBatch]:
-        self._require_request(request)
-        async with self._lock:
-            self._require_open()
-            cancellation = threading.Event()
-            worker = asyncio.create_task(
-                asyncio.to_thread(
-                    _discover,
-                    self._connection,
-                    self._registration,
-                    request,
-                    cancellation,
-                )
+    ) -> tuple[ResourceBatch, ResourceBatch]:
+        cancellation = threading.Event()
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                _discover,
+                self._connection,
+                self._registration,
+                request,
+                cancellation,
             )
-            try:
-                batches = await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                cancellation.set()
-                while not worker.done():
-                    try:
-                        await asyncio.shield(worker)
-                    except asyncio.CancelledError:
-                        continue
-                    except BaseException:
-                        break
-                raise
-            self._latest = batches[1]
-        for batch in batches:
-            yield batch
-
-    async def inspect(self, resource: ResourceRef) -> ResourceSnapshot:
-        if not isinstance(resource, ResourceRef):
-            raise TypeError("resource must be a ResourceRef")
-        async with self._lock:
-            self._require_open()
-            if (
-                resource.agent_id != self._registration.agent_id
-                or resource.source_id != self._registration.id
-            ):
-                raise ResourceNotFoundError(
-                    self._registration.id,
-                    resource.resource_id,
-                )
-            return latest_snapshot(self._latest, resource, self._clock())
+        )
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancellation.set()
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            raise
 
     async def health(self) -> SourceHealth:
         async with self._lock:
             checked_at = self._clock()
             if self._closed:
-                return SourceHealth(
-                    agent_id=self._registration.agent_id,
-                    source_id=self._registration.id,
-                    adapter_id="sqlite",
-                    healthy=False,
-                    checked_at=checked_at,
-                    error_code="source_closed",
+                return self._health(
+                    checked_at, healthy=False, error_code="source_closed"
                 )
             try:
                 schema_version, query_only = await asyncio.to_thread(
@@ -199,47 +158,18 @@ class SQLiteResourceAdapter:
                     self._connection,
                 )
             except sqlite3.Error:
-                return SourceHealth(
-                    agent_id=self._registration.agent_id,
-                    source_id=self._registration.id,
-                    adapter_id="sqlite",
-                    healthy=False,
-                    checked_at=checked_at,
-                    error_code="sqlite_health_failed",
+                return self._health(
+                    checked_at, healthy=False, error_code="sqlite_health_failed"
                 )
-            return SourceHealth(
-                agent_id=self._registration.agent_id,
-                source_id=self._registration.id,
-                adapter_id="sqlite",
+            return self._health(
+                checked_at,
                 healthy=True,
-                checked_at=checked_at,
                 source_revision=f"schema_version:{schema_version}",
                 details={"read_only": bool(query_only)},
             )
 
-    async def close(self) -> None:
-        async with self._lock:
-            if self._closed:
-                return
-            await asyncio.to_thread(self._connection.close)
-            self._closed = True
-
-    def _require_request(self, request: DiscoveryRequest) -> None:
-        if not isinstance(request, DiscoveryRequest):
-            raise TypeError("request must be a DiscoveryRequest")
-        if (
-            request.agent_id != self._registration.agent_id
-            or request.source_id != self._registration.id
-        ):
-            raise ResourceAdapterError(
-                self._registration.id,
-                "source_scope_mismatch",
-                "discovery request does not match this source",
-            )
-
-    def _require_open(self) -> None:
-        if self._closed:
-            raise SourceClosedError(self._registration.id)
+    async def _release(self) -> None:
+        await asyncio.to_thread(self._connection.close)
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,36 +269,32 @@ def _discover(
             ),
             truncated=len(visible) > request.max_inventory,
         )
-        # A fill keeps the detail it already has and describes what lacks it.
-        keep: dict[str, TabularFacet] = {}
-        if request.fill:
-            for entry in request.previous or ():
-                for item in entry.facets if entry.detailed else ():
-                    if item.kind is FacetKind.TABULAR:
-                        keep[entry.resource.id] = TabularFacet.from_payload(
-                            item.payload
-                        )
-            fresh = 0
-            chosen = []
-            for row in visible:
-                row_id = catalog_resource_id(
-                    registration.id,
-                    ResourceKind.TABLE if row["type"] == "table" else ResourceKind.VIEW,
-                    _native_identity(str(row["name"])),
+        plan = plan_detail(
+            tuple(
+                (
+                    catalog_resource_id(
+                        registration.id,
+                        (
+                            ResourceKind.TABLE
+                            if row["type"] == "table"
+                            else ResourceKind.VIEW
+                        ),
+                        _native_identity(str(row["name"])),
+                    ),
+                    None,
                 )
-                if row_id not in keep:
-                    fresh += 1
-                    if fresh > request.max_resources:
-                        continue
-                chosen.append(row)
-            truncated = fresh > request.max_resources
-            visible = tuple(chosen)
-        else:
-            truncated = len(visible) > request.max_resources
-            visible = visible[: request.max_resources]
+                for row in visible
+            ),
+            request.previous,
+            max_resources=request.max_resources,
+            scopes=request.scopes,
+            fill=request.fill,
+        )
+        truncated = plan.truncated
 
         facts: list[_TableFacts] = []
-        for row in visible:
+        for position, previous_facet in plan.chosen:
+            row = visible[position]
             name = str(row["name"])
             kind = ResourceKind.TABLE if row["type"] == "table" else ResourceKind.VIEW
             resource_id = catalog_resource_id(
@@ -376,7 +302,6 @@ def _discover(
                 kind,
                 _native_identity(name),
             )
-            previous_facet = keep.get(resource_id)
             if previous_facet is not None:
                 columns, indexes = previous_facet.columns, previous_facet.indexes
             else:
@@ -412,41 +337,20 @@ def _discover(
         )
         truncated |= relationships_cut
         source_revision = f"schema_version:{schema_version}"
-        entries: list[CatalogEntry] = []
-        for fact in facts:
-            resource_id = fact.facet.resource_id
-            revision = CatalogResourceRevision.build(
-                resource_id=resource_id,
-                sync_id=request.sync_id,
-                observed_at=request.requested_at,
-                facet_revisions=(fact.facet.revision,),
-                relationship_revisions=tuple(
-                    relationship.revision
-                    for relationship in relationships
-                    if resource_id
-                    in {relationship.from_resource_id, relationship.to_resource_id}
-                ),
+        linked = linked_revisions(relationships)
+        entries = [
+            detailed_entry(
+                request,
+                kind=fact.kind,
+                native_identity=_native_identity(fact.name),
+                name=fact.name,
+                external_uri=f"sqlite://{request.source_id}/main/{fact.name}",
+                facets=(fact.facet,),
+                relationship_revisions=linked.get(fact.facet.resource_id, ()),
                 source_revision=source_revision,
             )
-            entries.append(
-                CatalogEntry(
-                    resource=CatalogResource.build(
-                        agent_id=request.agent_id,
-                        source_id=request.source_id,
-                        native_identity=_native_identity(fact.name),
-                        external_uri=f"sqlite://{request.source_id}/main/{fact.name}",
-                        kind=fact.kind,
-                        name=fact.name,
-                        sensitivity=Sensitivity.INTERNAL,
-                        revision=revision,
-                        first_observed_at=request.requested_at,
-                        last_observed_at=request.requested_at,
-                    ),
-                    revision=revision,
-                    facets=(fact.facet,),
-                    detailed=True,
-                )
-            )
+            for fact in facts
+        ]
         return inventory, ResourceBatch(
             tier=CatalogTier.DETAIL,
             entries=tuple(entries),
@@ -590,15 +494,10 @@ def _relationships(
             if len(relationships) == request.max_relationships:
                 return tuple(sorted(relationships, key=lambda item: item.id)), True
             relationships.append(
-                CatalogRelationship.build(
-                    source_id=registration.id,
+                references(
+                    request,
                     from_resource_id=fact.facet.resource_id,
                     to_resource_id=target.facet.resource_id,
-                    kind=RelationshipKind.REFERENCES,
-                    provenance=RelationshipProvenance.CONNECTOR,
-                    confidence=1.0,
-                    sync_id=request.sync_id,
-                    observed_at=request.requested_at,
                     field_pairs=pairs,
                     attributes={
                         "match": str(group[0]["match"]),

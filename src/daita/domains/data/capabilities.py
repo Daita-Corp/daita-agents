@@ -48,6 +48,11 @@ from ...capabilities import (
 )
 from ...errors import DaitaError
 from ...run_modes import MODE_POLICIES, RunMode, query_times, scratch_sizes
+from ...sources.backends import (
+    RelationalWriteBackend,
+    SqlReadBackend,
+    TabularReadBackend,
+)
 from .controller import (
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
     DATA_QUERY_CAPABILITY_ID,
@@ -58,7 +63,6 @@ from .controller import (
     RELATIONAL_WRITE_EVIDENCE_KIND,
     RELATIONAL_WRITE_PREVIEW_CAPABILITY_ID,
     RELATIONAL_WRITE_PREVIEW_EVIDENCE_KIND,
-    WriteDescriber,
 )
 from .results import BoundedResultProjection
 from .scratch_query import (
@@ -80,7 +84,6 @@ from .sql import (
     MAX_SQL_PARAMETERS,
     SQL_READ_DIALECTS,
     CheckedRead,
-    WriteFacts,
     WritePreview,
     checked_reads,
     validate_duckdb_read,
@@ -323,19 +326,6 @@ def refused_read_details(details: Mapping[str, object]) -> dict[str, object]:
     )
 
 
-class SqlReadBackend(Protocol):
-    async def execute_read(
-        self,
-        *,
-        agent_id: str,
-        source_id: str,
-        read: CheckedRead,
-        max_rows: int,
-        max_bytes: int,
-        timeout_seconds: float | None = None,
-    ) -> SqlReadResult: ...
-
-
 RefreshRequest = Callable[[str, tuple[str, ...]], None]
 
 
@@ -448,12 +438,6 @@ class ReadTabularRequest:
                 raise ValueError(f"tabular read {name} must be a positive integer")
         object.__setattr__(self, "columns", columns)
         object.__setattr__(self, "filters", filters)
-
-
-class TabularReadBackend(Protocol):
-    async def read_tabular(
-        self, request: ReadTabularRequest
-    ) -> BoundedResultProjection: ...
 
 
 SourceAdapterLookup = Callable[[str, str], Awaitable[str | None]]
@@ -1506,25 +1490,6 @@ class VerifiedEffect:
                 "trust_classification": "untrusted_data",
             }
         )
-
-
-class RelationalWriteBackend(WriteDescriber, Protocol):
-    """The seam: everything about a source's language stays behind these."""
-
-    async def preview(
-        self, *, agent_id: str, source_id: str, facts: WriteFacts
-    ) -> WritePreview: ...
-
-    async def apply(
-        self,
-        *,
-        agent_id: str,
-        source_id: str,
-        execution: ToolExecution,
-        facts: WriteFacts,
-        preview_fingerprint: str,
-        expected_affected_rows: int,
-    ) -> VerifiedEffect: ...
 
 
 class _RelationalWriteRouting:
