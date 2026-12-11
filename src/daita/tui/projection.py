@@ -14,6 +14,7 @@ from daita import (
     SourceTypeRegistry,
     Transcript,
 )
+from daita._json import FrozenJsonObject
 from daita.capabilities import DEFAULT_APPROVAL_REASON
 from daita.jobs import Job, JobState
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
@@ -126,7 +127,8 @@ def bounded_json_text(value: object) -> str:
 
 def project_tool_details(call: ToolCall, result: ToolResultBlock) -> ToolCardDetails:
     arguments = dict(call.arguments)
-    output = dict(result.output)
+    # Tool outputs are frozen; thaw them so nested objects read as plain dicts.
+    output = FrozenJsonObject.from_mapping(result.output).to_dict()
 
     code_value = arguments.get("sql")
     code_language = "sql"
@@ -252,7 +254,7 @@ def project_table_preview(data: dict[str, object] | None) -> ToolTablePreview | 
         isinstance(column, str) for column in raw_columns
     ):
         columns = list(raw_columns)
-    elif raw_rows and isinstance(raw_rows[0], dict):
+    elif raw_rows and isinstance(raw_rows[0], Mapping):
         columns = list(raw_rows[0])
     else:
         return None
@@ -273,7 +275,7 @@ def project_table_preview(data: dict[str, object] | None) -> ToolTablePreview | 
     rows: list[tuple[str, ...]] = []
     cells_truncated = False
     for raw_row in raw_rows[:_EXPANDED_TABLE_ROWS]:
-        if not isinstance(raw_row, dict):
+        if not isinstance(raw_row, Mapping):
             continue
         row: list[str] = []
         for column in columns[:_EXPANDED_TABLE_COLUMNS]:
