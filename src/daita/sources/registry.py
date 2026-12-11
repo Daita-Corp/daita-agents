@@ -20,9 +20,9 @@ from .models import SourceRegistration
 from .protocols import ResourceSource, SourcePermissionStore
 
 if TYPE_CHECKING:
+    from ..adapters.local_workspace import LocalWorkspaceBackend
     from ..domains.data.catalog import CatalogDataView
     from ..observation import AgentObserver
-    from .local_workspace import LocalWorkspaceBackend
 
 
 class SourceOperation(str, Enum):
@@ -30,7 +30,6 @@ class SourceOperation(str, Enum):
 
     SQL_READ = "sql_read"
     TABULAR_EXPORT = "tabular_export"
-    PROFILE = "profile"
     RELATIONAL_WRITE = "relational_write"
     TABULAR_READ = "tabular_read"
     FILE_SEARCH = "file_search"
@@ -281,13 +280,12 @@ class SourceTypeRegistry:
 def _sqlite_operations(
     context: SourceBackendContext,
 ) -> Mapping[SourceOperation, object]:
-    from .sqlite_query import SQLiteQueryBackend
+    from .types.sqlite.sqlite_query import SQLiteQueryBackend
 
     backend = SQLiteQueryBackend(context.store)
     return {
         SourceOperation.SQL_READ: backend,
         SourceOperation.TABULAR_EXPORT: backend,
-        SourceOperation.PROFILE: backend,
         SourceOperation.LIVE_LOOKUP: backend,
         SourceOperation.CHANGE_PROBE: backend,
     }
@@ -296,8 +294,8 @@ def _sqlite_operations(
 def _postgresql_operations(
     context: SourceBackendContext,
 ) -> Mapping[SourceOperation, object]:
-    from .postgresql_query import PostgreSQLQueryBackend
-    from .postgresql_write import PostgreSQLWriteBackend
+    from .types.postgresql.postgresql_query import PostgreSQLQueryBackend
+    from .types.postgresql.postgresql_write import PostgreSQLWriteBackend
 
     reads = PostgreSQLQueryBackend(
         context.store,
@@ -315,7 +313,6 @@ def _postgresql_operations(
     return {
         SourceOperation.SQL_READ: reads,
         SourceOperation.TABULAR_EXPORT: reads,
-        SourceOperation.PROFILE: reads,
         SourceOperation.LIVE_LOOKUP: reads,
         SourceOperation.CHANGE_PROBE: reads,
         SourceOperation.RELATIONAL_WRITE: writes,
@@ -325,7 +322,7 @@ def _postgresql_operations(
 def _folder_operations(
     context: SourceBackendContext,
 ) -> Mapping[SourceOperation, object]:
-    from .folder import FolderBackend
+    from .types.folder.folder import FolderBackend
 
     backend = FolderBackend(context)
     return {
@@ -351,23 +348,23 @@ def _postgresql_read_capacity(host_capacity: HostCapacityLimits) -> int:
 def _http_operations(
     context: SourceBackendContext,
 ) -> Mapping[SourceOperation, object]:
-    from .http import http_backends
+    from .types.http.http import http_backends
 
     return http_backends(context)
 
 
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
-    from .folder import folder_source_from_registration
-    from .http import (
+    from .types.folder.folder import folder_source_from_registration
+    from .types.http.http import (
         HTTP_CONNECT_FORM,
         http_owned_folder,
         http_source_from_registration,
     )
-    from .postgresql import (
+    from .types.postgresql.postgresql import (
         POSTGRESQL_CONNECT_FORM,
         postgresql_source_from_registration,
     )
-    from .sqlite import sqlite_source_from_registration
+    from .types.sqlite.sqlite import sqlite_source_from_registration
 
     # Registration order fixes declared enums such as the export adapter list.
     return (
@@ -380,7 +377,6 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                 {
                     SourceOperation.SQL_READ,
                     SourceOperation.TABULAR_EXPORT,
-                    SourceOperation.PROFILE,
                     SourceOperation.LIVE_LOOKUP,
                     SourceOperation.CHANGE_PROBE,
                 }
@@ -399,7 +395,6 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                 {
                     SourceOperation.SQL_READ,
                     SourceOperation.TABULAR_EXPORT,
-                    SourceOperation.PROFILE,
                     SourceOperation.LIVE_LOOKUP,
                     SourceOperation.CHANGE_PROBE,
                     SourceOperation.RELATIONAL_WRITE,

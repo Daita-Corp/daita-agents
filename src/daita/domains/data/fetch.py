@@ -110,7 +110,7 @@ class FetchExecutor:
         self._request_refresh = request_refresh
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        from ...adapters.http import FetchRequest
+        from ...sources.types.http.http import FetchRequest
 
         arguments = request.arguments
         backend = self._backends.get(cast(str, arguments["_adapter_id"]))
@@ -151,7 +151,7 @@ class FetchExecutor:
 
 
 def _url_host(url: str) -> str:
-    from ...adapters.http import HttpFetchError, url_fetch_host
+    from ...sources.types.http.http import HttpFetchError, url_fetch_host
 
     try:
         host = url_fetch_host(url)
@@ -180,7 +180,7 @@ class FetchUrlExecutor:
         return FrozenJsonObject.from_mapping({"url": url, "host": _url_host(url)})
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        from ...adapters.http import fetch_url_text
+        from ...sources.types.http.http import fetch_url_text
 
         url = cast(str, request.arguments["url"])
         offset = cast(int, request.arguments.get("offset", 0))
@@ -230,7 +230,7 @@ def fetch_declarations(
 
 
 def fetch_capability_declarations() -> CapabilityDeclarations:
-    from ...adapters.http import URL_FETCH_MAX_READ_BYTES
+    from ...sources.types.http.http import URL_FETCH_MAX_READ_BYTES
 
     capability = Capability(
         id=FETCH_CAPABILITY_ID,

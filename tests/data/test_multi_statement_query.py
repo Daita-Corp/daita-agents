@@ -11,13 +11,13 @@ from typing import cast
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters.sqlite_query import SQLiteQueryBackend, SQLiteQueryError
 from daita.capabilities import CapabilityRegistry, ToolExecution
 from daita.capability_runtime import CapabilityRuntime
 from daita.domains.data import DATA_QUERY_CAPABILITY_ID
 from daita.llm.models import ModelProfile, ToolCall
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.types.sqlite.sqlite_query import SQLiteQueryBackend, SQLiteQueryError
 from tests.catalog._schema_support import _OBSERVED_AT
 from tests.support.capability_runtime import execute_projected
 from tests.support.checked_read import checked_read

@@ -14,7 +14,6 @@ import pytest
 
 from daita import Agent, FolderSource, SQLiteSource
 from daita._json import canonical_json
-from daita.adapters.models import SourceRegistration
 from daita.capabilities import ToolOutput
 from daita.catalog.capabilities import (
     CATALOG_DESCRIBE_CAPABILITY_ID,
@@ -41,6 +40,7 @@ from daita.semantics import (
     SemanticKind,
     SemanticSubject,
 )
+from daita.sources.models import SourceRegistration
 from tests.support.source_refresh import settled, stale_probes, sync_count
 from tests.support.workspace import workspace_for
 

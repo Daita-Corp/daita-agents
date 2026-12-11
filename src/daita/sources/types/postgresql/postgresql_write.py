@@ -18,30 +18,31 @@ from hashlib import sha256
 from typing import Any, cast
 from uuid import UUID
 
-from .._json import FrozenJsonObject, FrozenJsonValue, canonical_json, thaw_json
-from ..capabilities import (
+from ...._json import FrozenJsonObject, FrozenJsonValue, canonical_json, thaw_json
+from ....capabilities import (
     EffectEvidenceBasis,
     EffectObservation,
     EffectOutcome,
     ToolExecution,
 )
-from ..catalog.models import ResourceKind, catalog_resource_id
-from ..domains.data.capabilities import VerifiedEffect
-from ..domains.data.sql import (
+from ....catalog.models import ResourceKind, catalog_resource_id
+from ....domains.data.capabilities import VerifiedEffect
+from ....domains.data.sql import (
     SqlValidationIssue,
     WriteFacts,
     WritePreview,
     denied_relations,
     write_permission_issue,
 )
-from ..errors import DaitaError
-from ..security import SecretProvider, default_secret_provider
-from ..storage.sqlite_records import (
+from ....security import SecretProvider, default_secret_provider
+from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
     relational_write_authorization_fingerprint,
 )
-from .models import SourceRegistration
+from ...errors import RelationalWriteCancelled, RelationalWriteError
+from ...models import SourceRegistration
+from ...protocols import SourcePermissionStore
 from .postgresql import (
     PostgreSQLSourceError,
     _close_postgresql_connection,
@@ -63,7 +64,6 @@ from .postgresql_write_sql import (
     describe_write,
     verified_statement,
 )
-from .protocols import SourcePermissionStore
 
 _MAX_SAMPLE_ROWS = 5
 _MAX_SAMPLE_BYTES = 64 * 1_024
@@ -268,28 +268,6 @@ _GUARDRAIL_NAMES = (
     "can_update_columns",
     "can_insert_columns",
 )
-
-
-class RelationalWriteError(DaitaError):
-    """Stable write failure; driver and server text cross only by category."""
-
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        details: Mapping[str, object] | None = None,
-        *,
-        effect_observation: EffectObservation | None = None,
-    ) -> None:
-        self.effect_observation = effect_observation
-        self.details = FrozenJsonObject.from_mapping(details or {})
-        super().__init__(message, error_code=code)
-
-
-class RelationalWriteCancelled(asyncio.CancelledError):
-    def __init__(self, observation: EffectObservation) -> None:
-        self.effect_observation = observation
-        super().__init__("native write cancelled after bounded transaction cleanup")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1570,7 +1548,5 @@ def _sha256_json(value: object) -> str:
 
 __all__ = [
     "PostgreSQLWriteBackend",
-    "RelationalWriteCancelled",
-    "RelationalWriteError",
     "RelationalWriteReadiness",
 ]

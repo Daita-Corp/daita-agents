@@ -13,19 +13,6 @@ import pytest
 from daita import Agent
 from daita._json import canonical_json
 from daita.adapters.local_workspace import LocalWorkspaceError
-from daita.adapters.models import (
-    DiscoveryRequest,
-    ResourceRef,
-    SourceProbe,
-    SourceRegistration,
-)
-from daita.adapters.protocols import (
-    ResourceAdapter,
-    ResourceSource,
-    SourceClosedError,
-    StaleResourceError,
-)
-from daita.adapters.registry import SourceOperation, SourceType
 from daita.catalog.models import (
     CatalogEntry,
     CatalogFacet,
@@ -48,6 +35,19 @@ from daita.domains.data.source_files import (
 )
 from daita.domains.data.sql import validate_duckdb_read
 from daita.security import SecretProvider
+from daita.sources.models import (
+    DiscoveryRequest,
+    ResourceRef,
+    SourceProbe,
+    SourceRegistration,
+)
+from daita.sources.protocols import (
+    ResourceAdapter,
+    ResourceSource,
+    SourceClosedError,
+    StaleResourceError,
+)
+from daita.sources.registry import SourceOperation, SourceType
 
 CONTRACT_AGENT_ID = "agent-source-contract"
 CONTRACT_NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)

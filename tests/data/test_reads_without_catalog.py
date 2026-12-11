@@ -11,10 +11,10 @@ import pytest
 
 from daita import Agent, SQLiteSource
 from daita._json import canonical_json
-from daita.adapters.sqlite import SQLiteResourceAdapter
 from daita.catalog.protocols import CatalogStoreError
 from daita.llm.models import FinishReason, ModelResponse, ToolCall, ToolResultBlock
 from daita.llm.providers.mock import MockModelProvider
+from daita.sources.types.sqlite.sqlite import SQLiteResourceAdapter
 from daita.storage.sqlite_codecs import decode_catalog_entry
 from tests.support.source_refresh import settled, stale_probes, sync_count
 from tests.support.workspace import workspace_for

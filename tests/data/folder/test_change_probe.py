@@ -11,10 +11,10 @@ from typing import Any, cast
 import pytest
 
 from daita import FolderSource
-from daita.adapters import folder as folder_module
-from daita.adapters.folder import FolderBackend
-from daita.adapters.models import DiscoveryRequest
-from daita.adapters.registry import SourceBackendContext
+from daita.sources.models import DiscoveryRequest
+from daita.sources.registry import SourceBackendContext
+from daita.sources.types.folder import folder as folder_module
+from daita.sources.types.folder.folder import FolderBackend
 from tests.support.source_contract import (
     ProbeMutation,
     StaticSources,

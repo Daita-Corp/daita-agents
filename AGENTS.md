@@ -107,7 +107,8 @@ picks the one that applies.
 | `CapabilityRuntime` | The one boundary from a tool call to execution | `capability_runtime.py` |
 | Capability domains | Applicability, binding and semantics per area (data, artifacts, analysis, memory, skills, semantics, jobs, routines, distribution, MCP) | `domains/`, and each area's `capabilities.py` |
 | Catalog | Advisory source facts: schemas, relationships, declared links, freshness | `catalog/` |
-| Adapters / source types | Source admission, discovery and bounded I/O | `adapters/`, `adapters/registry.py` |
+| Source types | Source admission, discovery and bounded I/O; one package per type | `sources/`, `sources/registry.py`, `sources/types/<name>/` |
+| Adapters | MCP clients and local workspace file access | `adapters/` |
 | Artifacts | Committed artifact bytes, manifests, renderers, delivery | `artifacts/` |
 | Scratchpad | Working DuckDB tables for one conversation, job or routine occurrence; disposable, with provenance inside each area | `domains/data/scratchpad.py`, `domains/data/scratch_query.py` |
 | Jobs | Background jobs: one `Job` record (checklist, delegations, answers); `JobOwner`, `JobSupervisor` | `jobs/` |
@@ -313,9 +314,11 @@ needs an `EffectReceiptPolicy`, and machine runs refuse it until grants at
 creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 
 ### Add a source type
-1. Register a `SourceType`: built-in in `adapters/registry.py`, or passed at
-   composition through `AgentConfig.source_types`. Keep type-specific logic in
-   the type's own modules; shared code should dispatch through the registry.
+1. Put the type in its own package, `sources/types/<name>/`, and register a
+   `SourceType`: built-in in `sources/registry.py`, or passed at composition
+   through `AgentConfig.source_types`. Keep type-specific logic in the type's
+   package; shared code should dispatch through the registry. Import drivers
+   only inside the type's modules, at first use (invariant 11).
 2. Implement `reconcile`: one INVENTORY batch listing every resource up to
    `max_inventory`, then DETAIL batches within the `DiscoveryRequest` budgets,
    marking what a budget cuts `truncated` rather than failing on size.
@@ -596,9 +599,11 @@ what protects the user in its place.
 | `src/daita/capability_toolbox.py`, `capability_results.py`, `capability_domain_calls.py`, `capability_programmatic_reads.py` | runtime helpers: toolbox contracts, result shaping, domain hooks, analysis child reads |
 | `src/daita/context.py` | model-request construction |
 | `src/daita/scope.py` | effective source scope: admitted sources, tables and display names |
-| `src/daita/adapters/registry.py` | source type registry and built-in source types |
-| `src/daita/adapters/folder.py` | folder source type: attached and session folders |
-| `src/daita/adapters/http.py` | HTTP API source type: declared endpoints fetched into a folder |
+| `src/daita/sources/registry.py` | source type registry and built-in source types |
+| `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
+| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL is the only writable type) |
+| `src/daita/sources/types/folder/` | folder source type: attached and session folders |
+| `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |
 | `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis |
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |

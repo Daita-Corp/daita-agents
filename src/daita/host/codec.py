@@ -25,8 +25,6 @@ from pathlib import Path
 from typing import Any, Final, TypeVar, overload
 
 from .._json import FrozenJsonObject
-from ..adapters.folder import FolderSource
-from ..adapters.http import HttpAuth, HttpSource
 from ..adapters.mcp import (
     MCPAuthentication,
     MCPAuthenticationMode,
@@ -37,14 +35,6 @@ from ..adapters.mcp import (
     MCPServerInspection,
     MCPToolSelection,
 )
-from ..adapters.models import LinkCheck, SourceHealth, SourceRegistration
-from ..adapters.postgresql import (
-    PostgreSQLProbeResult,
-    PostgreSQLProbeSchema,
-    PostgreSQLSource,
-)
-from ..adapters.postgresql_write import RelationalWriteReadiness
-from ..adapters.sqlite import SQLiteSource
 from ..artifacts.models import (
     ArtifactAuthorship,
     ArtifactDeliveryReceipt,
@@ -121,6 +111,16 @@ from ..semantics import (
     SemanticKind,
 )
 from ..skills.store import Skill, SkillSummary
+from ..sources.models import LinkCheck, SourceHealth, SourceRegistration
+from ..sources.types.folder.folder import FolderSource
+from ..sources.types.http.http import HttpAuth, HttpSource
+from ..sources.types.postgresql.postgresql import (
+    PostgreSQLProbeResult,
+    PostgreSQLProbeSchema,
+    PostgreSQLSource,
+)
+from ..sources.types.postgresql.postgresql_write import RelationalWriteReadiness
+from ..sources.types.sqlite.sqlite import SQLiteSource
 from ..storage.sqlite_codecs import (
     decode_delivery,
     decode_loop_exit,

@@ -12,10 +12,6 @@ from typing import cast
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters.postgresql_query import (
-    PostgreSQLQueryBackend,
-    PostgreSQLQueryError,
-)
 from daita.capabilities import CapabilityRegistry
 from daita.capability_runtime import CapabilityRuntime
 from daita.domains.data import DATA_QUERY_CAPABILITY_ID
@@ -23,6 +19,10 @@ from daita.llm.models import ModelProfile, ToolCall
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
 from daita.security import SecretReference
+from daita.sources.types.postgresql.postgresql_query import (
+    PostgreSQLQueryBackend,
+    PostgreSQLQueryError,
+)
 from tests.catalog._schema_support import _OBSERVED_AT
 from tests.data.postgresql._large_fixture_support import ATTACHED_SCHEMAS, _Secrets
 from tests.support.capability_runtime import execute_projected

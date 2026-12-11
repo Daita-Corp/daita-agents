@@ -12,13 +12,6 @@ from typing import Any
 
 import pytest
 
-from daita.adapters import postgresql as postgresql_module
-from daita.adapters.models import (
-    DiscoveryRequest,
-    SourceRegistration,
-    source_registration_id,
-)
-from daita.adapters.postgresql import PostgreSQLResourceAdapter, _load_structure
 from daita.catalog.models import (
     CatalogRelationship,
     CatalogResource,
@@ -28,6 +21,16 @@ from daita.catalog.models import (
     ResourceBatch,
     ResourceKind,
     TabularFacet,
+)
+from daita.sources.models import (
+    DiscoveryRequest,
+    SourceRegistration,
+    source_registration_id,
+)
+from daita.sources.types.postgresql import postgresql as postgresql_module
+from daita.sources.types.postgresql.postgresql import (
+    PostgreSQLResourceAdapter,
+    _load_structure,
 )
 from daita.storage.sqlite import SQLiteStateStore
 

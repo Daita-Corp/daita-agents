@@ -15,15 +15,6 @@ import pytest
 import daita.domains.data.capabilities as data_capabilities
 from daita import Agent, AgentConfig, SQLiteSource
 from daita._json import FrozenJsonObject, canonical_json
-from daita.adapters.models import (
-    DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
-    SourceHealth,
-    SourceRegistration,
-)
-from daita.adapters.protocols import StaleResourceError
-from daita.adapters.registry import SourceBackendContext, SourceOperation, SourceType
 from daita.capabilities import (
     CallTargetLane,
     CapabilityRegistry,
@@ -66,6 +57,15 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.models import (
+    DiscoveryRequest,
+    ResourceRef,
+    ResourceSnapshot,
+    SourceHealth,
+    SourceRegistration,
+)
+from daita.sources.protocols import StaleResourceError
+from daita.sources.registry import SourceBackendContext, SourceOperation, SourceType
 from tests.support.capability_runtime import execute_projected
 from tests.support.memory_source import MEMORY_ADAPTER_ID, MEMORY_TYPE, MemorySource
 from tests.support.workspace import workspace_for

@@ -11,9 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from daita import AgentConfig, PostgreSQLReadLimits
-from daita.adapters import postgresql as source_module, postgresql_query as module
-from daita.adapters.models import SourceRegistration
 from daita.security import SecretReference
+from daita.sources.models import SourceRegistration
+from daita.sources.types.postgresql import (
+    postgresql as source_module,
+    postgresql_query as module,
+)
 from daita.storage.sqlite_records import SourceReadMode
 from tests.data.postgresql._query_support import (
     _backend,

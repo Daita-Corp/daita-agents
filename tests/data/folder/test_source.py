@@ -13,12 +13,7 @@ import duckdb
 import pytest
 
 from daita import Agent, FolderSource, LocalFileAccess, LocalWorkspace
-from daita.adapters import folder as folder_module
-from daita.adapters.folder import FolderSourceError
 from daita.adapters.local_workspace import LocalWorkspaceError
-from daita.adapters.models import DiscoveryRequest
-from daita.adapters.protocols import ResourceAdapterError
-from daita.adapters.registry import SourceOperation, SourceTypeRegistry
 from daita.catalog import CatalogSearchRequest
 from daita.catalog.models import (
     FacetKind,
@@ -37,6 +32,11 @@ from daita.domains.data.source_files import (
 )
 from daita.domains.data.sql import validate_duckdb_read
 from daita.security import EmptySecretProvider
+from daita.sources.models import DiscoveryRequest
+from daita.sources.protocols import ResourceAdapterError
+from daita.sources.registry import SourceOperation, SourceTypeRegistry
+from daita.sources.types.folder import folder as folder_module
+from daita.sources.types.folder.folder import FolderSourceError
 from tests.support.source_contract import (
     assert_live_source_contract,
     assert_source_type_contract,

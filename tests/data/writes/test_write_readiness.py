@@ -102,7 +102,7 @@ async def test_an_unknown_source_is_refused_before_connecting(tmp_path, monkeypa
 
 
 async def test_a_connection_failure_omits_raw_diagnostics(tmp_path, monkeypatch):
-    from daita.adapters import postgresql_write as native
+    from daita.sources.types.postgresql import postgresql_write as native
 
     agent, _provider, _db, *_rest, batch, _clock, _approvals = await create_fixture(
         tmp_path, monkeypatch

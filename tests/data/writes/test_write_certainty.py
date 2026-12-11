@@ -7,15 +7,12 @@ from typing import Any
 
 import pytest
 
-from daita.adapters import postgresql_write as native
-from daita.adapters.postgresql_write import (
-    RelationalWriteCancelled,
-    RelationalWriteError,
-)
-from daita.adapters.registry import SourceOperation
 from daita.capabilities import ApprovalDecision, EffectOutcome
 from daita.domains.data.sql import WriteFacts, WritePreview
 from daita.llm.models import ToolCall
+from daita.sources.errors import RelationalWriteCancelled, RelationalWriteError
+from daita.sources.registry import SourceOperation
+from daita.sources.types.postgresql import postgresql_write as native
 from tests.support.native_writes import UPSERT_SQL, create_fixture, response
 
 

@@ -5,8 +5,8 @@ import os
 import pytest
 
 from daita import PostgreSQLSource
-from daita.adapters.registry import SourceTypeRegistry
 from daita.security import EnvironmentSecretProvider, SecretReference
+from daita.sources.registry import SourceTypeRegistry
 from tests.support.source_contract import (
     assert_source_type_contract,
 )

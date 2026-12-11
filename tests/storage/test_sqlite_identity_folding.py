@@ -12,7 +12,6 @@ from typing import cast
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters import sqlite as sqlite_adapter
 from daita.catalog.models import ResourceKind, catalog_resource_id
 from daita.llm.models import ToolCall
 from daita.llm.providers.mock import MockModelProvider
@@ -27,6 +26,7 @@ from daita.semantics import (
     SemanticKind,
     SemanticSubject,
 )
+from daita.sources.types.sqlite import sqlite as sqlite_adapter
 from daita.storage.home_migrations import revision_0004
 from daita.storage.sqlite_codecs import (
     decode_catalog_relationship,

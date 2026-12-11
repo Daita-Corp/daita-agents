@@ -23,7 +23,7 @@ from ..adapters.local_workspace import (
     LocalWorkspaceError,
     physical_revision_for_facts,
 )
-from ..adapters.models import SourceRegistration
+from ..sources.models import SourceRegistration
 from ..workspace import resolve_os_downloads_directory
 from .models import (
     BOUND_FILE_DESTINATION_ID,

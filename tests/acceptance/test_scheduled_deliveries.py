@@ -22,19 +22,7 @@ from daita import (
     RoutineIntent,
     SQLiteSource,
 )
-from daita.adapters import (
-    postgresql_query as postgresql_query_module,
-    sqlite_query as sqlite_query_module,
-)
 from daita.adapters.mcp import SDKMCPClientFactory
-from daita.adapters.models import (
-    DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
-    SourceHealth,
-    SourceRegistration,
-)
-from daita.adapters.protocols import ResourceAdapter
 from daita.artifacts.models import ArtifactAuthorship, ArtifactError
 from daita.artifacts.renderers import (
     XLSX_MEDIA_TYPE,
@@ -65,6 +53,16 @@ from daita.llm.models import (
 )
 from daita.llm.pricing import CostEstimate
 from daita.routines import RoutineOccurrenceDisposition
+from daita.sources.models import (
+    DiscoveryRequest,
+    ResourceRef,
+    ResourceSnapshot,
+    SourceHealth,
+    SourceRegistration,
+)
+from daita.sources.protocols import ResourceAdapter
+from daita.sources.types.postgresql import postgresql_query as postgresql_query_module
+from daita.sources.types.sqlite import sqlite_query as sqlite_query_module
 from daita.storage.home_migrations import CURRENT_HOME_REVISION
 from tests.support.home_revisions import undo_revision_4_schema
 from tests.support.mcp import (

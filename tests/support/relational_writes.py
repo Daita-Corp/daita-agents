@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 from dataclasses import replace
 
-from daita.adapters.models import SourceRegistration
 from daita.catalog.models import CatalogResource
+from daita.sources.models import SourceRegistration
 from daita.storage.sqlite_records import (
     RelationalWriteScope,
     relational_write_authorization_fingerprint,

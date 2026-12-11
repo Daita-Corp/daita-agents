@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from daita.adapters.models import SourceHealth
 from daita.host.client import connect
+from daita.sources.models import SourceHealth
 from daita.tui.controller import SOURCE_REFRESH_ERRORS
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.tui._support import (

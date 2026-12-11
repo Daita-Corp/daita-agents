@@ -33,10 +33,6 @@ from daita import (
 )
 from daita._json import FrozenJsonObject
 from daita.adapters.mcp import SDKMCPClientFactory
-from daita.adapters.models import LinkCheck, SourceHealth, SourceRegistration
-from daita.adapters.postgresql import PostgreSQLProbeResult, PostgreSQLProbeSchema
-from daita.adapters.postgresql_write import RelationalWriteReadiness
-from daita.adapters.protocols import ResourceSource
 from daita.artifacts.models import (
     ArtifactDeliveryReceipt,
     ArtifactDestination,
@@ -88,6 +84,13 @@ from daita.semantics import (
     SemanticSubject,
 )
 from daita.skills.store import Skill, SkillSummary
+from daita.sources.models import LinkCheck, SourceHealth, SourceRegistration
+from daita.sources.protocols import ResourceSource
+from daita.sources.types.postgresql.postgresql import (
+    PostgreSQLProbeResult,
+    PostgreSQLProbeSchema,
+)
+from daita.sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_records import (
     EffectReceipt,

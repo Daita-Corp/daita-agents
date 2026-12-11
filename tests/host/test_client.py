@@ -32,7 +32,6 @@ from daita import (
     RoutineIntent,
 )
 from daita._json import FrozenJsonObject
-from daita.adapters.postgresql_write import PostgreSQLWriteBackend
 from daita.capabilities import ApprovalDecision, ApprovalRequest
 from daita.host import (
     HostUnavailableError,
@@ -64,6 +63,7 @@ from daita.llm.models import (
 from daita.llm.pricing import CostEstimate
 from daita.llm.subscription_auth import CodexDevicePrompt, CodexOAuthCredential
 from daita.loop.models import LoopExitKind
+from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
 from tests.host.conftest import StartHost
 from tests.support.approval_learning import (
     MockModelProvider,
@@ -506,7 +506,7 @@ import asyncio, json, sys
 from pathlib import Path
 
 import daita
-from daita.adapters.postgresql_write import PostgreSQLWriteBackend
+from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
 from daita.capabilities import ApprovalDecision
 
 

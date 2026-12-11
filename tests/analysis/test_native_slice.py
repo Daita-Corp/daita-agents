@@ -24,14 +24,14 @@ from daita import (
 from daita._json import canonical_json
 from daita.adapters.analytical_workspace.native import NativePythonWorker
 from daita.adapters.local_workspace import LocalWorkspaceBackend
-from daita.adapters.models import SourceRegistration
-from daita.adapters.sqlite_query import SQLiteQueryBackend
 from daita.artifacts.models import ArtifactError
 from daita.config import AgentConfig, AnalysisLimits
 from daita.distribution import OutcomeState
 from daita.llm.models import FinishReason, ModelResponse, ModelUsage, ToolCall
 from daita.llm.pricing import CostEstimate
 from daita.loop.models import LoopExitKind, LoopLimits, RunOrigin
+from daita.sources.models import SourceRegistration
+from daita.sources.types.sqlite.sqlite_query import SQLiteQueryBackend
 from tests.artifacts._public_surface_support import _profile, _tool
 from tests.support.analysis import facts as evidence_facts
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider

@@ -7,8 +7,6 @@ from datetime import UTC, datetime
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters.models import SourceRegistration
-from daita.adapters.postgresql_write import PostgreSQLWriteBackend, RelationalWriteError
 from daita.catalog.models import (
     CatalogFacet,
     CatalogResource,
@@ -25,6 +23,9 @@ from daita.catalog.models import (
 from daita.catalog.protocols import CatalogStoreError
 from daita.hosting.errors import AgentHomeError
 from daita.hosting.sources import _source_edit_read_scope
+from daita.sources.errors import RelationalWriteError
+from daita.sources.models import SourceRegistration
+from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
 from daita.storage.sqlite_codecs import encode_relational_write_scope
 from daita.storage.sqlite_records import RelationalWriteScope, SourceReadMode
 from tests.support.catalog_records import batches

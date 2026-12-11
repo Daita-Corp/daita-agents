@@ -11,7 +11,6 @@ import pytest
 
 import daita.hosting.configuration as configuration
 from daita import Agent, AgentConfig, SQLiteSource, cli
-from daita.adapters.models import SourceRegistration
 from daita.agent import AgentHomeError, HostActiveError
 from daita.llm.models import (
     FinishReason,
@@ -22,6 +21,7 @@ from daita.llm.models import (
 from daita.llm.providers.mock import MockModelProvider
 from daita.security import KeychainSecretProvider, SecretReference
 from daita.skills import Skill
+from daita.sources.models import SourceRegistration
 from daita.tui.controller import PresentationController
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.support.memory_source import (

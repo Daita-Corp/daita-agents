@@ -16,14 +16,6 @@ import pytest
 
 from daita import Agent, HttpAuth, HttpSource
 from daita._json import FrozenJsonObject, canonical_json, thaw_json
-from daita.adapters.http import (
-    FetchRequest,
-    HttpFetchBackend,
-    HttpFetchError,
-    HttpFetchLimits,
-    http_source_from_registration,
-)
-from daita.adapters.registry import SourceOperation, SourceTypeRegistry
 from daita.catalog.models import ResourceKind
 from daita.host.codec import decode, encode
 from daita.hosting.errors import AgentHomeError
@@ -37,6 +29,14 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.security import EmptySecretProvider, SecretReference
+from daita.sources.registry import SourceOperation, SourceTypeRegistry
+from daita.sources.types.http.http import (
+    FetchRequest,
+    HttpFetchBackend,
+    HttpFetchError,
+    HttpFetchLimits,
+    http_source_from_registration,
+)
 from tests.support.mcp import MemoryKeychain
 from tests.support.source_contract import assert_source_type_contract
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider

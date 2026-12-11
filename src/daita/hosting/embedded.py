@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from ..adapters.mcp import MCPServerBinding, MCPToolBinding
 
 from .._json import FrozenJsonObject
-from ..adapters.folder import SessionFolderSource
 from ..adapters.local_file_query import LocalFileQueryBackend, LocalFileQueryLimits
 from ..adapters.local_workspace import LocalWorkspaceBackend, is_source_data_folder
 from ..adapters.mcp import (
@@ -48,32 +47,6 @@ from ..adapters.mcp import (
     mcp_binding_from_inspection,
     mcp_execution_origin_digest,
 )
-from ..adapters.models import (
-    DiscoveryRequest,
-    LinkCheck,
-    SourceHealth,
-    SourceRegistration,
-)
-from ..adapters.postgresql import (
-    POSTGRESQL_ADAPTER_ID,
-    PostgreSQLProbeResult,
-    PostgreSQLSource,
-)
-from ..adapters.postgresql_query import PostgreSQLReadDiagnostics
-from ..adapters.postgresql_write import PostgreSQLWriteBackend, RelationalWriteReadiness
-from ..adapters.protocols import (
-    HomeBoundSource,
-    ResourceAdapter,
-    ResourceAdapterError,
-    ResourceSource,
-)
-from ..adapters.registry import (
-    SourceBackendContext,
-    SourceOperation,
-    SourceType,
-    SourceTypeRegistry,
-)
-from ..adapters.sqlite import SQLiteSource
 from ..artifacts.bytes import ArtifactByteStorage
 from ..artifacts.delivery import LocalArtifactDelivery
 from ..artifacts.models import (
@@ -314,6 +287,39 @@ from ..skills.capabilities import (
     SkillCapabilityDomain,
     skill_declarations,
 )
+from ..sources.models import (
+    DiscoveryRequest,
+    LinkCheck,
+    SourceHealth,
+    SourceRegistration,
+)
+from ..sources.protocols import (
+    HomeBoundSource,
+    ResourceAdapter,
+    ResourceAdapterError,
+    ResourceSource,
+)
+from ..sources.registry import (
+    SourceBackendContext,
+    SourceOperation,
+    SourceType,
+    SourceTypeRegistry,
+)
+from ..sources.types.folder.folder import SessionFolderSource
+from ..sources.types.postgresql.postgresql import (
+    POSTGRESQL_ADAPTER_ID,
+    PostgreSQLProbeResult,
+    PostgreSQLSource,
+)
+from ..sources.types.postgresql.postgresql_query import (
+    PostgreSQLReadDiagnostics,
+    read_diagnostics,
+)
+from ..sources.types.postgresql.postgresql_write import (
+    PostgreSQLWriteBackend,
+    RelationalWriteReadiness,
+)
+from ..sources.types.sqlite.sqlite import SQLiteSource
 from ..storage.advisory import AdvisoryStorage
 from ..storage.protocols import StateStore
 from ..storage.sqlite import (
@@ -2936,8 +2942,7 @@ class EmbeddedAgent:
         return await self._store.load_analysis_evidence(self.identity.id, run_id)
 
     def postgresql_read_diagnostics(self) -> PostgreSQLReadDiagnostics:
-        backend = self._source_backends[SourceOperation.SQL_READ][POSTGRESQL_ADAPTER_ID]
-        return cast(PostgreSQLReadDiagnostics, backend.diagnostics())
+        return read_diagnostics(self._source_backends)
 
     def admission_diagnostics(self) -> CoordinatorDiagnostics:
         return self._admission_coordinator.diagnostics()

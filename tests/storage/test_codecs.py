@@ -9,7 +9,6 @@ from typing import TypeVar
 import pytest
 
 from daita._json import FrozenJsonObject
-from daita.adapters.models import SourceRegistration
 from daita.artifacts.models import (
     ArtifactAuthorship,
     ArtifactDeliveryMode,
@@ -52,6 +51,7 @@ from daita.semantics import (
     SemanticKind,
     SemanticSubject,
 )
+from daita.sources.models import SourceRegistration
 from daita.storage.sqlite_codecs import (
     decode_catalog_change_data,
     decode_catalog_entry,

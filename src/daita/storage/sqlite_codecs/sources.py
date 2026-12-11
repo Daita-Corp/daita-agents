@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from ...adapters.models import SourceRegistration
 from ...llm.models import ModelSensitivity
+from ...sources.models import SourceRegistration
 from .common import (
     JsonValue,
     datetime_decode,

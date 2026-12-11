@@ -9,11 +9,11 @@ from textual.widgets import Label
 
 from daita import AgentConfig, HttpAuth, HttpSource, MCPToolSelection
 from daita.adapters.mcp import SDKMCPClientFactory
-from daita.adapters.models import SourceHealth
 from daita.host.client import RemoteAgent
 from daita.llm.discovery import DiscoveredModel
 from daita.llm.models import FinishReason, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
+from daita.sources.models import SourceHealth
 from daita.tui.screens.chat import welcome_text
 from tests.support.host import StartHost, host_workspace, remote_agent, short_root
 from tests.support.mcp import MemoryKeychain, conformance_identities, mock_transport

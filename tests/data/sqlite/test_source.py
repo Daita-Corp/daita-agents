@@ -7,9 +7,6 @@ from typing import Any
 import pytest
 
 from daita import Agent, SQLiteSource
-from daita.adapters import sqlite_query as sqlite_query_module
-from daita.adapters.models import DiscoveryRequest
-from daita.adapters.registry import SourceTypeRegistry
 from daita.catalog.models import TabularFacet
 from daita.domains.data.results import project_result_rows
 from daita.llm.models import (
@@ -22,6 +19,9 @@ from daita.llm.models import (
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop import LoopExitKind
 from daita.security import EmptySecretProvider
+from daita.sources.models import DiscoveryRequest
+from daita.sources.registry import SourceTypeRegistry
+from daita.sources.types.sqlite import sqlite_query as sqlite_query_module
 from tests.support.source_contract import (
     ReconcilePass,
     assert_source_type_contract,

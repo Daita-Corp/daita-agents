@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from daita import SQLiteSource
-from daita.adapters.models import DiscoveryRequest
-from daita.adapters.registry import SourceOperation, SourceTypeRegistry
-from daita.adapters.sqlite_query import SQLiteQueryBackend
+from daita.sources.models import DiscoveryRequest
+from daita.sources.registry import SourceOperation, SourceTypeRegistry
+from daita.sources.types.sqlite.sqlite_query import SQLiteQueryBackend
 from tests.support.source_contract import (
     ProbeMutation,
     StaticSources,
@@ -128,7 +128,7 @@ async def test_sqlite_probe_moves_with_the_catalog(tmp_path: Path) -> None:
 
 
 async def test_sqlite_probe_failures_carry_a_stable_code(tmp_path: Path) -> None:
-    from daita.adapters.protocols import ResourceAdapterError
+    from daita.sources.protocols import ResourceAdapterError
 
     database = tmp_path / "gone.sqlite"
     with sqlite3.connect(database) as connection:

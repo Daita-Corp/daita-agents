@@ -11,9 +11,7 @@ from daita import (
     Agent,
     MCPToolSelection,
 )
-from daita.adapters import postgresql as pg, postgresql_write as native
 from daita.adapters.mcp import SDKMCPClientFactory
-from daita.adapters.models import DiscoveryRequest, SourceRegistration
 from daita.capabilities import (
     ApprovalDecision,
 )
@@ -37,6 +35,8 @@ from daita.llm.models import (
 )
 from daita.llm.pricing import CostEstimate
 from daita.loop.models import LoopLimits
+from daita.sources.models import DiscoveryRequest, SourceRegistration
+from daita.sources.types.postgresql import postgresql as pg, postgresql_write as native
 from tests.support.mcp import (
     conformance_identities,
     mock_transport,

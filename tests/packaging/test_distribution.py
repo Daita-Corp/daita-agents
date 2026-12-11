@@ -21,7 +21,6 @@ from daita._installation import (
     PIPX_REPAIR_GUIDANCE,
     _is_trusted_managed_runtime,
 )
-from daita.adapters import postgresql
 from daita.artifacts import renderers
 from daita.domains.data import sql
 from daita.llm.providers.anthropic import AnthropicMessagesProvider
@@ -30,6 +29,7 @@ from daita.llm.providers.gemini import GeminiProvider
 from daita.llm.providers.openai import OpenAIResponsesProvider
 from daita.llm.providers.openai_compatible import OpenAICompatibleProvider
 from daita.security import KeychainSecretProvider
+from daita.sources.types.postgresql import postgresql
 from scripts.release_identity import read_project_identity
 from scripts.render_managed_installer import inspect_wheel
 from tests.support.paths import REPO_ROOT

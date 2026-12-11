@@ -8,12 +8,12 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daita.adapters import postgresql_query as postgresql_query_module
-from daita.adapters.postgresql import PostgreSQLSourceError
 from daita.capabilities import Capability, ToolExecution, ToolOutput, ToolView
 from daita.capability_runtime import CapabilityRuntime
 from daita.llm.models import ToolCall
 from daita.loop.models import RunInput
+from daita.sources.types.postgresql import postgresql_query as postgresql_query_module
+from daita.sources.types.postgresql.postgresql import PostgreSQLSourceError
 from tests.data.postgresql._query_support import _backend
 from tests.support.capability_runtime import (
     StaticTestDomain,

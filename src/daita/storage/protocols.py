@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
-from ..adapters.protocols import SourcePermissionStore
 from ..artifacts.store import ArtifactRegistry
 from ..capability_runtime import EffectReceiptStore
 from ..catalog.protocols import CatalogStore
@@ -31,18 +30,19 @@ from ..jobs.owner import JobStore
 from ..loop.driver import TranscriptStore
 from ..routines.owner import RoutineStore, RoutineSupervisorStore
 from ..semantics import SemanticStore
+from ..sources.protocols import SourcePermissionStore
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from ..adapters.mcp import MCPServerBinding
-    from ..adapters.models import SourceRegistration
     from ..capabilities import ExecutionScope
     from ..catalog.models import CatalogCommitSummary, CatalogSync, ResourceBatch
     from ..identity import AgentIdentity
     from ..loop.analysis import AnalysisEvidence
     from ..loop.models import ConversationRun, LoopExit
     from ..routines.models import RoutineOccurrence
+    from ..sources.models import SourceRegistration
     from .sqlite_records import (
         EffectReceipt,
         EffectResolution,

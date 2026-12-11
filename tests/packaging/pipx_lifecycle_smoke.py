@@ -302,7 +302,7 @@ from daita import (
     SemanticSubject,
     SQLiteSource,
 )
-from daita.adapters.models import SourceRegistration
+from daita.sources.models import SourceRegistration
 from daita.llm.models import (
     FinishReason,
     ModelProfile,

@@ -20,9 +20,9 @@ from typing import Any, cast
 
 import pytest
 
-from daita.adapters import postgresql_query
-from daita.adapters.models import SourceRegistration
-from daita.adapters.postgresql import (
+from daita.sources.models import SourceRegistration
+from daita.sources.types.postgresql import postgresql_query
+from daita.sources.types.postgresql.postgresql import (
     _HEALTH_SQL,
     _RESOURCES_SQL,
     _SCHEMA_PROBE_SQL,
@@ -30,7 +30,7 @@ from daita.adapters.postgresql import (
     _health_details,
     _load_structure,
 )
-from daita.adapters.postgresql_query import (
+from daita.sources.types.postgresql.postgresql_query import (
     _LIVE_RELATIONS,
     _LIVE_SCHEMA,
     _LIVE_SEARCH,

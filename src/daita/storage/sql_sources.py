@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime
 
-from ..adapters.models import SourceRegistration
+from ..sources.models import SourceRegistration
 from .sql_connection import SQLConnection
 from .sqlite_codecs import (
     decode_relational_write_scope,

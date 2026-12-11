@@ -24,9 +24,6 @@ from typing import Any, cast
 import pytest
 
 from daita import Agent, ApprovalDecision, ApprovalRequest, PostgreSQLSource
-from daita.adapters import postgresql_write as native
-from daita.adapters.postgresql_write import PostgreSQLWriteBackend, RelationalWriteError
-from daita.adapters.registry import SourceOperation
 from daita.capabilities import EffectOutcome, ToolExecution
 from daita.catalog.protocols import CatalogStoreError
 from daita.domains.data.sql import WriteFacts, WritePreview
@@ -41,6 +38,10 @@ from daita.llm.models import (
     model_tool_result,
 )
 from daita.llm.pricing import CostEstimate
+from daita.sources.errors import RelationalWriteError
+from daita.sources.registry import SourceOperation
+from daita.sources.types.postgresql import postgresql_write as native
+from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
 from tests.support.workspace import workspace_for
 
 pytestmark = [

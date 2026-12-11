@@ -11,12 +11,12 @@ from typing import Any
 import pytest
 
 from daita import Agent, FolderSource, SQLiteSource
-from daita.adapters.registry import SourceOperation
 from daita.catalog.protocols import CatalogStoreError
 from daita.config import AgentConfig
 from daita.domains.data.key_read import KeyEndpoint, KeyReadError, checked_key_read
 from daita.hosting import embedded as embedded_module
 from daita.llm.providers.mock import MockModelProvider
+from daita.sources.registry import SourceOperation
 from tests.support.memory_source import MEMORY_NOW, MEMORY_TYPE, MemorySource
 from tests.support.workspace import workspace_for
 

@@ -16,7 +16,6 @@ from ..adapters.mcp import (
     MCPRemoteToolError,
     MCPTransportError,
 )
-from ..adapters.protocols import ResourceAdapterError
 from ..artifacts.models import ArtifactError
 from ..errors import (
     AgentError,
@@ -40,6 +39,7 @@ from ..hosting.errors import (
     AgentNotFoundError,
     HostActiveError,
 )
+from ..sources.protocols import ResourceAdapterError
 from .codec import JsonValue, decode, encode
 
 PROTOCOL_VERSION: Final = 1

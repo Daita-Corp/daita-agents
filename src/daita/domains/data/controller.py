@@ -8,10 +8,8 @@ from hashlib import sha256
 from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject, canonical_json
-from ...adapters.http import HttpFetchError
 from ...adapters.local_file_query import LocalFileQueryError
 from ...adapters.local_workspace import LocalWorkspaceError
-from ...adapters.registry import SourceOperation, SourceTypeRegistry
 from ...artifacts.models import (
     ArtifactAuthorship,
     ArtifactDraft,
@@ -47,6 +45,8 @@ from ...scope import (
     resolve_effective_source_scope,
     run_read_narrowings,
 )
+from ...sources.registry import SourceOperation, SourceTypeRegistry
+from ...sources.types.http.http import HttpFetchError
 from ...storage.sqlite_records import RelationalWriteScope, SourcePermissionStateError
 from .scratchpad import (
     MAX_LINEAGE,
@@ -987,10 +987,7 @@ class DataCapabilityDomain:
         error: BaseException,
     ) -> CapabilityFailure | None:
         del call
-        from ...adapters.postgresql_write import (
-            RelationalWriteCancelled,
-            RelationalWriteError,
-        )
+        from ...sources.errors import RelationalWriteCancelled, RelationalWriteError
 
         if isinstance(error, RelationalWriteError):
             return CapabilityFailure(

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from ..catalog.models import (
+from ....catalog.models import (
     CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
@@ -32,14 +32,14 @@ from ..catalog.models import (
     TabularIndex,
     catalog_resource_id,
 )
-from .models import (
+from ...models import (
     DiscoveryRequest,
     ResourceRef,
     ResourceSnapshot,
     SourceHealth,
     SourceRegistration,
 )
-from .protocols import (
+from ...protocols import (
     ResourceAdapterError,
     ResourceNotFoundError,
     SourceClosedError,
@@ -50,7 +50,7 @@ from .protocols import (
 def _native_identity(name: str) -> str:
     """SQLite treats names case-insensitively, so one table has one identity."""
 
-    from ..domains.data.sql import sqlite_identifier_key
+    from ....domains.data.sql import sqlite_identifier_key
 
     return f"main.{sqlite_identifier_key(name)}"
 

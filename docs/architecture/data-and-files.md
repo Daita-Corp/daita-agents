@@ -62,7 +62,7 @@ core name tokens are similar and whose columns overlap get an advisory `status`
 `look_alikes`. Evidence is row estimates, inbound foreign keys, and a table comment or a
 current single-table note that matches a deprecation phrase, which marks the table
 `deprecated`; the last analyze is shown but never decisive. Facts come live from
-`adapters/postgresql_query.py`, so tables past a truncated catalog are labelled too.
+`sources/types/postgresql/postgresql_query.py`, so tables past a truncated catalog are labelled too.
 `catalog_describe` runs one extra live name search to find look-alikes and answers
 unchanged if it fails. Nothing is hidden or reordered, no record shape stores a label,
 query history is not used, and labels appear only in tool results, never in the prompt.
@@ -203,19 +203,24 @@ the SQL text, done at most hourly per open agent and only while stale notes exis
 host notifies only for a table read in the last 7 days. The card writes nothing and sets
 no wake time.
 
-`daita.adapters` implements source admission, containment, discovery,
-freshness checks, and I/O. One composed `SourceTypeRegistry` per agent maps each
+`daita.sources` implements source admission, containment, discovery,
+freshness checks, and I/O. It holds the shared records (`models.py`), protocols (`protocols.py`), the
+type registry (`registry.py`) and shared write errors (`errors.py`); each built-in
+type is one package under `sources/types/` (`sqlite`, `postgresql`, `folder`,
+`http`). Importing `daita.sources` loads no type package, so no driver.
+`daita.adapters` keeps MCP and local workspace code, plus aliases for the
+source names it used to export. One composed `SourceTypeRegistry` per agent maps each
 `adapter_id` to its factory, credential fields, read capacity, SQL dialect and
 operation backends, and its `SourceFreshness` (probe interval bounds and the full-check period). `SourceOperation` names those backends: `SQL_READ`,
-`TABULAR_READ`, `TABULAR_EXPORT`, `PROFILE`, `RELATIONAL_WRITE`, `FILE_SEARCH`, `TEXT_READ`, `PATH_QUERY`, `LIVE_LOOKUP`, `CHANGE_PROBE` and `FETCH`;
+`TABULAR_READ`, `TABULAR_EXPORT`, `RELATIONAL_WRITE`, `FILE_SEARCH`, `TEXT_READ`, `PATH_QUERY`, `LIVE_LOOKUP`, `CHANGE_PROBE` and `FETCH`;
 every operation except `TABULAR_READ`, `FILE_SEARCH`, `TEXT_READ`, `LIVE_LOOKUP`,
 `CHANGE_PROBE` and `FETCH`
 requires an SQL dialect the read policy in `domains/data/sql` supports, checked at registration.
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
 Pass the composing `AgentConfig` to `Agent.delete` so credentials of its source
-types are removed too. PostgreSQL read diagnostics, update readiness and
-keychain password storage remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded. Local
+types are removed too. PostgreSQL read diagnostics (found through the type's `read_diagnostics`), update
+readiness and keychain password storage remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded. Local
 workspace access uses only admitted relative logical paths and rejects
 symlink, traversal, secret-file, and special-file access. PostgreSQL and MCP
 credentials remain secret references and are resolved only at the integration
@@ -391,7 +396,7 @@ table's lineage). An artifact with no bindings is read like any file.
 
 PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 `pg_attribute` list everything, so discovery, the schema probe and live lookups all build on
-the shared `READABLE_*` SQL in `adapters/postgresql.py`. A name the role cannot use only
+the shared `READABLE_*` SQL in `sources/types/postgresql/postgresql.py`. A name the role cannot use only
 misleads the model; the role remains the boundary either way.
 
 Data capabilities are reads except for `data_write`, backed by PostgreSQL: one
@@ -410,7 +415,7 @@ SQL. A source implements `RelationalWriteBackend`:
 | `preview` | `WritePreview`: count, identity digest, sample, warnings and `verification` |
 | `apply` | `VerifiedEffect`: what happened, with commit certainty |
 
-PostgreSQL is the one implementation. `adapters/postgresql_write_sql.py` owns its
+PostgreSQL is the one implementation. `sources/types/postgresql/postgresql_write_sql.py` owns its
 language: early refusals, the `RETURNING` Daita adds, and the `SELECT` derived from the
 statement. A write is one call: `mode` defaults to `apply`, whose side-effect preflight
 previews and builds what the approval card shows. After approval the runtime runs the
@@ -423,7 +428,7 @@ Both preview and apply first run `EXPLAIN (FORMAT JSON, VERBOSE)` on the exact t
 table. That takes `ROW EXCLUSIVE` on the table even when read-only, so it runs in a
 savepoint that releases the lock before the derived `SELECT`.
 
-In the write transaction the backend (`adapters/postgresql_write.py`) re-reads the one
+In the write transaction the backend (`sources/types/postgresql/postgresql_write.py`) re-reads the one
 target table, locks existing target rows, reruns the derived `SELECT` and compares the
 row digest (`ctid`, `xmin` and, when nothing varies, new values), structure digest and
 count with the approved fingerprint. It then runs the statement and compares what
@@ -456,7 +461,7 @@ a statement's own `RETURNING`, chunking, automatic retry and replay are not supp
 
 ## HTTP API sources
 
-The `http` source type (`adapters/http.py`) is a person-declared API plus a
+The `http` source type (`sources/types/http/http.py`) is a person-declared API plus a
 download folder. Without an explicit folder, `EmbeddedAgent.attach` binds the
 source (a `HomeBoundSource`) to a managed folder `<agent home>/source-data/<id>`;
 `LocalWorkspaceBackend.open(source_data=True)` admits exactly such a folder,
@@ -505,7 +510,7 @@ read the folder again. See `docs/HTTP_API_SOURCES.md` for the user contract.
 name). With a source it is `data.fetch`, above. Without one it is
 `data.fetch_url` (`domains/data/fetch.py`), which reads one keyless URL in the
 current run and returns 16 KiB of its text from `offset`, with `next_offset`
-when there is more (`fetch_url_text` in `adapters/http.py`). Everything it
+when there is more (`fetch_url_text` in `sources/types/http/http.py`). Everything it
 returns stays in the conversation, so the page matches `data_query`'s 16 KiB;
 HTML is read up to 1 MiB and reduced to plain text before it is cut. It allows
 https only (http on loopback) and no credentials in the URL, refuses a query
@@ -524,7 +529,7 @@ computed on with `python_execute` through the call's `result_ref`. An HTTP 401
 or 403 points the model at `source_connect`.
 
 A source type opts in with a `SourceConnectForm` on its `SourceType.connect`
-(`adapters/registry.py`): the settings the model may fill (each a JSON schema),
+(`sources/registry.py`): the settings the model may fill (each a JSON schema),
 which are required, a `build` that turns settings, a display name and a
 credential reference into the type's source, and the label of the one secret it
 takes. HTTP and PostgreSQL declare one; folders and SQLite do not, because a
@@ -555,7 +560,7 @@ run itself.
 ## Local computer files and artifacts
 
 Local files reach the agent only through the `folder` source type
-(`adapters/folder.py`), which wraps the descriptor-contained
+(`sources/types/folder/folder.py`), which wraps the descriptor-contained
 `LocalWorkspaceBackend` and its private DuckDB worker. A query's time limit
 starts when the worker is ready, so starting the worker and binding its inputs
 (bounded separately, 30 s) never use up a short statement time. There are two

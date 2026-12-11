@@ -2,9 +2,6 @@
 
 from ._version import __version__
 from .adapters import (
-    FolderSource,
-    HttpAuth,
-    HttpSource,
     MCPAdmissionError,
     MCPAuthentication,
     MCPAuthenticationMode,
@@ -18,15 +15,6 @@ from .adapters import (
     MCPServerInspection,
     MCPToolBinding,
     MCPToolSelection,
-    PostgreSQLSource,
-    SQLiteSource,
-)
-from .adapters.postgresql_write import RelationalWriteReadiness
-from .adapters.registry import (
-    SourceBackendContext,
-    SourceOperation,
-    SourceType,
-    SourceTypeRegistry,
 )
 from .agent import Agent
 from .artifacts import (
@@ -119,6 +107,17 @@ from .semantics import (
     SemanticValidationError,
 )
 from .skills import Skill, SkillSummary
+from .sources.registry import (
+    SourceBackendContext,
+    SourceOperation,
+    SourceType,
+    SourceTypeRegistry,
+)
+from .sources.types.folder.folder import FolderSource
+from .sources.types.http.http import HttpAuth, HttpSource
+from .sources.types.postgresql.postgresql import PostgreSQLSource
+from .sources.types.postgresql.postgresql_write import RelationalWriteReadiness
+from .sources.types.sqlite.sqlite import SQLiteSource
 from .storage.sqlite_records import (
     EffectReceipt,
     EffectResolution,

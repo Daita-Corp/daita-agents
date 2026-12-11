@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from daita.adapters.models import SourceRegistration
-from daita.adapters.registry import SourceTypeRegistry
 from daita.catalog.models import (
     CatalogFacet,
     CatalogResource,
@@ -28,6 +26,8 @@ from daita.catalog.models import (
 from daita.catalog.service import CatalogService
 from daita.domains.data.catalog import CatalogDataView
 from daita.llm.models import ModelSensitivity
+from daita.sources.models import SourceRegistration
+from daita.sources.registry import SourceTypeRegistry
 from daita.storage import sql as sqlite_module
 from daita.storage.home_migrations import migration_rows
 from daita.storage.sql_connection import SQLConnection

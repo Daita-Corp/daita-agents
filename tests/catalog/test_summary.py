@@ -10,7 +10,6 @@ import pytest
 
 import daita.storage.sql as sqlite_store
 from daita import Agent, CatalogSummary, SQLiteSource
-from daita.adapters.models import SourceRegistration
 from daita.catalog import (
     CatalogSearchRequest,
     CatalogSync,
@@ -19,6 +18,7 @@ from daita.catalog import (
 )
 from daita.llm.models import FinishReason, ModelProfile, ModelResponse
 from daita.llm.providers.mock import MockModelProvider
+from daita.sources.models import SourceRegistration
 from daita.storage.sqlite import SQLiteStateStore
 from tests.support.workspace import workspace_for
 

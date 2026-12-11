@@ -16,9 +16,6 @@ from dataclasses import dataclass, replace
 from typing import cast
 
 from .._json import FrozenJsonObject
-from ..adapters.models import SourceRegistration
-from ..adapters.protocols import ResourceSource
-from ..adapters.registry import SourceConnectForm, SourceType, SourceTypeRegistry
 from ..capabilities import (
     AccessMode,
     Capability,
@@ -39,6 +36,9 @@ from ..llm.models import ModelSensitivity, ToolCall
 from ..loop.models import USER_ORIGINS, RunInput
 from ..loop.session import RunSession
 from ..security import SecretProvider, SecretReference, looks_like_secret
+from ..sources.models import SourceRegistration
+from ..sources.protocols import ResourceSource
+from ..sources.registry import SourceConnectForm, SourceType, SourceTypeRegistry
 
 SOURCE_CONNECT_DOMAIN_OWNER_ID = "source_connect"
 SOURCE_CONNECT_CAPABILITY_ID = "source.connect"

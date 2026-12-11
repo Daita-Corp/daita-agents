@@ -14,7 +14,6 @@ import pytest
 import daita
 from daita import Agent, LocalFileAccess, LocalWorkspace, SQLiteSource
 from daita.adapters.local_workspace import LocalWorkspaceBackend
-from daita.adapters.models import SourceRegistration
 from daita.domains.data import (
     FILE_SEARCH_EXECUTOR_ID,
     PATH_QUERY_EXECUTOR_ID,
@@ -40,6 +39,7 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.models import SourceRegistration
 
 
 def _profile(provider: MockModelProvider) -> ModelProfile:

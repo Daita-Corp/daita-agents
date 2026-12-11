@@ -17,9 +17,9 @@ import pytest
 
 from daita import PostgreSQLReadLimits
 from daita._json import canonical_json
-from daita.adapters import postgresql_query as module
-from daita.adapters.models import SourceRegistration
 from daita.security import EmptySecretProvider
+from daita.sources.models import SourceRegistration
+from daita.sources.types.postgresql import postgresql_query as module
 from daita.storage.sqlite_records import SourceReadMode, SourceReadScope
 from tests.support.checked_read import checked_read
 from tests.support.job_benchmarks import p95_bootstrap_interval
@@ -179,7 +179,7 @@ async def test_postgresql_transport_component_campaign(monkeypatch):
     print(f"Injected transport report: {path}")
 
     if campaign != "baseline":
-        from daita.adapters import postgresql as source_module
+        from daita.sources.types.postgresql import postgresql as source_module
         from tests.data.postgresql._query_support import _Pool
 
         pools = []

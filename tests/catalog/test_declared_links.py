@@ -13,7 +13,6 @@ import pytest
 
 import daita.storage.sql as sql_storage
 from daita import Agent, FolderSource, SQLiteSource
-from daita.adapters.models import SourceRegistration
 from daita.catalog import (
     CatalogLinkStaleReason,
     CatalogResourceNotFoundError,
@@ -26,6 +25,7 @@ from daita.catalog.models import ResourceKind
 from daita.llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.models import SourceRegistration
 from tests.catalog._schema_support import (
     _mapping,
     _mapping_sequence,

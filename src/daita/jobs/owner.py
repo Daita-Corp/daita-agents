@@ -10,7 +10,6 @@ from hashlib import sha256
 from typing import Protocol
 
 from .._json import canonical_json
-from ..adapters.models import SourceRegistration
 from ..capabilities import RecoveryKind, ToolRecovery
 from ..distribution.models import (
     Delivery,
@@ -24,6 +23,7 @@ from ..distribution.owner import construct_logical_delivery, conversation_inbox_
 from ..llm.models import ModelSensitivity
 from ..routines.owner import RoutineError, _resolve_sources
 from ..scope import ScopeRefs
+from ..sources.models import SourceRegistration
 from ..storage.errors import JobStoreConflictError
 from ..storage.sqlite_records import EffectReceipt
 from .models import (

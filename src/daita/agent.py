@@ -20,17 +20,6 @@ from .adapters.mcp import (
     MCPServerInspection,
     MCPToolSelection,
 )
-from .adapters.models import LinkCheck, SourceHealth, SourceRegistration
-from .adapters.postgresql import (
-    PostgreSQLProbeResult,
-    PostgreSQLSourceError,
-)
-from .adapters.postgresql_query import PostgreSQLReadDiagnostics
-from .adapters.postgresql_write import RelationalWriteReadiness
-from .adapters.protocols import (
-    ResourceAdapterError as SourceRefreshError,
-    ResourceSource,
-)
 from .artifacts.bytes import ArtifactByteStorage
 from .artifacts.models import (
     MAX_ARTIFACTS_PER_AGENT,
@@ -92,6 +81,17 @@ from .semantics import (
     SemanticKind,
 )
 from .skills import Skill, SkillSummary
+from .sources.models import LinkCheck, SourceHealth, SourceRegistration
+from .sources.protocols import (
+    ResourceAdapterError as SourceRefreshError,
+    ResourceSource,
+)
+from .sources.types.postgresql.postgresql import (
+    PostgreSQLProbeResult,
+    PostgreSQLSourceError,
+)
+from .sources.types.postgresql.postgresql_query import PostgreSQLReadDiagnostics
+from .sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from .storage.advisory import AdvisoryStorage
 from .storage.protocols import StateStore
 from .storage.sqlite_records import (
