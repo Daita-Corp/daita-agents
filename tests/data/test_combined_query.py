@@ -57,6 +57,7 @@ from daita.llm.models import (
 )
 from daita.llm.providers.mock import MockModelProvider
 from daita.loop.models import RunInput
+from daita.sources.backends import SourceBackend
 from daita.sources.models import (
     DiscoveryRequest,
     ResourceRef,
@@ -948,7 +949,9 @@ class _TargetsBackend:
 def _targets_type() -> SourceType:
     backend = _TargetsBackend()
 
-    def backends(context: SourceBackendContext) -> Mapping[SourceOperation, object]:
+    def backends(
+        context: SourceBackendContext,
+    ) -> Mapping[SourceOperation, SourceBackend]:
         del context
         return {SourceOperation.SQL_READ: backend}
 

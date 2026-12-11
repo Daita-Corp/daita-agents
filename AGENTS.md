@@ -319,12 +319,13 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
    through `AgentConfig.source_types`. Keep type-specific logic in the type's
    package; shared code should dispatch through the registry. Import drivers
    only inside the type's modules, at first use (invariant 11).
-2. Implement `reconcile`: one INVENTORY batch listing every resource up to
-   `max_inventory`, then DETAIL batches within the `DiscoveryRequest` budgets,
-   marking what a budget cuts `truncated` rather than failing on size.
-   `DiscoveryRequest.fill` keeps every detailed `previous` entry that is still
-   listed and describes up to `max_resources` that lack detail. Implement
-   `health()` (`SourceHealth`).
+2. Subclass `DiscoveryAdapter` (`sources/discovery.py`) and write `_discover`:
+   one INVENTORY batch listing every resource up to `max_inventory`, then the
+   DETAIL batch within the `DiscoveryRequest` budgets, marking what a budget cuts
+   `truncated` rather than failing on size. `plan_detail` chooses what to
+   describe (including `fill` and scoped passes), `detailed_entry` builds each
+   described entry and `references` each foreign key. Write `health()` and
+   `_release()`.
 3. For catalog freshness, implement `CHANGE_PROBE` and declare `SourceFreshness`.
    A probe is one bounded read-only statement (or one stat walk) whose tokens
    move exactly with what `reconcile` would record, not with rows or
@@ -334,8 +335,11 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
 4. Reads go through the read policy (`validate_read` in
    `domains/data/sql/read_validation.py`) before source I/O (invariant 4). A new
    SQL dialect needs its rules there.
-5. Run the shared contract checks in `tests/support/source_contract.py` for the
-   operations the type declares, plus one public end-to-end test.
+5. Give each declared operation a backend with that operation's protocol
+   (`sources/backends.py`; checked when an agent is composed). Run
+   `assert_source_type(source_type, factory)` from `daita.sources.testing`: the
+   factory seeds the standard dataset, and every declared operation must pass its
+   contract. Add one public end-to-end test.
 
 ### Add a model provider
 1. Implement `ManagedModelProvider` under `src/daita/llm/providers/`, delegating
@@ -601,6 +605,8 @@ what protects the user in its place.
 | `src/daita/scope.py` | effective source scope: admitted sources, tables and display names |
 | `src/daita/sources/registry.py` | source type registry and built-in source types |
 | `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
+| `src/daita/sources/backends.py`, `discovery.py` | backend protocol per operation; discovery adapter base and helpers |
+| `src/daita/sources/testing.py` | shipped conformance kit: `assert_source_type`, standard dataset, in-memory type |
 | `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL is the only writable type) |
 | `src/daita/sources/types/folder/` | folder source type: attached and session folders |
 | `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |

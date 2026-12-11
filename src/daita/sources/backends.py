@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from .protocols import ChangeProbeBackend
 from .registry import SourceOperation
@@ -138,7 +138,8 @@ class PathPatternReadBackend(Protocol):
 
 @runtime_checkable
 class FetchBackend(Protocol):
-    async def fetch(self, request: object) -> SourceFileResult: ...
+    # Each type takes its own request type.
+    async def fetch(self, request: Any) -> SourceFileResult: ...
 
 
 @runtime_checkable

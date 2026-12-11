@@ -297,10 +297,15 @@ checks that the PostgreSQL change probe moves for every structural change a revi
 stores and for grants, revokes and role membership as the probing role, stays still for
 rows and statistics, and times the probe at 1,500 tables. Run it with
 `pytest tests/live/data/test_change_probe.py -s`. A new source type that declares
-`CHANGE_PROBE` uses `assert_change_detection_contract` in `tests/support/source_contract.py`:
-it takes the probe, a list of scripted mutations (each says which scopes must move) and a
-function that reads the catalog's revisions per scope, and fails if tokens differ on an
-unchanged source or if the catalog changed where the probe stayed still.
+`CHANGE_PROBE` passes it through `assert_source_type` in `daita.sources.testing`, with
+scripted mutations in its fixture (each says which scopes must move);
+`assert_change_detection_contract` there runs the same check alone. It fails if tokens
+differ on an unchanged source or if the catalog changed where the probe stayed still.
+
+`tests/data/test_source_kit.py` runs `assert_source_type` offline for SQLite, folder,
+HTTP (against a loopback server) and the in-memory type. PostgreSQL runs it in
+`tests/live/data/test_source_contract.py` behind `DAITA_RUN_POSTGRES_FIXTURE=1`, seeding
+the standard dataset in its own schema of the read fixture as the fixture's admin.
 
 The scheduled-write case (`tests/live/routines/test_scheduled_write.py`) runs a
 real model's one-time routine in a real host while no client watches: the run
