@@ -59,6 +59,7 @@ def test_tool_projection_and_approval_document():
     )
     assert details.table is not None
     assert details.table.recorded_rows == 1
+    assert details.table.rows
     document, reviewable = approval_review_document(
         tool_name="tool",
         capability_id="cap",
@@ -81,6 +82,24 @@ def test_tool_projection_and_approval_document():
         capability_id="cap",
         arguments_text=None,
     ) == (None, False)
+
+
+def test_failed_tool_card_shows_the_tool_error():
+    failed = project_tool_details(
+        ToolCall(id="c2", name="data_query", arguments={"sql": "SELECT 1"}),
+        ToolResultBlock(
+            call_id="c2",
+            output={
+                "error": {
+                    "code": "postgresql_connect_failed",
+                    "message": "orders-db refused the connection",
+                }
+            },
+            is_error=True,
+        ),
+    )
+    assert "orders-db refused the connection" in failed.summary
+    assert "tool_failed" not in failed.summary
 
 
 @pytest.mark.tui_driven
