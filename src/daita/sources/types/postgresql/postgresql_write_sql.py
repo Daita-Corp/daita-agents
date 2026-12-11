@@ -13,23 +13,20 @@ from typing import Any
 
 from ...._json import canonical_json
 from ....catalog.models import ResourceKind, catalog_resource_id
-from ....domains.data.sql.analysis import (
-    _load_sqlglot,
-    analyze_postgresql_write,
-    stash_escape_strings,
-)
+from ....domains.data.sql.analysis import _load_sqlglot, parsed_analysis
 from ....domains.data.sql.contracts import (
     SqlAnalysis,
     SqlAnalysisError,
     SqlValidationIssue,
     WriteFacts,
 )
-from ....domains.data.sql.read_validation import (
+from ....domains.data.sql.read_validation import resource_id_in_scope
+from ...dialects.postgresql import (
+    POSTGRESQL,
     check_postgresql_relation,
     fold_postgresql,
-    function_issues,
     postgresql_function_lookups,
-    resource_id_in_scope,
+    stash_escape_strings,
 )
 
 WRITE_MAX_BYTES = 64 * 1_024
@@ -91,17 +88,17 @@ def describe_write(
     """Parse for early errors, before any source I/O, and report the write's facts."""
 
     try:
-        analysis, root = analyze_postgresql_write(sql)
+        analysis, root = parsed_analysis(sql, POSTGRESQL)
     except SqlAnalysisError as error:
         return (SqlValidationIssue(error.code, str(error)),)
-    _, exp = _load_sqlglot("postgresql")
+    _, exp = _load_sqlglot(POSTGRESQL)
     try:
         shape = _statement_shape(root, analysis, exp)
         full_name, resource_id = _target_identity(shape.table, source_id, schemas, exp)
     except _Refused as error:
         return (error.issue,)
 
-    issues = list(function_issues(analysis, "postgresql"))
+    issues = list(POSTGRESQL.function_issues(analysis))
     size = len(
         canonical_json(
             {"sql": analysis.canonical_sql, "parameters": parameters}
@@ -354,8 +351,8 @@ def _target_identity(
 def _parsed(sql: str) -> tuple[SqlAnalysis, _Shape, Any]:
     """Text that already passed ``describe_write``, parsed for building from."""
 
-    analysis, root = analyze_postgresql_write(sql)
-    _, exp = _load_sqlglot("postgresql")
+    analysis, root = parsed_analysis(sql, POSTGRESQL)
+    _, exp = _load_sqlglot(POSTGRESQL)
     return analysis, _statement_shape(root, analysis, exp), exp
 
 

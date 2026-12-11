@@ -5244,7 +5244,7 @@ class EmbeddedAgent:
         access = await self._data_view.source_read_access(agent_id, (source_id,))
         read = checked_key_read(
             endpoint,
-            source_type.sql_dialect if source_type and sql_backend else None,
+            source_type.dialect if source_type and sql_backend else None,
             access=access.get(source_id, frozenset()),
             schemas=await self._data_view.source_schemas(agent_id, source_id),
         )

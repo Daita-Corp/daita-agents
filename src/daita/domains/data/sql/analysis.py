@@ -1,22 +1,22 @@
-"""Parse SQLite and PostgreSQL statements into provider-neutral analysis records."""
+"""Parse SQL into provider-neutral analysis records, asking the dialect what differs."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...._installation import repair_guidance
 from .contracts import (
-    MAX_SQL_CHARACTERS,
     SqlAnalysis,
     SqlAnalysisError,
     SqlTableReference,
-    _dialect_identifier_key,
-    _SqlDialect,
     normalize_sql,
 )
+
+if TYPE_CHECKING:
+    from ....sources.dialects import SqlDialect
 
 _LOGGER = logging.getLogger("daita.data")
 _SQL_CALL_PREFIX = re.compile(
@@ -41,22 +41,15 @@ _VOLATILE_CONTEXT_EXPRESSIONS = frozenset(
 )
 
 
-# Literals, quoted names and comments match whole, so only real parameters change.
-_POSTGRESQL_TOKENS = re.compile(
-    r"""
-    (?<![A-Za-z0-9_])[eE]'(?:[^'\\]|\\.|'')*'
-    | '(?:[^']|'')*'
-    | "(?:[^"]|"")*"
-    | --[^\n]*
-    | /\*.*?\*/
-    | \$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?\$(?P=tag)\$
-    | (?P<parameter>\$\d+)(?=[^\s\d])
-    """,
-    re.DOTALL | re.VERBOSE,
-)
+def sql_dialect(dialect: SqlDialect | str) -> SqlDialect:
+    """The dialect object; a configuration alias such as "sqlite" still works."""
+
+    from ....sources.dialects import resolve_dialect
+
+    return resolve_dialect(dialect)
 
 
-def _load_sqlglot(dialect: _SqlDialect = "sqlite") -> tuple[Any, Any]:
+def _load_sqlglot(dialect: SqlDialect | str = "sqlite") -> tuple[Any, Any]:
     try:
         import sqlglot
         from sqlglot import exp
@@ -64,14 +57,9 @@ def _load_sqlglot(dialect: _SqlDialect = "sqlite") -> tuple[Any, Any]:
         # Its warnings echo whole statements, which can hold literal values.
         logging.getLogger("sqlglot").setLevel(logging.ERROR)
     except ImportError as error:
-        if dialect == "postgresql":
-            raise ImportError(
-                "Daita's PostgreSQL SQL validation dependency is unavailable. "
-                f"{repair_guidance()}"
-            ) from error
         raise ImportError(
-            "Daita's SQLite SQL validation dependency is unavailable. "
-            f"{repair_guidance()}"
+            f"Daita's {sql_dialect(dialect).display_name} SQL validation "
+            f"dependency is unavailable. {repair_guidance()}"
         ) from error
     return sqlglot, exp
 
@@ -86,35 +74,34 @@ def _explain_prefix(sql: str) -> tuple[str, str] | None:
     return " ".join(match.group(1).upper().split()), match.group(2).strip()
 
 
+# Kept public exports; they name a dialect only to look it up.
 def analyze_sqlite_sql(sql: str) -> SqlAnalysis:
     """Parse SQLite SQL into immutable, source-independent semantic facts."""
 
-    return _analyze_sql(sql, dialect="sqlite")
+    return analyze_sql(sql, sql_dialect("sqlite"))
 
 
 def analyze_postgresql_sql(sql: str) -> SqlAnalysis:
     """Parse PostgreSQL SQL into immutable, source-independent semantic facts."""
 
-    return _analyze_sql(sql, dialect="postgresql")
+    return analyze_sql(sql, sql_dialect("postgresql"))
 
 
-def analyze_postgresql_write(sql: str) -> tuple[SqlAnalysis, Any]:
-    """Parse PostgreSQL SQL once; a write policy reads the tree as well as the facts."""
+def analyze_sql(sql: str, dialect: SqlDialect) -> SqlAnalysis:
+    """Parse SQL in ``dialect`` into immutable, source-independent semantic facts."""
 
-    return _parsed_analysis(sql, dialect="postgresql")
-
-
-def _analyze_sql(sql: str, *, dialect: _SqlDialect) -> SqlAnalysis:
-    return _parsed_analysis(sql, dialect=dialect)[0]
+    return parsed_analysis(sql, dialect)[0]
 
 
-def _parsed_analysis(sql: str, *, dialect: _SqlDialect) -> tuple[SqlAnalysis, Any]:
-    display_name = "PostgreSQL" if dialect == "postgresql" else "SQLite"
+def parsed_analysis(sql: str, dialect: SqlDialect) -> tuple[SqlAnalysis, Any]:
+    """Parse once; a write policy reads the tree as well as the facts."""
 
-    if isinstance(sql, str) and len(sql) > MAX_SQL_CHARACTERS:
+    display_name = dialect.display_name
+    limit = dialect.max_sql_characters
+    if isinstance(sql, str) and len(sql) > limit:
         raise SqlAnalysisError(
             "sql_too_large",
-            f"SQL must contain at most {MAX_SQL_CHARACTERS} characters.",
+            f"SQL must contain at most {limit} characters.",
         )
     normalized = normalize_sql(sql)
     if not normalized:
@@ -165,8 +152,9 @@ def _parsed_analysis(sql: str, *, dialect: _SqlDialect) -> tuple[SqlAnalysis, An
         exp,
         dialect=dialect,
     )
-    explicit_operators = _explicit_operators(root, exp, dialect=dialect)
-    attribute_names = _attribute_names(root, exp, dialect=dialect)
+    explicit_operators, attribute_names, written_calls = dialect.server_resolved(
+        root, exp, sqlglot, parse_sql
+    )
     mutation_types = _mutation_types(root, exp)
     read_roots = tuple(
         cls
@@ -205,10 +193,8 @@ def _parsed_analysis(sql: str, *, dialect: _SqlDialect) -> tuple[SqlAnalysis, An
         or not str(item.name).isdecimal()
         or int(item.name) < 1
     )
-    positional_parameter_count = (
-        max(parameter_ordinals, default=0)
-        if dialect == "postgresql"
-        else placeholder_count
+    positional_parameter_count = dialect.parameters.count(
+        placeholder_count, parameter_ordinals
     )
     analysis = SqlAnalysis(
         sql=normalized,
@@ -230,78 +216,17 @@ def _parsed_analysis(sql: str, *, dialect: _SqlDialect) -> tuple[SqlAnalysis, An
         table_function_names=table_functions,
         explicit_operator_names=explicit_operators,
         attribute_names=attribute_names,
-        written_call_names=(
-            _written_calls(sqlglot, parse_sql) if dialect == "postgresql" else ()
-        ),
+        written_call_names=written_calls,
     )
     return analysis, root
 
 
-def _parse_statements(sqlglot: Any, sql: str, *, dialect: _SqlDialect) -> list[Any]:
-    if dialect != "postgresql":
-        return sqlglot.parse(sql, read="sqlite")
-    # sqlglot reads the "$1,$" of "$1,$2" as a dollar-quote opener, though PostgreSQL's
-    # tags cannot start with a digit. Only the parser sees this spaced copy.
-    return sqlglot.parse(_POSTGRESQL_TOKENS.sub(_space_parameter, sql), read="postgres")
-
-
-def _space_parameter(match: re.Match[str]) -> str:
-    return match.group(0) + " " if match.group("parameter") else match.group(0)
-
-
-def _written_calls(sqlglot: Any, sql: str) -> tuple[str, ...]:
-    """Unqualified names written before "(", as the server will read them.
-
-    The tree cannot say: it renames some calls (ceiling is CEIL), hides others (mod is
-    an operator) and reads "LOWER"(1) as lower(1). A quoted name keeps its case. Names
-    that turn out not to be functions are harmless.
-    """
-
-    tokens = sqlglot.Dialect.get_or_raise("postgres").tokenize(
-        _POSTGRESQL_TOKENS.sub(_space_parameter, sql)
-    )
-    return tuple(
-        sorted(
-            {
-                (
-                    token.text
-                    if token.token_type is sqlglot.TokenType.IDENTIFIER
-                    else token.text.lower()
-                )[:256]
-                for before, token, after in zip(
-                    (None, *tokens), tokens, tokens[1:], strict=False
-                )
-                if token.token_type
-                in (sqlglot.TokenType.VAR, sqlglot.TokenType.IDENTIFIER)
-                and after.token_type is sqlglot.TokenType.L_PAREN
-                and (before is None or before.token_type is not sqlglot.TokenType.DOT)
-            }
-        )
-    )
-
-
-def stash_escape_strings(sql: str) -> tuple[str, dict[str, str]]:
-    """Swap each E'...' for a plain placeholder a tree can render unharmed.
-
-    sqlglot decodes E'\\\\' to one backslash and renders it unescaped, which closes the
-    string early and turns its remainder into SQL.
-    """
-
-    stashed: dict[str, str] = {}
-
-    def stash(match: re.Match[str]) -> str:
-        text = match.group(0)
-        if text[0] not in "eE" or text[1] != "'":
-            return text
-        placeholder = f"'__daita_escape_string_{len(stashed)}__'"
-        stashed[placeholder] = text
-        return placeholder
-
-    return _POSTGRESQL_TOKENS.sub(stash, sql), stashed
+def _parse_statements(sqlglot: Any, sql: str, *, dialect: SqlDialect) -> list[Any]:
+    return sqlglot.parse(dialect.prepare_parse(sql), read=dialect.sqlglot_name)
 
 
 def _parse_refusal(
-    error: Exception, sql: str, dialect: _SqlDialect, display_name: str
+    error: Exception, sql: str, dialect: SqlDialect, display_name: str
 ) -> SqlAnalysisError:
     """Refuse unparseable SQL with its position; it is never run raw."""
 
@@ -311,7 +236,7 @@ def _parse_refusal(
     # literal values; the statement itself stays in the run's transcript.
     _LOGGER.info(
         "sql_parse_refused dialect=%s line=%s column=%s fingerprint=sha256:%s",
-        dialect,
+        dialect.name,
         line,
         column,
         hashlib.sha256(sql.encode("utf-8")).hexdigest(),
@@ -329,7 +254,7 @@ def _table_references(
     exp: Any,
     cte_table_ids: set[int],
     *,
-    dialect: _SqlDialect,
+    dialect: SqlDialect,
 ) -> tuple[SqlTableReference, ...]:
     references: list[SqlTableReference] = []
     seen: set[tuple[tuple[str, ...], str | None, bool]] = set()
@@ -355,23 +280,14 @@ def _table_references(
         # Preserve each component's quote semantics while deduplicating so one
         # scoped table can never hide another case-distinct table reference.
         qualified_key = tuple(
-            _dialect_identifier_key(name, dialect=dialect, quoted=quoted)
-            for name, quoted in part_records
+            dialect.reference_key(name, quoted) for name, quoted in part_records
         )
         alias_node = table.args.get("alias")
         alias_identifier = getattr(alias_node, "this", None)
         alias_quoted = bool(getattr(alias_identifier, "args", {}).get("quoted", False))
         key = (
             qualified_key,
-            (
-                _dialect_identifier_key(
-                    alias,
-                    dialect=dialect,
-                    quoted=alias_quoted,
-                )
-                if alias
-                else None
-            ),
+            dialect.reference_key(alias, alias_quoted) if alias else None,
             is_cte,
         )
         if key in seen:
@@ -402,7 +318,7 @@ def _cte_table_ids(
     root: Any,
     exp: Any,
     *,
-    dialect: _SqlDialect,
+    dialect: SqlDialect,
 ) -> set[int]:
     """Resolve which table nodes name CTEs, using sqlglot's lexical scopes."""
 
@@ -431,7 +347,7 @@ def _is_visible_cte_reference(
     table: Any,
     exp: Any,
     *,
-    dialect: _SqlDialect,
+    dialect: SqlDialect,
 ) -> bool:
     name = str(table.name or "").strip()
     # A CTE reference is one unqualified identifier.  ``schema.name`` always
@@ -439,10 +355,8 @@ def _is_visible_cte_reference(
     if not name or len(_table_identifier_parts(table)) != 1:
         return False
     identifier = table.this
-    table_key = _dialect_identifier_key(
-        name,
-        dialect=dialect,
-        quoted=bool(getattr(identifier, "args", {}).get("quoted", False)),
+    table_key = dialect.reference_key(
+        name, bool(getattr(identifier, "args", {}).get("quoted", False))
     )
     ancestor = table.parent
     while ancestor is not None:
@@ -476,13 +390,12 @@ def _is_ancestor(candidate: Any, node: Any) -> bool:
     return False
 
 
-def _cte_key(cte: Any, *, dialect: _SqlDialect) -> str:
+def _cte_key(cte: Any, *, dialect: SqlDialect) -> str:
     alias = cte.args.get("alias")
     identifier = getattr(alias, "this", None)
-    return _dialect_identifier_key(
+    return dialect.reference_key(
         str(cte.alias_or_name),
-        dialect=dialect,
-        quoted=bool(getattr(identifier, "args", {}).get("quoted", False)),
+        bool(getattr(identifier, "args", {}).get("quoted", False)),
     )
 
 
@@ -490,7 +403,7 @@ def _function_facts(
     root: Any,
     exp: Any,
     *,
-    dialect: _SqlDialect,
+    dialect: SqlDialect,
 ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     functions: set[str] = set()
     unresolved: set[str] = set()
@@ -510,15 +423,7 @@ def _function_facts(
         if namespace is not None:
             name = f"{namespace.upper()[:128]}.{name}"[:256]
         functions.add(name)
-        if dialect == "postgresql":
-            # An explicit namespace other than pg_catalog is never admitted, and
-            # a quoted name keeps its case, which the lookup's folded name would miss.
-            if (namespace is not None and not name.startswith("PG_CATALOG.")) or (
-                isinstance(function.this, exp.Identifier)
-                and bool(function.this.args.get("quoted", False))
-            ):
-                unresolved.add(name)
-        elif is_anonymous:
+        if dialect.unresolved_function(function, name, namespace, is_anonymous, exp):
             unresolved.add(name)
         if _is_table_function(function, exp):
             table_functions.add(name)
@@ -532,7 +437,7 @@ def _function_facts(
 def _rendered_callable_name(
     function: Any,
     *,
-    dialect: _SqlDialect,
+    dialect: SqlDialect,
     is_anonymous: bool,
 ) -> str | None:
     """Return the callable identity emitted by the selected SQL generator."""
@@ -540,12 +445,7 @@ def _rendered_callable_name(
     if is_anonymous:
         name = str(function.name or "").strip()
         return name or type(function).__name__
-    rendered = str(
-        function.sql(
-            dialect="postgres" if dialect == "postgresql" else "sqlite",
-            pretty=False,
-        )
-    ).strip()
+    rendered = str(function.sql(dialect=dialect.sqlglot_name, pretty=False)).strip()
     match = _SQL_CALL_PREFIX.match(rendered)
     if match is not None:
         name = match.group(1).upper()
@@ -582,62 +482,6 @@ def _function_namespace(function: Any, exp: Any) -> str | None:
     if bool(namespace.args.get("quoted", False)) and value != "pg_catalog":
         return f"quoted:{value}"
     return value
-
-
-def _explicit_operators(
-    root: Any,
-    exp: Any,
-    *,
-    dialect: _SqlDialect,
-) -> tuple[str, ...]:
-    operator_type = getattr(exp, "Operator", None)
-    if dialect != "postgresql" or operator_type is None:
-        return ()
-    return tuple(
-        sorted(
-            {
-                str(operator.args.get("operator") or "invalid").upper()[:256]
-                for operator in root.find_all(operator_type)
-            }
-        )
-    )
-
-
-def _attribute_names(
-    root: Any,
-    exp: Any,
-    *,
-    dialect: _SqlDialect,
-) -> tuple[str, ...]:
-    """Names read as ``x.name`` or ``(x).name``, in server spelling.
-
-    PostgreSQL resolves either form to ``name(x)`` when no such column exists,
-    so what parses as a column can be a function call.
-    """
-
-    if dialect != "postgresql":
-        return ()
-    identifiers = (
-        *(
-            column.this
-            for column in root.find_all(exp.Column)
-            if str(column.table or "").strip()
-        ),
-        *(dot.expression for dot in root.find_all(exp.Dot)),
-    )
-    return tuple(
-        sorted(
-            {
-                (
-                    str(item.name)
-                    if item.args.get("quoted", False)
-                    else str(item.name).lower()
-                )[:256]
-                for item in identifiers
-                if isinstance(item, exp.Identifier) and str(item.name).strip()
-            }
-        )
-    )
 
 
 def _is_table_function(function: Any, exp: Any) -> bool:

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from ..config import HostCapacityLimits, PostgreSQLReadLimits
 from ..security import SecretProvider, SecretReference
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from ..domains.data.catalog import CatalogDataView
     from ..observation import AgentObserver
     from .backends import SourceBackend
+    from .dialects import SqlDialect
 
 
 class SourceOperation(str, Enum):
@@ -163,6 +164,7 @@ class SourceType:
     from_registration: SourceReconstructor
     credential_fields: tuple[str, ...] = ()
     read_capacity: Callable[[HostCapacityLimits], int] = _one_read
+    # A built-in dialect's name; kept as an alias of ``dialect``.
     sql_dialect: str | None = None
     operations: frozenset[SourceOperation] = field(default_factory=frozenset)
     create_backends: BackendFactory = _no_backends
@@ -174,6 +176,8 @@ class SourceType:
     # How an agent may connect one of these from a request; None means only a
     # person can attach it, through the CLI, TUI or Python.
     connect: SourceConnectForm | None = None
+    # The SQL rules the read policy applies; None for a type without SQL.
+    dialect: SqlDialect | None = None
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -197,6 +201,20 @@ class SourceType:
             not isinstance(self.sql_dialect, str) or not self.sql_dialect
         ):
             raise ValueError("source type sql_dialect must be non-empty text or None")
+        if self.dialect is not None or self.sql_dialect is not None:
+            from .dialects import SQL_DIALECTS, SqlDialect
+
+            if self.dialect is None:
+                # An unknown name stays unresolved; the registry refuses it.
+                object.__setattr__(
+                    self, "dialect", SQL_DIALECTS.get(cast(str, self.sql_dialect))
+                )
+            elif not isinstance(self.dialect, SqlDialect):
+                raise TypeError("source type dialect must be a SqlDialect or None")
+            elif self.sql_dialect not in (None, self.dialect.name):
+                raise ValueError("source type sql_dialect must name its dialect")
+            else:
+                object.__setattr__(self, "sql_dialect", self.dialect.name)
         if operations & _SQL_OPERATIONS and self.sql_dialect is None:
             raise ValueError("source type SQL operations require an sql_dialect")
         object.__setattr__(self, "operations", operations)
@@ -253,13 +271,8 @@ class SourceTypeRegistry:
             raise ValueError(
                 f"source type {source_type.adapter_id} is already registered"
             )
-        from ..domains.data.sql import SQL_READ_DIALECTS
-
         # An SQL type the read policy cannot check would be offered SQL and refused.
-        if (
-            source_type.sql_dialect is not None
-            and source_type.sql_dialect not in SQL_READ_DIALECTS
-        ):
+        if source_type.sql_dialect is not None and source_type.dialect is None:
             raise ValueError(
                 f"source type {source_type.adapter_id} uses unsupported SQL "
                 f"dialect {source_type.sql_dialect}"
@@ -366,6 +379,7 @@ def _http_operations(
 
 
 def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
+    from .dialects import DUCKDB, POSTGRESQL, SQLITE
     from .types.folder.folder import folder_source_from_registration
     from .types.http.http import (
         HTTP_CONNECT_FORM,
@@ -384,7 +398,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
             adapter_id="sqlite",
             label="SQLite",
             from_registration=sqlite_source_from_registration,
-            sql_dialect="sqlite",
+            dialect=SQLITE,
             operations=frozenset(
                 {
                     SourceOperation.SQL_READ,
@@ -402,7 +416,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
             from_registration=postgresql_source_from_registration,
             credential_fields=("credential_ref",),
             read_capacity=_postgresql_read_capacity,
-            sql_dialect="postgresql",
+            dialect=POSTGRESQL,
             operations=frozenset(
                 {
                     SourceOperation.SQL_READ,
@@ -423,7 +437,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                     label="Folder",
                     from_registration=folder_source_from_registration,
                     read_capacity=_folder_read_capacity,
-                    sql_dialect="duckdb",
+                    dialect=DUCKDB,
                     operations=frozenset(
                         {
                             SourceOperation.SQL_READ,
@@ -444,7 +458,7 @@ def _builtin_source_types(local_files: bool) -> tuple[SourceType, ...]:
                     from_registration=http_source_from_registration,
                     credential_fields=("credential_ref",),
                     read_capacity=_folder_read_capacity,
-                    sql_dialect="duckdb",
+                    dialect=DUCKDB,
                     operations=frozenset(
                         {
                             SourceOperation.SQL_READ,

@@ -10,7 +10,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 from ..._json import FrozenJsonObject, canonical_json
 from ...adapters.local_documents import (
@@ -82,7 +82,6 @@ from .source_files import (
 from .sql import (
     MAX_SQL_CHARACTERS,
     MAX_SQL_PARAMETERS,
-    SQL_READ_DIALECTS,
     CheckedRead,
     WritePreview,
     checked_reads,
@@ -96,6 +95,9 @@ from .sql.query_checks import (
     empty_result_warning,
     fan_out_warnings,
 )
+
+if TYPE_CHECKING:
+    from ...sources.dialects import SqlDialect
 
 DATA_QUERY_EXECUTOR_ID = "data.query.executor"
 DATA_QUERY_COMBINED_EXECUTOR_ID = "data.query_combined.executor"
@@ -698,7 +700,12 @@ class DataQueryExecutor:
     ) -> tuple[str, ...]:
         """Advisory warnings for one successful read; never raises, never blocks it."""
 
-        if adapter_id not in SQL_READ_DIALECTS:
+        from ...sources.dialects import SQL_DIALECTS
+
+        # shortcut: a built-in SQL type's adapter id names its dialect, so only
+        # SQLite and PostgreSQL get advice; pass the type's dialect for custom types.
+        dialect = SQL_DIALECTS.get(adapter_id)
+        if dialect is None:
             return ()
         advice_deadline = min(self._clock() + DATA_QUERY_ADVICE_SECONDS, deadline)
         warnings: list[str] = []
@@ -711,7 +718,7 @@ class DataQueryExecutor:
                     warnings.extend(
                         await check(
                             backend,
-                            adapter_id,
+                            dialect,
                             source_id,
                             read,
                             result,
@@ -725,7 +732,7 @@ class DataQueryExecutor:
     async def _join_advice(
         self,
         backend: SqlReadBackend,
-        adapter_id: str,
+        dialect: SqlDialect,
         source_id: str,
         read: CheckedRead,
         result: SqlReadResult,
@@ -760,14 +767,16 @@ class DataQueryExecutor:
                 ]
                 keys[name] = [list(key) for key in found if key]
         return (
-            *fan_out_warnings(sql, adapter_id, keys),
-            *duplicate_key_warnings(sql, adapter_id, keys, result.columns, rows),
+            *fan_out_warnings(sql, dialect.sqlglot_name, keys),
+            *duplicate_key_warnings(
+                sql, dialect.sqlglot_name, keys, result.columns, rows
+            ),
         )
 
     async def _empty_advice(
         self,
         backend: SqlReadBackend,
-        adapter_id: str,
+        dialect: SqlDialect,
         source_id: str,
         read: CheckedRead,
         result: SqlReadResult,
@@ -782,7 +791,7 @@ class DataQueryExecutor:
             )
         ):
             return ()
-        probe = empty_result_probe(read.canonical_sql, adapter_id)
+        probe = empty_result_probe(read.canonical_sql, dialect.sqlglot_name)
         if probe is None:
             return ()
         kind, derived = probe
@@ -794,7 +803,7 @@ class DataQueryExecutor:
         allowed = read.allowed_resource_ids
         checked = validate_read(
             derived,
-            dialect=cast(Any, adapter_id),
+            dialect=dialect,
             source_id=source_id,
             allowed_resource_ids=None if allowed is None else frozenset(allowed),
             schemas=schemas,
@@ -1716,11 +1725,13 @@ def _query_declarations(
         raise ValueError("data_query file outputs require their export capability")
     # A save keeps a result in this run's scratchpad, which needs a local home.
     save_as: dict[str, object] = {"save_as": SAVE_AS_RULE} if scratchpad else {}
+    from ...sources.dialects import parameter_hints
+
     sql_rule = {"type": "string", "minLength": 1, "maxLength": MAX_SQL_CHARACTERS}
     parameters_rule = {
         "type": "array",
         "maxItems": MAX_SQL_PARAMETERS,
-        "description": "SQLite ? values follow SQL occurrence order; PostgreSQL $1, $2, ... by index. Verify filter bindings.",
+        "description": f"{parameter_hints()}. Verify filter bindings.",
     }
     capability = Capability(
         id=DATA_QUERY_CAPABILITY_ID,

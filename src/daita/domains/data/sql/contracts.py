@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
 
 from ...._json import FrozenJsonObject, canonical_json
 from ....storage.sqlite_records import (
@@ -13,7 +12,6 @@ from ....storage.sqlite_records import (
     SourceReadScope,
 )
 
-_SqlDialect = Literal["sqlite", "postgresql"]
 _MAX_VALIDATION_ISSUE_DETAILS_CHARACTERS = 1_536
 MAX_SQL_CHARACTERS = 65_536
 MAX_SQL_PARAMETERS = 128
@@ -37,20 +35,6 @@ def sqlite_identifier_key(value: str) -> str:
     """Match SQLite identifier case without folding distinct Unicode names."""
 
     return value.strip().strip('"`[]').translate(_ASCII_IDENTIFIER_CASE_TRANSLATION)
-
-
-def _dialect_identifier_key(
-    value: str,
-    *,
-    dialect: _SqlDialect,
-    quoted: bool = False,
-) -> str:
-    normalized = value.strip().strip('"`[]')
-    if dialect == "postgresql" and quoted:
-        return f"quoted:{normalized}"
-    if dialect == "postgresql":
-        return normalized.translate(_ASCII_IDENTIFIER_CASE_TRANSLATION)
-    return _identifier_key(normalized)
 
 
 def _short_identifier(value: str) -> str:

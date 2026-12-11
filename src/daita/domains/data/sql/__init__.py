@@ -31,7 +31,17 @@ from .duckdb_read import (
     ValidatedDuckDBRead,
     validate_duckdb_read,
 )
-from .read_validation import SQL_READ_DIALECTS, resource_id_in_scope, validate_read
+from .read_validation import resource_id_in_scope, validate_read
+
+
+def __getattr__(name: str) -> object:
+    # The dialect names live with the dialects, loaded on first use.
+    if name == "SQL_READ_DIALECTS":
+        from ....sources.dialects import SQL_DIALECTS
+
+        return frozenset(SQL_DIALECTS)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "CheckedRead",
