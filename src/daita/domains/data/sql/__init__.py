@@ -34,7 +34,7 @@ from .duckdb_read import (
 from .read_validation import resource_id_in_scope, validate_read
 
 
-def __getattr__(name: str) -> object:
+def __getattr__(name: str) -> frozenset[str]:
     # The dialect names live with the dialects, loaded on first use.
     if name == "SQL_READ_DIALECTS":
         from ....sources.dialects import SQL_DIALECTS

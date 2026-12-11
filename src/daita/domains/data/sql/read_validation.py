@@ -25,6 +25,20 @@ from .contracts import (
 if TYPE_CHECKING:
     from ....sources.dialects import SqlDialect
 
+# Names this module used to define; they live with the PostgreSQL dialect now.
+_MOVED = frozenset(
+    {"check_postgresql_relation", "fold_postgresql", "postgresql_function_lookups"}
+)
+
+
+def __getattr__(name: str) -> object:
+    if name in _MOVED:
+        from ....sources.dialects import postgresql
+
+        return getattr(postgresql, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 _MAX_ISSUES = 32
 MAX_ISSUE_CANDIDATES = 8
 
@@ -137,6 +151,15 @@ def function_issues(
     """The dialect's refusals of the functions and operators a statement calls."""
 
     return sql_dialect(dialect).function_issues(analysis)
+
+
+def parameter_issues(
+    analysis: SqlAnalysis, parameters: Sequence[object], dialect: SqlDialect | str
+) -> tuple[SqlValidationIssue, ...]:
+    """The dialect's checks of the supplied values against the placeholders."""
+
+    dialect = sql_dialect(dialect)
+    return dialect.parameters.issues(analysis, parameters, dialect.display_name)
 
 
 def function_not_allowed(refused: tuple[str, ...]) -> tuple[SqlValidationIssue, ...]:

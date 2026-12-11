@@ -87,6 +87,14 @@ class SqlDialect:
                 raise ValueError(f"SQL dialect {field_name} must be non-empty text")
         if not isinstance(self.max_sql_characters, int) or self.max_sql_characters < 1:
             raise ValueError("SQL dialect max_sql_characters must be positive")
+        # Code builds SQL from these names unquoted.
+        if not isinstance(self.fixed_relations, tuple) or any(
+            not isinstance(name, str) or not name.isidentifier()
+            for name in self.fixed_relations
+        ):
+            raise ValueError("SQL dialect fixed_relations must be plain identifiers")
+        if not isinstance(self.allow_explain, bool):
+            raise TypeError("SQL dialect allow_explain must be a boolean")
         if not isinstance(self.parameters, ParameterStyle):
             raise TypeError("SQL dialect parameters must be a ParameterStyle")
 

@@ -119,6 +119,9 @@ def _checked(
             for item in (
                 getattr(errors, "ParseError", None),
                 getattr(errors, "TokenError", None),
+                # sqlglot raises ValueError for some malformed statements, such
+                # as a bare GRANT.
+                ValueError,
             )
             if isinstance(item, type)
         )
@@ -204,6 +207,9 @@ def _checked(
     references = dict.fromkeys(names, 0)
     try:
         scopes = tuple(traverse_scope(expression))
+        # Sources resolve lazily, and a repeated alias fails only then.
+        for scope in scopes:
+            _ = scope.selected_sources
     except Exception as error:
         errors = getattr(sqlglot, "errors", None)
         optimize_error = getattr(errors, "OptimizeError", None)

@@ -87,6 +87,21 @@ def analyze_postgresql_sql(sql: str) -> SqlAnalysis:
     return analyze_sql(sql, sql_dialect("postgresql"))
 
 
+def analyze_postgresql_write(sql: str) -> tuple[SqlAnalysis, Any]:
+    """Parse PostgreSQL SQL once; a write policy reads the tree as well as the facts."""
+
+    return parsed_analysis(sql, sql_dialect("postgresql"))
+
+
+def __getattr__(name: str) -> object:
+    # Kept spelling: the escape-string helper lives with the PostgreSQL dialect.
+    if name == "stash_escape_strings":
+        from ....sources.dialects import postgresql
+
+        return postgresql.stash_escape_strings
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def analyze_sql(sql: str, dialect: SqlDialect) -> SqlAnalysis:
     """Parse SQL in ``dialect`` into immutable, source-independent semantic facts."""
 
@@ -120,6 +135,9 @@ def parsed_analysis(sql: str, dialect: SqlDialect) -> tuple[SqlAnalysis, Any]:
             for error_type in (
                 getattr(sqlglot_errors, "ParseError", None),
                 getattr(sqlglot_errors, "TokenError", None),
+                # sqlglot raises ValueError for some malformed statements, such
+                # as a bare GRANT.
+                ValueError,
             )
             if isinstance(error_type, type)
         )
