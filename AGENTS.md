@@ -333,8 +333,12 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
    (invariant 8). Set `source_object_id` only when it survives a rename. Details
    are in `docs/architecture/data-and-files.md`.
 4. Reads go through the read policy (`validate_read` in
-   `domains/data/sql/read_validation.py`) before source I/O (invariant 4). A new
-   SQL dialect needs its rules there.
+   `domains/data/sql/read_validation.py`) before source I/O (invariant 4). Give
+   an SQL type a `SqlDialect` (`SourceType(dialect=...)`): a built-in one from
+   `sources/dialects/`, or a new module there for a new engine. The read policy
+   names no engine; folding, quoting, limits, parameter style and model hints are
+   dialect fields, and engine rules (relation placement, refused functions,
+   server lookups) are its hooks. Every field is required.
 5. Give each declared operation a backend with that operation's protocol
    (`sources/backends.py`; checked when an agent is composed). Run
    `assert_source_type(source_type, factory)` from `daita.sources.testing`: the
@@ -610,7 +614,8 @@ what protects the user in its place.
 | `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL is the only writable type) |
 | `src/daita/sources/types/folder/` | folder source type: attached and session folders |
 | `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |
-| `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis |
+| `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL and DuckDB rules |
+| `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis; it reads every engine rule from the dialect |
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |
 | `src/daita/jobs/` | checklist job records (`models.py`), owner, supervisor and the job tools |

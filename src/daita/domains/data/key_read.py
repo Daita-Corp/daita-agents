@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from ..._json import canonical_json, thaw_json
 from ...catalog.models import ResourceKind, catalog_resource_id
@@ -23,8 +23,10 @@ from .capabilities import (
     _execute_read,
 )
 from .sql import CheckedRead, validate_read
-from .sql.contracts import _SqlDialect
-from .sql.duckdb_read import DuckDBReadValidationError, validate_duckdb_read
+from .sql.analysis import sql_dialect
+
+if TYPE_CHECKING:
+    from ...sources.dialects import SqlDialect
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,12 +61,14 @@ class KeyReadError(DaitaError):
         super().__init__(message, error_code=code)
 
 
-def _key_sql(endpoint: KeyEndpoint, *, folder: bool) -> str:
-    def quote(name: str) -> str:  # ANSI quoting: valid in SQLite, PostgreSQL and DuckDB
-        return '"' + name.replace('"', '""') + '"'
+def _key_sql(endpoint: KeyEndpoint, dialect: SqlDialect) -> str:
+    def quote(name: str) -> str:
+        mark = dialect.quote
+        return mark + name.replace(mark, mark * 2) + mark
 
-    if folder:
-        relation, owner = "data", "data"
+    if dialect.fixed_relations:
+        # A folder source names its files by pattern and reads them as one relation.
+        relation = owner = dialect.fixed_relations[0]
     else:
         # The catalog names a SQL source's tables schema.table (SQLite's is main).
         schema, dot, name = endpoint.table.partition(".")
@@ -82,7 +86,7 @@ def _key_sql(endpoint: KeyEndpoint, *, folder: bool) -> str:
 
 def checked_key_read(
     endpoint: KeyEndpoint,
-    dialect: str | None,
+    dialect: SqlDialect | str | None,
     *,
     access: frozenset[str] | None,
     schemas: tuple[str, ...],
@@ -102,22 +106,13 @@ def checked_key_read(
                 "key_read_out_of_scope", "The key read was refused before reading."
             )
         return None
-    sql = _key_sql(endpoint, folder=dialect == "duckdb")
+    dialect = sql_dialect(dialect)
+    folder = bool(dialect.fixed_relations)
+    sql = _key_sql(endpoint, dialect)
     allowed = None if access is None else tuple(sorted(access))
-    if dialect == "duckdb":
-        try:
-            folder_read = validate_duckdb_read(sql)
-        except DuckDBReadValidationError as error:
-            raise KeyReadError("key_read_refused", error.message) from None
-        return CheckedRead(
-            canonical_sql=folder_read.canonical_sql,
-            sql_fingerprint=folder_read.sql_fingerprint,
-            path_pattern=endpoint.table,
-            allowed_resource_ids=allowed,
-        )
     result = validate_read(
         sql,
-        dialect=cast(_SqlDialect, dialect),
+        dialect=dialect,
         source_id=endpoint.source_id,
         allowed_resource_ids=access,
         schemas=schemas,
@@ -130,7 +125,13 @@ def checked_key_read(
                 if codes <= {"resource_out_of_scope", "schema_not_configured"}
                 else "key_read_refused"
             ),
-            "The key read was refused before reading.",
+            # A folder read's refusal says what to fix; a SQL source's says nothing
+            # about tables outside the run's scope.
+            (
+                result.issues[0].message
+                if folder
+                else "The key read was refused before reading."
+            ),
         )
     return CheckedRead(
         canonical_sql=result.analysis.canonical_sql,
@@ -142,6 +143,7 @@ def checked_key_read(
         resource_ids=result.resource_ids,
         resource_names=result.resource_names,
         allowed_resource_ids=allowed,
+        path_pattern=endpoint.table if folder else None,
     )
 
 

@@ -13,25 +13,17 @@ from typing import Any
 
 from ...._json import canonical_json
 from ....catalog.models import ResourceKind, catalog_resource_id
-from ....domains.data.sql.analysis import (
-    _load_sqlglot,
-    analyze_postgresql_write,
-    stash_escape_strings,
-)
+from ....domains.data.sql.analysis import _load_sqlglot, parsed_analysis
 from ....domains.data.sql.contracts import (
     SqlAnalysis,
     SqlAnalysisError,
     SqlValidationIssue,
     WriteFacts,
 )
-from ....domains.data.sql.read_validation import (
-    check_postgresql_relation,
-    fold_postgresql,
-    function_issues,
-    postgresql_function_lookups,
-    resource_id_in_scope,
-)
+from ....domains.data.sql.read_validation import resource_id_in_scope
 
+# The PostgreSQL dialect is imported where it is used, so importing daita loads
+# no dialect module.
 WRITE_MAX_BYTES = 64 * 1_024
 WRITE_MAX_VALUES_ROWS = 1_000
 SAMPLE_CELL_CHARACTERS = 1_024
@@ -90,18 +82,25 @@ def describe_write(
 ) -> WriteFacts | tuple[SqlValidationIssue, ...]:
     """Parse for early errors, before any source I/O, and report the write's facts."""
 
+    from ...dialects.postgresql import (
+        POSTGRESQL,
+        check_postgresql_relation,
+        fold_postgresql,
+        postgresql_function_lookups,
+    )
+
     try:
-        analysis, root = analyze_postgresql_write(sql)
+        analysis, root = parsed_analysis(sql, POSTGRESQL)
     except SqlAnalysisError as error:
         return (SqlValidationIssue(error.code, str(error)),)
-    _, exp = _load_sqlglot("postgresql")
+    _, exp = _load_sqlglot(POSTGRESQL)
     try:
         shape = _statement_shape(root, analysis, exp)
         full_name, resource_id = _target_identity(shape.table, source_id, schemas, exp)
     except _Refused as error:
         return (error.issue,)
 
-    issues = list(function_issues(analysis, "postgresql"))
+    issues = list(POSTGRESQL.function_issues(analysis))
     size = len(
         canonical_json(
             {"sql": analysis.canonical_sql, "parameters": parameters}
@@ -245,6 +244,8 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
 
 
 def _read_insert(shape: _Shape, exp: Any) -> None:
+    from ...dialects.postgresql import fold_postgresql
+
     root, table = shape.root, shape.table
     alias = table.args.get("alias")
     identifiers = (
@@ -314,6 +315,8 @@ def _assignments(items: Sequence[Any], exp: Any) -> tuple[tuple[Any, Any], ...]:
 
 
 def _distinct_columns(pairs: Sequence[tuple[Any, Any]]) -> tuple[str, ...]:
+    from ...dialects.postgresql import fold_postgresql
+
     return tuple(
         dict.fromkeys(
             fold_postgresql(target.name, bool(target.this.args.get("quoted")))
@@ -325,6 +328,8 @@ def _distinct_columns(pairs: Sequence[tuple[Any, Any]]) -> tuple[str, ...]:
 def _target_identity(
     table: Any, source_id: str, schemas: tuple[str, ...], exp: Any
 ) -> tuple[str, str]:
+    from ...dialects.postgresql import fold_postgresql
+
     parts = tuple(
         fold_postgresql(part.name, bool(part.args.get("quoted")))
         for part in table.parts
@@ -354,8 +359,10 @@ def _target_identity(
 def _parsed(sql: str) -> tuple[SqlAnalysis, _Shape, Any]:
     """Text that already passed ``describe_write``, parsed for building from."""
 
-    analysis, root = analyze_postgresql_write(sql)
-    _, exp = _load_sqlglot("postgresql")
+    from ...dialects.postgresql import POSTGRESQL
+
+    analysis, root = parsed_analysis(sql, POSTGRESQL)
+    _, exp = _load_sqlglot(POSTGRESQL)
     return analysis, _statement_shape(root, analysis, exp), exp
 
 
@@ -406,6 +413,8 @@ def derived_select(
     statement. It is a claim: a wrong one fails preview or fails verification. It is
     rendered from the tree, so literals the tree would change stay out of it.
     """
+
+    from ...dialects.postgresql import stash_escape_strings
 
     protected, stashed = stash_escape_strings(sql)
     _, shape, exp = _parsed(protected)
@@ -619,6 +628,8 @@ def _select(
 def _assignment_cells(
     shape: _Shape, name: str, types: Mapping[str, str], exp: Any
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    from ...dialects.postgresql import fold_postgresql
+
     cells: list[str] = []
     bound: list[str] = []
     for index, (target, value) in enumerate(shape.assignments):

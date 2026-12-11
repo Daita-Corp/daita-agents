@@ -235,12 +235,14 @@ declared operation; an operation without a contract fails. The factory returns a
 tabular reads only, for tests of types that have no SQL.
 `daita.adapters` keeps MCP and local workspace code, plus aliases for the
 source names it used to export. One composed `SourceTypeRegistry` per agent maps each
-`adapter_id` to its factory, credential fields, read capacity, SQL dialect and
+`adapter_id` to its factory, credential fields, read capacity, `SqlDialect` and
 operation backends, and its `SourceFreshness` (probe interval bounds and the full-check period). `SourceOperation` names those backends: `SQL_READ`,
 `TABULAR_READ`, `TABULAR_EXPORT`, `RELATIONAL_WRITE`, `FILE_SEARCH`, `TEXT_READ`, `PATH_QUERY`, `LIVE_LOOKUP`, `CHANGE_PROBE` and `FETCH`;
 every operation except `TABULAR_READ`, `FILE_SEARCH`, `TEXT_READ`, `LIVE_LOOKUP`,
 `CHANGE_PROBE` and `FETCH`
-requires an SQL dialect the read policy in `domains/data/sql` supports, checked at registration.
+requires a `SqlDialect`, checked at registration. `SourceType(sql_dialect="sqlite")`
+still works: a built-in dialect's name resolves to its object, and an unknown name
+is refused at registration.
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
 Pass the composing `AgentConfig` to `Agent.delete` so credentials of its source
@@ -254,7 +256,23 @@ boundary.
 The read policy belongs in `daita.domains.data.sql`; connector guardrails still
 apply during execution. The data domain calls `validate_read`
 (`sql/read_validation.py`, parsing in `sql/analysis.py`) once per statement, before
-any source I/O, and the backend receives the result as a `CheckedRead`, runs its
+any source I/O, with the source type's `SqlDialect` (`sources/dialects/`). The
+policy names no engine. Each dialect is a frozen record whose every field is
+required: the name the model sees, display name, sqlglot dialect, SQL size limit,
+quote character, `fold` (the catalog spelling scope checks hash) and
+`reference_key` (the key that dedupes references and matches CTE names), the fixed
+relations a read names instead of catalog tables, whether `EXPLAIN` may run, a
+`ParameterStyle` (`QMARK`, `DOLLAR_NUMERIC` or `NO_PARAMETERS`: placeholder count,
+checks and the model-facing hint in the `parameters` schema text), and hooks for
+what differs by engine: `analyze`, `prepare_parse`, `unresolved_function`,
+`server_resolved` (operators, `x.name` reads and written calls the live server
+resolves), `check_relation`, `function_issues` and `function_lookups`. DuckDB's
+`analyze` is the folder and combined-read contract below (fixed relations, an
+allow-list of functions, no external literals, canonical SQL that is what runs);
+`validate_duckdb_read` applies the same rules to a combined read's aliases and
+scratch tables. Model-facing `dialect` values stay the dialect names
+(`sqlite`, `postgresql`, `duckdb`), and `SQL_READ_DIALECTS` is those names.
+The backend receives the result as a `CheckedRead`, runs its
 canonical SQL and never validates again. It does recheck the source's stored read
 scope at dispatch, because the runtime prepares a read before it takes the source
 permit, so revoked permission still stops a queued read. SQL that cannot be parsed is refused with
@@ -304,7 +322,7 @@ Multi-statement, combined and folder reads are unchanged. The fan-out check shar
 read that joins one to sixteen inputs (two to sixteen without a scratchpad). The model names each source by display
 name; the runtime resolves it before the data domain sees the call. Each SQL input
 `{alias, source, sql}` takes the single-source path unchanged: run scope, the read
-policy for the source type's `sql_dialect` and that type's registry backend. A
+policy for the source type's dialect and that type's registry backend. A
 folder input, which must be an attached folder, adds `path_pattern` and takes the
 folder route below. A tabular input `{alias, source, table, columns, filters}`
 names one table of a type that declares `TABULAR_READ`; it takes the same

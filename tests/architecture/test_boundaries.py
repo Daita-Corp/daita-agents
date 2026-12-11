@@ -951,9 +951,11 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
         "sources/types/postgresql/postgresql_write.py",  # PostgreSQL write backend checks its own type
         "sources/types/postgresql/postgresql_write_sql.py",  # PostgreSQL write language
         "sources/registry.py",  # built-in SourceType registrations
-        "domains/data/sql/analysis.py",  # SQL dialect parsing
-        "domains/data/sql/contracts.py",  # SQL dialect identifier rules
-        "domains/data/sql/read_validation.py",  # SQL dialect validators and quoting
+        "sources/dialects/sqlite.py",  # the SQLite dialect names itself
+        "sources/dialects/postgresql.py",  # the PostgreSQL dialect names itself
+        # Kept analyze_sqlite_sql/analyze_postgresql_sql exports look dialects up
+        # by name; the read policy itself names none.
+        "domains/data/sql/analysis.py",
         "cli.py",  # per-type `daita attach` flow and its PostgreSQL flags
         "tui/controller.py",  # per-type source edit and probe flows
         "tui/screens/onboarding.py",  # per-type onboarding form

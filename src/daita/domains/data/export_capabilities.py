@@ -2478,6 +2478,8 @@ def _sha256_json(value: object) -> str:
 def _tabular_export_capability(
     *, adapter_ids: tuple[str, ...], allow_arrow: bool = False
 ) -> Capability:
+    from ...sources.dialects import parameter_hints
+
     if not adapter_ids:
         raise ValueError("exact export requires at least one source type")
     formats = ["csv", "xlsx", *(["arrow"] if allow_arrow else [])]
@@ -2513,7 +2515,7 @@ def _tabular_export_capability(
                 "parameters": {
                     "type": "array",
                     "maxItems": MAX_SQL_PARAMETERS,
-                    "description": "SQLite ? values follow SQL occurrence order; PostgreSQL $1, $2, ... by index. Verify filter bindings.",
+                    "description": f"{parameter_hints()}. Verify filter bindings.",
                 },
                 "output": {"type": "string", "enum": formats},
                 "filename": {"type": "string", "minLength": 1, "maxLength": 120},

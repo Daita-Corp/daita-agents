@@ -497,7 +497,7 @@ class _Run:
         view = self.agent._embedded._data_view
         return checked_key_read(
             KeyEndpoint(self.source_id, self.fixture.tables["orders"], ("id",)),
-            self.source_type.sql_dialect,
+            self.source_type.dialect,
             access=access,
             schemas=await view.source_schemas(self.agent.id, self.source_id),
         )

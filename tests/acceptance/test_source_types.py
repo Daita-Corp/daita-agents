@@ -161,6 +161,25 @@ def test_registry_rejects_a_type_with_an_unsupported_sql_dialect() -> None:
         SourceTypeRegistry((mysql,))
 
 
+def test_a_dialect_name_and_its_object_name_the_same_rules() -> None:
+    from daita.sources.dialects import POSTGRESQL, SQLITE
+
+    def sql_type(**dialect: object) -> SourceType:
+        return SourceType(
+            adapter_id="memory-sql",
+            label="Memory SQL",
+            from_registration=memory_from_registration,
+            operations=frozenset({SourceOperation.SQL_READ}),
+            create_backends=lambda context: {},
+            **dialect,  # type: ignore[arg-type]
+        )
+
+    assert sql_type(sql_dialect="sqlite").dialect is SQLITE
+    assert sql_type(dialect=POSTGRESQL).sql_dialect == "postgresql"
+    with pytest.raises(ValueError, match="must name its dialect"):
+        sql_type(dialect=POSTGRESQL, sql_dialect="sqlite")
+
+
 @pytest.mark.contract
 async def test_in_memory_source_type_satisfies_the_source_contract() -> None:
     await assert_source_type_contract(

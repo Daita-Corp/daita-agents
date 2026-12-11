@@ -67,7 +67,6 @@ from .sql import (
     write_facts,
     write_permission_issue,
 )
-from .sql.contracts import _SqlDialect
 
 DATA_DOMAIN_OWNER_ID = "data"
 DATA_QUERY_CAPABILITY_ID = "data.query"
@@ -1252,14 +1251,14 @@ class DataCapabilityDomain:
                 {"source_id": source_id},
             )
         source_type = self._source_types.get(adapter_id)
-        dialect = None if source_type is None else source_type.sql_dialect
+        dialect = None if source_type is None else source_type.dialect
         if dialect is None or not self._source_types.supports(adapter_id, operation):
             raise CapabilityInputError(
                 "sql_source_adapter_unsupported",
                 "The selected source does not support relational SQL reads.",
                 {"source_id": source_id},
             )
-        if dialect == "duckdb":
+        if dialect.fixed_relations:
             raise CapabilityInputError(
                 "path_pattern_required",
                 "A folder source is queried with path_pattern and sql over the "
@@ -1273,7 +1272,7 @@ class DataCapabilityDomain:
         for index, (sql, parameters) in enumerate(statements):
             result = validate_read(
                 sql,
-                dialect=cast(_SqlDialect, dialect),
+                dialect=dialect,
                 source_id=source_id,
                 parameters=parameters,
                 allowed_resource_ids=access,
