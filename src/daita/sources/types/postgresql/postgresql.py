@@ -17,12 +17,10 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
-from importlib import import_module
 from itertools import islice
 from typing import Any, cast
 from urllib.parse import quote
 
-from ...._installation import repair_guidance
 from ...._json import canonical_json
 from ....catalog.models import (
     CatalogEntry,
@@ -1526,13 +1524,9 @@ def _health_details(row: Mapping[str, object]) -> dict[str, object]:
 
 
 def _load_asyncpg() -> Any:
-    try:
-        return import_module("asyncpg")
-    except ImportError as error:
-        raise ImportError(
-            "Daita's PostgreSQL runtime dependency is unavailable. "
-            f"{repair_guidance()}"
-        ) from error
+    from .source_type import SOURCE_TYPE
+
+    return SOURCE_TYPE.driver("asyncpg")
 
 
 async def _connect(

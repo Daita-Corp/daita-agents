@@ -928,7 +928,11 @@ async def test_only_a_chat_query_out_of_time_suggests_a_background_job(
         async def execute_read(self, **arguments: object):
             raise SQLiteQueryError("sqlite_query_timeout", "The read timed out.")
 
-    executor = DataQueryExecutor("agent-relational", {"sqlite": Slow("sqlite")})
+    executor = DataQueryExecutor(
+        "agent-relational",
+        {"sqlite": Slow("sqlite")},
+        time_limit_codes=SourceTypeRegistry().errors().time_limits,
+    )
 
     with pytest.raises(SQLiteQueryError) as raised:
         await executor.execute(_mode_query(mode))

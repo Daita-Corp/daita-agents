@@ -1476,8 +1476,6 @@ def _validate_config(config: AgentConfig | None) -> None:
         if not isinstance(config, AgentConfig):
             raise TypeError("config must be AgentConfig or None")
         config.__post_init__()
-        config.host_capacity.__post_init__()
-        config.postgresql_reads.__post_init__()
 
 
 __all__ = [

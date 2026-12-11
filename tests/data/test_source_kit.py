@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -16,7 +17,12 @@ import pytest
 from daita import Agent, AgentConfig, FolderSource, HttpSource, SQLiteSource
 from daita.catalog.models import CatalogEntry
 from daita.security import EmptySecretProvider
-from daita.sources import SourceOperation, SourceType, SourceTypeRegistry
+from daita.sources import (
+    SourceOperation,
+    SourceRequirements,
+    SourceType,
+    SourceTypeRegistry,
+)
 from daita.sources.testing import (
     STANDARD_MEMORY_TABLES,
     MemorySource,
@@ -179,6 +185,17 @@ async def test_the_kit_fails_a_type_whose_reads_ignore_their_filters() -> None:
     )
     with pytest.raises(AssertionError):
         await assert_source_type(broken, memory_fixture)
+
+
+async def test_the_kit_fails_a_type_whose_driver_is_missing() -> None:
+    missing = replace(
+        memory_source_type(),
+        requires=SourceRequirements(("daita_missing_driver",), "daita-agents[missing]"),
+    )
+    with pytest.raises(AssertionError) as raised:
+        await assert_source_type(missing, memory_fixture)
+    # The failure names what installs the driver.
+    assert "daita-agents[missing]" in str(raised.value)
 
 
 async def test_a_backend_without_its_operations_methods_is_refused_at_composition(

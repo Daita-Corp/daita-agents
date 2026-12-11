@@ -950,7 +950,8 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
         "sources/types/postgresql/postgresql_query.py",  # PostgreSQL read backend checks its own type
         "sources/types/postgresql/postgresql_write.py",  # PostgreSQL write backend checks its own type
         "sources/types/postgresql/postgresql_write_sql.py",  # PostgreSQL write language
-        "sources/registry.py",  # built-in SourceType registrations
+        "sources/types/sqlite/source_type.py",  # SQLite type declaration
+        "sources/types/postgresql/source_type.py",  # PostgreSQL type declaration
         "sources/dialects/sqlite.py",  # the SQLite dialect names itself
         "sources/dialects/postgresql.py",  # the PostgreSQL dialect names itself
         # Kept analyze_sqlite_sql/analyze_postgresql_sql exports look dialects up
@@ -970,7 +971,7 @@ _FOLDER_LITERAL_FILES = frozenset(
     {
         "sources/types/folder/folder.py",  # folder adapter owns its adapter id
         "sources/types/http/http.py",  # HTTP source's "folder" configuration key
-        "sources/registry.py",  # built-in SourceType registration
+        "sources/types/folder/source_type.py",  # folder type declaration
         "catalog/models.py",  # ResourceKind.FOLDER resource vocabulary
         "cli.py",  # per-type `daita attach` flow
         "tui/screens/onboarding.py",  # per-type onboarding form

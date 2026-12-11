@@ -106,7 +106,6 @@ from ..config import (
     AgentConfig,
     AnalysisLimits,
     HostCapacityLimits,
-    PostgreSQLReadLimits,
 )
 from ..context import (
     AgentContextBuilder,
@@ -1036,7 +1035,7 @@ class EmbeddedAgent:
                 limits=limits,
                 analysis_limits=None if config is None else config.analysis_limits,
                 host_capacity=None if config is None else config.host_capacity,
-                postgresql_reads=None if config is None else config.postgresql_reads,
+                config=config,
                 source_types=() if config is None else config.source_types,
                 admission_observations=(
                     False if config is None else config.admission_observations
@@ -1250,7 +1249,7 @@ class EmbeddedAgent:
                 limits=limits,
                 analysis_limits=None if config is None else config.analysis_limits,
                 host_capacity=None if config is None else config.host_capacity,
-                postgresql_reads=None if config is None else config.postgresql_reads,
+                config=config,
                 source_types=() if config is None else config.source_types,
                 admission_observations=(
                     False if config is None else config.admission_observations
@@ -1367,9 +1366,7 @@ class EmbeddedAgent:
                     tools=None,
                     limits=resolved_limits,
                     host_capacity=None if config is None else config.host_capacity,
-                    postgresql_reads=(
-                        None if config is None else config.postgresql_reads
-                    ),
+                    config=config,
                     source_types=() if config is None else config.source_types,
                     admission_observations=(
                         False if config is None else config.admission_observations
@@ -1418,7 +1415,8 @@ class EmbeddedAgent:
         limits: LoopLimits,
         analysis_limits: AnalysisLimits | None = None,
         host_capacity: HostCapacityLimits | None = None,
-        postgresql_reads: PostgreSQLReadLimits | None = None,
+        # Each source type reads its own limits from it.
+        config: AgentConfig | None = None,
         source_types: tuple[SourceType, ...] = (),
         admission_observations: bool = False,
         model_call_policy: ModelCallPolicy,
@@ -1466,7 +1464,7 @@ class EmbeddedAgent:
             secret_provider=default_secret_provider(secret_provider or keychain),
             clock=clock,
             host_capacity=host_capacity,
-            postgresql_reads=postgresql_reads,
+            read_limits=None,
             deadline_reader=lambda: admission_coordinator.current_deadline(),
             observer=observer if admission_observations else None,
             home=home,
@@ -1479,7 +1477,12 @@ class EmbeddedAgent:
             operation: {} for operation in SourceOperation
         }
         for source_type in registry.types():
-            for operation, backend in source_type.backends(backend_context).items():
+            type_context = (
+                backend_context
+                if config is None or source_type.limits is None
+                else replace(backend_context, read_limits=source_type.limits(config))
+            )
+            for operation, backend in source_type.backends(type_context).items():
                 source_backends[operation][source_type.adapter_id] = backend
 
         def request_refresh(source_id: str, names: tuple[str, ...]) -> None:
@@ -1589,6 +1592,7 @@ class EmbeddedAgent:
             path_backends=source_backends[SourceOperation.PATH_QUERY],
             request_refresh=request_refresh,
             scratch=scratch_queries,
+            time_limit_codes=registry.errors().time_limits,
             file_outputs=(
                 exact_export_outputs(allow_arrow=export_arrow_bounds is not None)
                 if relational_export is not None

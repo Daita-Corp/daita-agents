@@ -759,6 +759,7 @@ async def assert_source_type(source_type: SourceType, factory: SourceFactory) ->
     builtin = SourceTypeRegistry().get(source_type.adapter_id)
     if builtin is not None and builtin != source_type:
         raise AssertionError(f"{source_type.adapter_id} is a built-in type's id")
+    _assert_settings(source_type, builtin=builtin is not None)
     with tempfile.TemporaryDirectory() as directory:
         # Agent homes refuse path aliases, such as macOS's /var -> /private/var.
         root = Path(directory).resolve()
@@ -791,6 +792,27 @@ async def assert_source_type(source_type: SourceType, factory: SourceFactory) ->
                     await contract(run)
         finally:
             await agent.close()
+
+
+def _assert_settings(source_type: SourceType, *, builtin: bool) -> None:
+    """The type's drivers import, its limits resolve and hosting honours local files."""
+
+    from .. import AgentConfig, HostCapacityLimits
+
+    for module in source_type.requires.modules:
+        try:
+            source_type.driver(module)
+        except ImportError as error:
+            raise AssertionError(str(error)) from error
+    capacity = source_type.read_capacity(HostCapacityLimits())
+    _expect(type(capacity) is int and capacity >= 1, "read capacity must be positive")
+    if source_type.limits is not None:
+        source_type.limits(AgentConfig())
+    hosted = SourceTypeRegistry(() if builtin else (source_type,), local_files=False)
+    _expect(
+        (hosted.get(source_type.adapter_id) is None) == source_type.local_files,
+        "a host without local files must omit exactly the types that read them",
+    )
 
 
 # --- Contracts usable on their own ------------------------------------------

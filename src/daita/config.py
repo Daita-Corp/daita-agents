@@ -217,6 +217,9 @@ class AgentConfig:
             raise TypeError("host_capacity must be HostCapacityLimits")
         if not isinstance(self.postgresql_reads, PostgreSQLReadLimits):
             raise TypeError("postgresql_reads must be PostgreSQLReadLimits")
+        # Recheck nested limits too, so revalidating a config covers them.
+        self.host_capacity.__post_init__()
+        self.postgresql_reads.__post_init__()
         if type(self.admission_observations) is not bool:
             raise TypeError("admission_observations must be bool")
         if not isinstance(self.source_types, tuple) or any(
