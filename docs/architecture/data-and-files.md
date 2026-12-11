@@ -205,9 +205,34 @@ no wake time.
 
 `daita.sources` implements source admission, containment, discovery,
 freshness checks, and I/O. It holds the shared records (`models.py`), protocols (`protocols.py`), the
-type registry (`registry.py`) and shared write errors (`errors.py`); each built-in
+type registry (`registry.py`), shared write errors (`errors.py`), the backend
+protocol each operation takes (`backends.py`), the discovery base and helpers
+(`discovery.py`) and the conformance kit (`testing.py`); each built-in
 type is one package under `sources/types/` (`sqlite`, `postgresql`, `folder`,
-`http`). Importing `daita.sources` loads no type package, so no driver.
+`http`). Importing `daita.sources` loads no type package, so no driver; the
+request and result types the protocols name stay in the data domain and are
+reachable from `daita.sources` by name.
+
+`SourceType.backends` builds one backend per declared operation and checks that
+each has its protocol's methods (`OPERATION_BACKENDS`), so a backend of the wrong
+shape fails when the agent is composed. `DiscoveryAdapter` gives a discovering
+type the request checks, one pass at a time under a lock, the closed state and
+inspects served from the latest detail; a type writes `_discover`, `health` and
+`_release`. `plan_detail` chooses what a pass describes (a prefix of the listing,
+previous detail kept outside the refreshed scopes, or a fill), `detailed_entry`
+builds a described entry and its revision, and `references` turns a foreign key
+into a `REFERENCES` relationship. SQLite and PostgreSQL use all of them; folder
+uses the base and `detailed_entry` but plans its own detail, because it also
+budgets parent folders and keeps a file's schema by its physical revision.
+
+`daita.sources.testing` ships with the wheel and needs no test framework.
+`assert_source_type(source_type, factory)` attaches a source seeded with the
+standard dataset (`customers`, `orders`, one foreign key, one view; `seed_sqlite`,
+`seed_folder`, `standard_sql`) to a throwaway agent and runs the contract of each
+declared operation; an operation without a contract fails. The factory returns a
+`SourceFixture`: the source, the catalog names of the two tables, and, for
+`CHANGE_PROBE`, scripted mutations. `memory_source_type` is an in-memory type with
+tabular reads only, for tests of types that have no SQL.
 `daita.adapters` keeps MCP and local workspace code, plus aliases for the
 source names it used to export. One composed `SourceTypeRegistry` per agent maps each
 `adapter_id` to its factory, credential fields, read capacity, SQL dialect and

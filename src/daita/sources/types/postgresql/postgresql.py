@@ -8,7 +8,6 @@ import math
 import re
 import socket
 from collections.abc import (
-    AsyncIterator,
     Awaitable,
     Callable,
     Iterable,
@@ -29,16 +28,10 @@ from ....catalog.models import (
     CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
-    CatalogResource,
-    CatalogResourceRevision,
     CatalogTier,
-    FacetKind,
     RelationshipFieldPair,
-    RelationshipKind,
-    RelationshipProvenance,
     ResourceBatch,
     ResourceKind,
-    Sensitivity,
     TabularColumn,
     TabularFacet,
     TabularIndex,
@@ -49,18 +42,20 @@ from ....security import (
     SecretReference,
     default_secret_provider,
 )
+from ...discovery import (
+    DiscoveryAdapter,
+    detailed_entry,
+    linked_revisions,
+    plan_detail,
+    references,
+)
 from ...models import (
     DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
     SourceHealth,
     SourceRegistration,
 )
 from ...protocols import (
     ResourceAdapterError,
-    ResourceNotFoundError,
-    SourceClosedError,
-    latest_snapshot,
 )
 from ...registry import SourceConnectForm
 
@@ -780,7 +775,7 @@ def postgresql_source_from_registration(
         raise ValueError("PostgreSQL source configuration is invalid") from error
 
 
-class PostgreSQLResourceAdapter:
+class PostgreSQLResourceAdapter(DiscoveryAdapter):
     def __init__(
         self,
         *,
@@ -788,121 +783,86 @@ class PostgreSQLResourceAdapter:
         connection: Any,
         clock: Callable[[], datetime],
     ) -> None:
-        self._registration = registration
+        super().__init__(registration=registration, clock=clock)
         self._connection = connection
-        self._clock = clock
-        self._lock = asyncio.Lock()
-        self._closed = False
-        self._latest: ResourceBatch | None = None
 
-    @property
-    def registration(self) -> SourceRegistration:
-        return self._registration
-
-    async def reconcile(
+    async def _discover(
         self, request: DiscoveryRequest
-    ) -> AsyncIterator[ResourceBatch]:
-        """Yield the inventory, then the detail; all reads finish before the first yield."""
-
-        self._require_request(request)
-        async with self._lock:
-            self._require_open()
-            transaction = None
-            transaction_started = False
-            transaction_finished = False
-            discovery_failed = False
-            batches: tuple[ResourceBatch, ResourceBatch] | None = None
-            try:
-                transaction = self._connection.transaction(
-                    isolation="repeatable_read",
-                    readonly=True,
-                )
-                await transaction.start()
-                transaction_started = True
-                await self._connection.execute(
-                    "SELECT set_config('search_path', $1, true)",
-                    "pg_catalog",
-                )
-                structure = await _load_structure(
-                    self._connection,
-                    self._registration,
-                    max_inventory=request.max_inventory,
-                    max_resources=request.max_resources,
-                    max_columns=request.max_columns_per_resource,
-                    max_indexes=request.max_indexes_per_resource,
-                    max_relationships=request.max_relationships,
-                    scopes=request.scopes,
-                    previous=request.previous,
-                    fill=request.fill,
-                )
-                estimates = await _load_estimates(self._connection, structure)
-                batches = _batches(request, structure, estimates)
-                await transaction.commit()
-                transaction_finished = True
-            except asyncio.CancelledError:
-                raise
-            except ResourceAdapterError:
-                raise
-            except Exception:
-                # Server and driver diagnostics can contain secrets or
-                # attacker-controlled identifiers.  Normalize only after the
-                # original exception context has ended.
-                discovery_failed = True
-            finally:
-                if (
-                    transaction is not None
-                    and transaction_started
-                    and not transaction_finished
-                ):
-                    try:
-                        rolled_back = await _rollback_postgresql_transaction(
-                            transaction,
-                            self._connection,
-                            timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
-                        )
-                    except asyncio.CancelledError:
-                        self._closed = True
-                        raise
-                    if not rolled_back:
-                        self._closed = True
-            if discovery_failed:
-                raise PostgreSQLSourceError(
-                    "postgresql_discovery_failed",
-                    "PostgreSQL source discovery failed.",
-                    source_id=self._registration.id,
-                )
-            if batches is None:
-                raise AssertionError("PostgreSQL discovery completed without batches")
-            self._latest = batches[1]
-        for batch in batches:
-            yield batch
-
-    async def inspect(self, resource: ResourceRef) -> ResourceSnapshot:
-        if not isinstance(resource, ResourceRef):
-            raise TypeError("resource must be a ResourceRef")
-        async with self._lock:
-            self._require_open()
+    ) -> tuple[ResourceBatch, ResourceBatch]:
+        transaction = None
+        transaction_started = False
+        transaction_finished = False
+        discovery_failed = False
+        batches: tuple[ResourceBatch, ResourceBatch] | None = None
+        try:
+            transaction = self._connection.transaction(
+                isolation="repeatable_read",
+                readonly=True,
+            )
+            await transaction.start()
+            transaction_started = True
+            await self._connection.execute(
+                "SELECT set_config('search_path', $1, true)",
+                "pg_catalog",
+            )
+            structure = await _load_structure(
+                self._connection,
+                self._registration,
+                max_inventory=request.max_inventory,
+                max_resources=request.max_resources,
+                max_columns=request.max_columns_per_resource,
+                max_indexes=request.max_indexes_per_resource,
+                max_relationships=request.max_relationships,
+                scopes=request.scopes,
+                previous=request.previous,
+                fill=request.fill,
+            )
+            estimates = await _load_estimates(self._connection, structure)
+            batches = _batches(request, structure, estimates)
+            await transaction.commit()
+            transaction_finished = True
+        except asyncio.CancelledError:
+            raise
+        except ResourceAdapterError:
+            raise
+        except Exception:
+            # Server and driver diagnostics can contain secrets or
+            # attacker-controlled identifiers.  Normalize only after the
+            # original exception context has ended.
+            discovery_failed = True
+        finally:
             if (
-                resource.agent_id != self._registration.agent_id
-                or resource.source_id != self._registration.id
+                transaction is not None
+                and transaction_started
+                and not transaction_finished
             ):
-                raise ResourceNotFoundError(
-                    self._registration.id,
-                    resource.resource_id,
-                )
-            return latest_snapshot(self._latest, resource, self._clock())
+                try:
+                    rolled_back = await _rollback_postgresql_transaction(
+                        transaction,
+                        self._connection,
+                        timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                except asyncio.CancelledError:
+                    self._closed = True
+                    raise
+                if not rolled_back:
+                    self._closed = True
+        if discovery_failed:
+            raise PostgreSQLSourceError(
+                "postgresql_discovery_failed",
+                "PostgreSQL source discovery failed.",
+                source_id=self._registration.id,
+            )
+        if batches is None:
+            raise AssertionError("PostgreSQL discovery completed without batches")
+        return batches
 
     async def health(self) -> SourceHealth:
         async with self._lock:
             checked_at = self._clock()
             if self._closed:
-                return SourceHealth(
-                    agent_id=self._registration.agent_id,
-                    source_id=self._registration.id,
-                    adapter_id="postgresql",
-                    healthy=False,
-                    checked_at=checked_at,
-                    error_code="source_closed",
+                return self._health(
+                    checked_at, healthy=False, error_code="source_closed"
                 )
             try:
                 row = await self._connection.fetchrow(
@@ -914,44 +874,18 @@ class PostgreSQLResourceAdapter:
                 raise
             except Exception:
                 details = None
-            return SourceHealth(
-                agent_id=self._registration.agent_id,
-                source_id=self._registration.id,
-                adapter_id="postgresql",
+            return self._health(
+                checked_at,
                 healthy=details is not None,
-                checked_at=checked_at,
                 error_code=None if details else "postgresql_health_failed",
                 details=details or {},
             )
 
-    async def close(self) -> None:
-        async with self._lock:
-            if self._closed:
-                return
-            try:
-                await _close_postgresql_connection(
-                    self._connection,
-                    timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
-                )
-            finally:
-                self._closed = True
-
-    def _require_request(self, request: DiscoveryRequest) -> None:
-        if not isinstance(request, DiscoveryRequest):
-            raise TypeError("request must be a DiscoveryRequest")
-        if (
-            request.agent_id != self._registration.agent_id
-            or request.source_id != self._registration.id
-        ):
-            raise ResourceAdapterError(
-                self._registration.id,
-                "source_scope_mismatch",
-                "discovery request does not match this source",
-            )
-
-    def _require_open(self) -> None:
-        if self._closed:
-            raise SourceClosedError(self._registration.id)
+    async def _release(self) -> None:
+        await _close_postgresql_connection(
+            self._connection,
+            timeout_seconds=_CLEANUP_TIMEOUT_SECONDS,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1082,49 +1016,34 @@ async def _load_structure(
     )
     inventory_truncated = len(resource_rows) > max_inventory
     resource_rows = resource_rows[:max_inventory]
-    # A fill describes what lacks detail, up to max_resources of it; any other
-    # pass describes a prefix of the listing.
-    truncated = not fill and len(resource_rows) > max_resources
-    # A table outside the refreshed schemas keeps what the previous pass read.
-    kept = (
-        {entry.resource.id: entry for entry in previous if entry.detailed}
-        if (scopes or fill) and previous is not None
-        else {}
-    )
-    fresh = 0
     inventory: list[tuple[str, str, ResourceKind, str | None]] = []
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _DISCOVERY_SECONDS
-    listed: list[tuple[str, str, ResourceKind, TabularFacet | None]] = []
-    wanted: list[tuple[str, str]] = []
-    for position, row in enumerate(resource_rows):
-        schema = _row_text(row, "schema_name")
-        name = _row_text(row, "resource_name")
+    for row in resource_rows:
         kind_value = _row_text(row, "resource_kind")
-        kind = ResourceKind.VIEW if kind_value == "view" else ResourceKind.TABLE
         inventory.append(
-            (schema, name, kind, _optional_row_text(row, "source_object_id"))
-        )
-        if not fill and position >= max_resources:
-            continue
-        previous_entry = (
-            None
-            if schema in scopes and not fill
-            else kept.get(
-                catalog_resource_id(registration.id, kind, f"{schema}.{name}")
+            (
+                _row_text(row, "schema_name"),
+                _row_text(row, "resource_name"),
+                ResourceKind.VIEW if kind_value == "view" else ResourceKind.TABLE,
+                _optional_row_text(row, "source_object_id"),
             )
         )
-        facet = next(
-            (
-                item
-                for item in (() if previous_entry is None else previous_entry.facets)
-                if item.kind is FacetKind.TABULAR
-            ),
-            None,
-        )
-        tabular = (
-            TabularFacet.from_payload(facet.payload) if facet is not None else None
-        )
+    plan = plan_detail(
+        tuple(
+            (catalog_resource_id(registration.id, kind, f"{schema}.{name}"), schema)
+            for schema, name, kind, _ in inventory
+        ),
+        previous,
+        max_resources=max_resources,
+        scopes=scopes,
+        fill=fill,
+    )
+    truncated = plan.truncated
+    listed: list[tuple[str, str, ResourceKind, TabularFacet | None]] = []
+    wanted: list[tuple[str, str]] = []
+    for position, tabular in plan.chosen:
+        schema, name, kind, _ = inventory[position]
         if tabular is not None:
             # The previous read may have been cut at these limits.
             truncated |= (
@@ -1132,10 +1051,6 @@ async def _load_structure(
                 or len(tabular.indexes) >= max_indexes
             )
         else:
-            if fill and fresh >= max_resources:
-                truncated = True
-                continue
-            fresh += 1
             wanted.append((schema, name))
         listed.append((schema, name, kind, tabular))
 
@@ -1357,15 +1272,10 @@ def _batches(
         if source is None or target is None:
             continue
         relationships.append(
-            CatalogRelationship.build(
-                source_id=registration_id,
+            references(
+                request,
                 from_resource_id=source[0],
                 to_resource_id=target[0],
-                kind=RelationshipKind.REFERENCES,
-                provenance=RelationshipProvenance.CONNECTOR,
-                confidence=1.0,
-                sync_id=request.sync_id,
-                observed_at=request.requested_at,
                 field_pairs=relation.pairs,
                 attributes={
                     "constraint_name": relation.name,
@@ -1376,46 +1286,23 @@ def _batches(
             )
         )
     ordered_relationships = tuple(sorted(relationships, key=lambda item: item.id))
-    entries: list[CatalogEntry] = []
-    for table in structure.tables:
-        resource_id, kind = resource_ids[(table.schema, table.name)]
-        facet = facets[(table.schema, table.name)]
-        linked = tuple(
-            relationship.revision
-            for relationship in ordered_relationships
-            if resource_id
-            in {relationship.from_resource_id, relationship.to_resource_id}
-        )
-        revision = CatalogResourceRevision.build(
-            resource_id=resource_id,
-            sync_id=request.sync_id,
-            observed_at=request.requested_at,
-            facet_revisions=(facet.revision,),
-            relationship_revisions=linked,
+    linked = linked_revisions(ordered_relationships)
+    entries = [
+        detailed_entry(
+            request,
+            kind=resource_ids[(table.schema, table.name)][1],
+            native_identity=f"{table.schema}.{table.name}",
+            name=table.name,
+            external_uri=_external_uri(request.source_id, table.schema, table.name),
+            facets=(facets[(table.schema, table.name)],),
+            relationship_revisions=linked.get(
+                resource_ids[(table.schema, table.name)][0], ()
+            ),
             source_revision=structure.source_revision,
+            source_object_id=oids.get((table.schema, table.name)),
         )
-        entries.append(
-            CatalogEntry(
-                resource=CatalogResource.build(
-                    agent_id=request.agent_id,
-                    source_id=request.source_id,
-                    native_identity=f"{table.schema}.{table.name}",
-                    external_uri=_external_uri(
-                        request.source_id, table.schema, table.name
-                    ),
-                    kind=kind,
-                    name=table.name,
-                    sensitivity=Sensitivity.INTERNAL,
-                    revision=revision,
-                    first_observed_at=request.requested_at,
-                    last_observed_at=request.requested_at,
-                ),
-                revision=revision,
-                facets=(facet,),
-                detailed=True,
-                source_object_id=oids.get((table.schema, table.name)),
-            )
-        )
+        for table in structure.tables
+    ]
     detail = ResourceBatch(
         tier=CatalogTier.DETAIL,
         entries=tuple(entries),

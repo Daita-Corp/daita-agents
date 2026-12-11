@@ -15,7 +15,6 @@ from ..._json import FrozenJsonObject, canonical_json
 from ...adapters.local_workspace import LocalWorkspaceBackend, LocalWorkspaceError
 from ...artifacts.delivery import LocalArtifactDelivery
 from ...artifacts.models import (
-    MAX_DOCUMENT_BYTES,
     MAX_DOCUMENT_CHARACTERS,
     MAX_TEXT_EDIT_OPERATIONS,
     ArtifactAuthorship,
@@ -105,6 +104,7 @@ from ...scope import (
     narrowed_read_access,
     run_read_narrowings,
 )
+from ...sources.backends import ExactTabularExportBackend, ExactTabularProgress
 from .controller import (
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
     OUTPUT_CAPABILITY_IDS,
@@ -115,7 +115,6 @@ from .scratchpad import SCRATCH_ADAPTER_ID
 from .sql import (
     MAX_SQL_CHARACTERS,
     MAX_SQL_PARAMETERS,
-    CheckedRead,
     ResourceSchema,
     checked_reads,
 )
@@ -276,27 +275,6 @@ class ExactTabularExportResult:
         if self.format != "arrow" and types:
             raise ValueError("column types require Arrow")
         object.__setattr__(self, "column_types", types)
-
-
-ExactTabularProgress = Callable[[int, int, int], None]
-
-
-class ExactTabularExportBackend(Protocol):
-    async def execute_exact_tabular(
-        self,
-        *,
-        agent_id: str,
-        source_id: str,
-        read: CheckedRead,
-        format_name: str,
-        parameters_sha256: str,
-        created_at: datetime,
-        max_rows: int,
-        max_columns: int,
-        max_bytes: int,
-        timeout_seconds: float,
-        progress: ExactTabularProgress | None = None,
-    ) -> ExactTabularExportResult: ...
 
 
 def resolved_exact_export_sensitivity(

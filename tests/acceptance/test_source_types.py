@@ -26,6 +26,7 @@ from daita.llm.models import (
 )
 from daita.loop.models import Transcript
 from daita.security import EmptySecretProvider
+from daita.sources.backends import SourceBackend
 from daita.sources.registry import (
     SourceBackendContext,
     SourceOperation,
@@ -70,7 +71,9 @@ class _StubReadBackend:
 
 
 def _sql_memory_type(backend: _StubReadBackend) -> SourceType:
-    def backends(context: SourceBackendContext) -> Mapping[SourceOperation, object]:
+    def backends(
+        context: SourceBackendContext,
+    ) -> Mapping[SourceOperation, SourceBackend]:
         del context
         return {SourceOperation.SQL_READ: backend}
 
@@ -152,7 +155,7 @@ def test_registry_rejects_a_type_with_an_unsupported_sql_dialect() -> None:
         from_registration=memory_from_registration,
         sql_dialect="mysql",
         operations=frozenset({SourceOperation.SQL_READ}),
-        create_backends=lambda context: {SourceOperation.SQL_READ: object()},
+        create_backends=lambda context: {},
     )
     with pytest.raises(ValueError, match="unsupported SQL dialect mysql"):
         SourceTypeRegistry((mysql,))

@@ -45,6 +45,7 @@ from ...scope import (
     resolve_effective_source_scope,
     run_read_narrowings,
 )
+from ...sources.backends import WriteDescriber
 from ...sources.registry import SourceOperation, SourceTypeRegistry
 from ...sources.types.http.http import HttpFetchError
 from ...storage.sqlite_records import RelationalWriteScope, SourcePermissionStateError
@@ -60,7 +61,6 @@ from .sql import (
     DuckDBReadValidationError,
     ResourceSchema,
     SqlValidationIssue,
-    WriteFacts,
     checked_reads,
     validate_duckdb_read,
     validate_read,
@@ -294,20 +294,6 @@ class ArtifactReader(Protocol):
     async def find_output(self, name: str, run: RunInput) -> ArtifactRef | None: ...
 
     async def list_outputs(self, run: RunInput) -> tuple[ArtifactRef, ...]: ...
-
-
-class WriteDescriber(Protocol):
-    """A source's parse of one write, before any source I/O."""
-
-    def describe(
-        self,
-        sql: str,
-        *,
-        source_id: str,
-        parameters: Sequence[object],
-        allowed_resource_ids: frozenset[str] | None,
-        schemas: tuple[str, ...],
-    ) -> WriteFacts | tuple[SqlValidationIssue, ...]: ...
 
 
 class DataCapabilityDomain:

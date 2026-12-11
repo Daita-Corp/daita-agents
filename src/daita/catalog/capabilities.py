@@ -6,7 +6,7 @@ import asyncio
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from ..capabilities import (
     AccessMode,
@@ -37,6 +37,9 @@ from .models import (
 )
 from .protocols import CatalogStoreError
 
+if TYPE_CHECKING:
+    from ..sources.backends import LiveLookup
+
 CATALOG_SEARCH_CAPABILITY_ID = "catalog.search"
 CATALOG_DESCRIBE_CAPABILITY_ID = "catalog.describe"
 CATALOG_SEARCH_EVIDENCE_KIND = "catalog.search_result"
@@ -64,18 +67,6 @@ class CatalogDeclarations:
     capabilities: tuple[Capability, ...]
     executors: tuple[Executor, ...]
     tool_views: tuple[ToolView, ...]
-
-
-class LiveLookup(Protocol):
-    """Bounded name search and description one source type answers itself."""
-
-    async def search_names(
-        self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
-    ) -> tuple[Mapping[str, object], ...]: ...
-
-    async def describe_name(
-        self, *, agent_id: str, source_id: str, name: str
-    ) -> Mapping[str, object] | None: ...
 
 
 class CatalogProjection(Protocol):
@@ -887,6 +878,5 @@ __all__ = [
     "CatalogDeclarations",
     "CatalogDescribeExecutor",
     "CatalogSearchExecutor",
-    "LiveLookup",
     "catalog_declarations",
 ]

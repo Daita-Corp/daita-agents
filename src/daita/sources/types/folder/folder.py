@@ -13,7 +13,7 @@ import asyncio
 import os
 import stat
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -36,11 +36,8 @@ from ....adapters.local_workspace import (
     structured_file_format,
 )
 from ....catalog.models import (
-    CatalogEntry,
     CatalogFacet,
     CatalogRelationship,
-    CatalogResource,
-    CatalogResourceRevision,
     CatalogTier,
     FacetKind,
     FileFacet,
@@ -57,10 +54,9 @@ from ....errors import DaitaError
 from ....llm.models import ModelSensitivity
 from ....storage.sqlite_records import SourceReadMode
 from ....workspace import LocalFileAccess, LocalWorkspace
+from ...discovery import DiscoveryAdapter, detailed_entry, linked_revisions
 from ...models import (
     DiscoveryRequest,
-    ResourceRef,
-    ResourceSnapshot,
     SourceHealth,
     SourceProbe,
     SourceRegistration,
@@ -69,9 +65,6 @@ from ...protocols import (
     DESCRIBE_MAX_COLUMNS,
     DESCRIBE_MAX_LISTED_TABLES,
     ResourceAdapterError,
-    ResourceNotFoundError,
-    SourceClosedError,
-    latest_snapshot,
 )
 
 if TYPE_CHECKING:
@@ -238,7 +231,7 @@ def folder_source_from_registration(
     )
 
 
-class FolderResourceAdapter:
+class FolderResourceAdapter(DiscoveryAdapter):
     def __init__(
         self,
         *,
@@ -247,95 +240,54 @@ class FolderResourceAdapter:
         subpaths: tuple[str, ...],
         clock: Callable[[], datetime],
     ) -> None:
-        self._registration = registration
+        super().__init__(registration=registration, clock=clock)
         self._workspace = workspace
         self._subpaths = subpaths
-        self._clock = clock
-        self._lock = asyncio.Lock()
-        self._closed = False
-        self._latest: ResourceBatch | None = None
 
-    @property
-    def registration(self) -> SourceRegistration:
-        return self._registration
-
-    async def reconcile(
+    async def _discover(
         self, request: DiscoveryRequest
-    ) -> AsyncIterator[ResourceBatch]:
-        if not isinstance(request, DiscoveryRequest):
-            raise TypeError("request must be a DiscoveryRequest")
-        if (
-            request.agent_id != self._registration.agent_id
-            or request.source_id != self._registration.id
-        ):
+    ) -> tuple[ResourceBatch, ResourceBatch]:
+        if request.agent_root is None or request.agent_home is None:
             raise ResourceAdapterError(
                 self._registration.id,
-                "source_scope_mismatch",
-                "discovery request does not match this source",
+                "folder_state_unavailable",
+                "Folder discovery needs the host's private agent state paths.",
             )
-        async with self._lock:
-            self._require_open()
-            if request.agent_root is None or request.agent_home is None:
-                raise ResourceAdapterError(
-                    self._registration.id,
-                    "folder_state_unavailable",
-                    "Folder discovery needs the host's private agent state paths.",
-                )
-            try:
-                backend = await LocalWorkspaceBackend.open(
-                    self._workspace,
-                    agent_root=request.agent_root,
-                    agent_home=request.agent_home,
-                    source_data=is_source_data_folder(
-                        self._workspace.root, request.agent_home
-                    ),
-                    limits=LocalWorkspaceLimits(
-                        max_search_results=request.max_inventory,
-                        max_search_entries=1_000_000,
-                        max_search_seconds=_DISCOVERY_SECONDS,
-                    ),
-                    clock=self._clock,
-                )
-            except LocalWorkspaceError as error:
-                raise ResourceAdapterError(
-                    self._registration.id, error.code, error.message
-                ) from error
-            try:
-                batches = await _discover(
-                    backend, self._registration, self._subpaths, request
-                )
-            except LocalWorkspaceError as error:
-                raise ResourceAdapterError(
-                    self._registration.id, error.code, error.message
-                ) from error
-            finally:
-                await backend.close()
-            self._latest = batches[1]
-        for batch in batches:
-            yield batch
-
-    async def inspect(self, resource: ResourceRef) -> ResourceSnapshot:
-        if not isinstance(resource, ResourceRef):
-            raise TypeError("resource must be a ResourceRef")
-        async with self._lock:
-            self._require_open()
-            if (
-                resource.agent_id != self._registration.agent_id
-                or resource.source_id != self._registration.id
-            ):
-                raise ResourceNotFoundError(self._registration.id, resource.resource_id)
-            return latest_snapshot(self._latest, resource, self._clock())
+        try:
+            backend = await LocalWorkspaceBackend.open(
+                self._workspace,
+                agent_root=request.agent_root,
+                agent_home=request.agent_home,
+                source_data=is_source_data_folder(
+                    self._workspace.root, request.agent_home
+                ),
+                limits=LocalWorkspaceLimits(
+                    max_search_results=request.max_inventory,
+                    max_search_entries=1_000_000,
+                    max_search_seconds=_DISCOVERY_SECONDS,
+                ),
+                clock=self._clock,
+            )
+        except LocalWorkspaceError as error:
+            raise ResourceAdapterError(
+                self._registration.id, error.code, error.message
+            ) from error
+        try:
+            return await _discover(backend, self._registration, self._subpaths, request)
+        except LocalWorkspaceError as error:
+            raise ResourceAdapterError(
+                self._registration.id, error.code, error.message
+            ) from error
+        finally:
+            await backend.close()
 
     async def health(self) -> SourceHealth:
         async with self._lock:
             checked_at = self._clock()
             revision = _root_revision(self._workspace.root)
-            return SourceHealth(
-                agent_id=self._registration.agent_id,
-                source_id=self._registration.id,
-                adapter_id=self._registration.adapter_id,
+            return self._health(
+                checked_at,
                 healthy=not self._closed and revision is not None,
-                checked_at=checked_at,
                 source_revision=revision,
                 error_code=(
                     "source_closed"
@@ -344,14 +296,6 @@ class FolderResourceAdapter:
                 ),
                 details={"read_only": True},
             )
-
-    async def close(self) -> None:
-        async with self._lock:
-            self._closed = True
-
-    def _require_open(self) -> None:
-        if self._closed:
-            raise SourceClosedError(self._registration.id)
 
 
 def _root_revision(root: Path) -> str | None:
@@ -529,9 +473,9 @@ async def _discover(
         )
     )
     facets: list[CatalogFacet] = []
-    entries: list[tuple[ResourceKind, str, tuple[str, ...], str | None]] = []
+    entries: list[tuple[ResourceKind, str, str | None]] = []
     for path in folders:
-        entries.append((ResourceKind.FOLDER, path, (), None))
+        entries.append((ResourceKind.FOLDER, path, None))
     for path, physical_revision, size_bytes, modified_at in files:
         identifier = resource_id(ResourceKind.FILE, path)
         format_name = cast(str, structured_file_format(path))
@@ -584,51 +528,25 @@ async def _discover(
                 )
             )
         facets.extend(own)
-        entries.append(
-            (
-                ResourceKind.FILE,
-                path,
-                tuple(item.revision for item in own),
-                physical_revision,
-            )
-        )
-    relationship_revisions: dict[str, list[str]] = {}
-    for item in relationships:
-        for endpoint in (item.from_resource_id, item.to_resource_id):
-            relationship_revisions.setdefault(endpoint, []).append(item.revision)
+        entries.append((ResourceKind.FILE, path, physical_revision))
+    linked = linked_revisions(relationships)
     facets_by_resource: dict[str, list[CatalogFacet]] = {}
     for facet in facets:
         facets_by_resource.setdefault(facet.resource_id, []).append(facet)
-    detailed: list[CatalogEntry] = []
-    for kind, path, facet_revisions, revision_source in entries:
-        identifier = resource_id(kind, path)
-        revision = CatalogResourceRevision.build(
-            resource_id=identifier,
-            sync_id=sync_id,
-            observed_at=observed_at,
-            facet_revisions=facet_revisions,
-            relationship_revisions=tuple(relationship_revisions.get(identifier, ())),
+    detailed = [
+        detailed_entry(
+            request,
+            kind=kind,
+            native_identity=path,
+            name=registration.display_name if path == "." else path,
+            external_uri=(backend.working_directory / path).as_uri(),
+            facets=facets_by_resource.get(resource_id(kind, path), ()),
+            relationship_revisions=linked.get(resource_id(kind, path), ()),
             source_revision=revision_source or root_revision,
+            sensitivity=sensitivity,
         )
-        detailed.append(
-            CatalogEntry(
-                resource=CatalogResource.build(
-                    agent_id=request.agent_id,
-                    source_id=source_id,
-                    native_identity=path,
-                    external_uri=(backend.working_directory / path).as_uri(),
-                    kind=kind,
-                    name=registration.display_name if path == "." else path,
-                    sensitivity=sensitivity,
-                    revision=revision,
-                    first_observed_at=observed_at,
-                    last_observed_at=observed_at,
-                ),
-                revision=revision,
-                facets=tuple(facets_by_resource.get(identifier, ())),
-                detailed=True,
-            )
-        )
+        for kind, path, revision_source in entries
+    ]
     detail = ResourceBatch(
         tier=CatalogTier.DETAIL,
         entries=tuple(detailed),

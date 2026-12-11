@@ -54,7 +54,8 @@ if TYPE_CHECKING:
     import httpx
 
     from ....domains.data.source_files import SourceFileResult
-    from ...registry import SourceBackendContext
+    from ...backends import SourceBackend
+    from ...registry import SourceBackendContext, SourceOperation
 
 HTTP_ADAPTER_ID = "http"
 
@@ -1710,7 +1711,9 @@ def _saved_json(item: _Saved) -> dict[str, object]:
     return data
 
 
-def http_backends(context: SourceBackendContext) -> Mapping[Any, object]:
+def http_backends(
+    context: SourceBackendContext,
+) -> Mapping[SourceOperation, SourceBackend]:
     from ...registry import SourceOperation
 
     folders = FolderBackend(

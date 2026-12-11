@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol, cast
+from typing import cast
 
 from ..._json import FrozenJsonObject
 from ...adapters.local_documents import (
@@ -34,6 +34,11 @@ from ...capabilities import (
 )
 from ...llm.models import ModelSensitivity
 from ...run_modes import MODE_POLICIES
+from ...sources.backends import (
+    FileSearchBackend,
+    PathPatternReadBackend,
+    TextReadBackend,
+)
 from .controller import (
     FILE_SEARCH_CAPABILITY_ID,
     FILE_SEARCH_OUTPUT_KIND,
@@ -117,20 +122,6 @@ class PathPatternQueryRequest:
     resource_ids: frozenset[str] | None
     # Set to save the complete result as a scratchpad table in this area.
     area: ScratchArea | None = None
-
-
-class FileSearchBackend(Protocol):
-    async def search_files(self, request: FileSearchRequest) -> SourceFileResult: ...
-
-
-class TextReadBackend(Protocol):
-    async def read_text(self, request: TextReadRequest) -> SourceFileResult: ...
-
-
-class PathPatternReadBackend(Protocol):
-    async def query_path_pattern(
-        self, request: PathPatternQueryRequest
-    ) -> SourceFileResult: ...
 
 
 def _output(kind: str, result: SourceFileResult) -> ToolOutput:
