@@ -382,9 +382,25 @@ class Scratchpad:
             self._touch(directory)
 
     async def delete(self, key: str) -> None:
-        """Remove one area whose unit of work ended."""
+        """Remove one area whose unit of work ended.
 
-        await self._remove(key, only_unused=False)
+        The removal finishes before a caller's cancellation propagates: the end
+        is already stored, and retention keeps job and occurrence areas until
+        the total cap, so nothing else would remove it soon.
+        """
+
+        worker = asyncio.ensure_future(self._remove(key, only_unused=False))
+        cancelled = False
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            if not worker.cancelled():
+                worker.exception()  # Retrieve it so the loop does not report it.
+            raise asyncio.CancelledError
+        worker.result()
 
     async def _remove(self, key: str, *, only_unused: bool) -> bool:
         directory = self.directory(key)

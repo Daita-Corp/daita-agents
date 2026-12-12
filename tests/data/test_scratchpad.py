@@ -465,6 +465,24 @@ async def _area(scratchpad: Scratchpad, key: str, size: int = 0) -> None:
             (directory / "padding").write_bytes(b"x" * size)
 
 
+async def test_an_ended_area_goes_even_when_close_cancels_the_removal(
+    tmp_path: Path,
+) -> None:
+    scratchpad = Scratchpad(tmp_path.resolve() / "scratchpad", clock=_Clock())
+    key = job_area("job-ended")
+    try:
+        await _area(scratchpad, key)
+        async with scratchpad.using(key):
+            removal = asyncio.create_task(scratchpad.delete(key))
+            await asyncio.sleep(0)  # One loop turn: the removal waits on the area.
+            removal.cancel()  # Closing the agent cancels the job's worker here.
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+        assert not scratchpad.directory(key).exists()
+    finally:
+        await scratchpad.close()
+
+
 async def test_retention_follows_the_agent_clock(tmp_path: Path) -> None:
     clock = _Clock()
     live: set[str] = set()
