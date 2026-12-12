@@ -187,6 +187,19 @@ async def test_the_kit_fails_a_type_whose_reads_ignore_their_filters() -> None:
         await assert_source_type(broken, memory_fixture)
 
 
+async def test_the_kit_fails_a_form_whose_prefill_connects_another_source() -> None:
+    honest = memory_source_type()
+    assert honest.connect is not None
+    broken = replace(
+        honest,
+        connect=replace(
+            honest.connect, from_configuration=lambda configuration: {"name": "other"}
+        ),
+    )
+    with pytest.raises(AssertionError):
+        await assert_source_type(broken, memory_fixture)
+
+
 async def test_the_kit_fails_a_type_whose_driver_is_missing() -> None:
     missing = replace(
         memory_source_type(),

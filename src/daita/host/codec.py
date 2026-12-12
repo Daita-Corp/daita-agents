@@ -112,13 +112,10 @@ from ..semantics import (
 )
 from ..skills.store import Skill, SkillSummary
 from ..sources.models import LinkCheck, SourceHealth, SourceRegistration
+from ..sources.registry import SourceChoice, SourceTestResult
 from ..sources.types.folder.folder import FolderSource
 from ..sources.types.http.http import HttpAuth, HttpSource
-from ..sources.types.postgresql.postgresql import (
-    PostgreSQLProbeResult,
-    PostgreSQLProbeSchema,
-    PostgreSQLSource,
-)
+from ..sources.types.postgresql.postgresql import PostgreSQLSource
 from ..sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from ..sources.types.sqlite.sqlite import SQLiteSource
 from ..storage.sqlite_codecs import (
@@ -633,8 +630,6 @@ for _record in (
     ModelRouteCandidate,
     OnceSchedule,
     OutcomeArtifactReference,
-    PostgreSQLProbeResult,
-    PostgreSQLProbeSchema,
     RelationalWriteReadiness,
     RetryPolicy,
     RoutineIntent,
@@ -646,6 +641,7 @@ for _record in (
     Skill,
     SkillSummary,
     SourceEditPreview,
+    SourceChoice,
     SourceEditResult,
     SourceHealth,
     SourcePermissionResource,
@@ -653,6 +649,7 @@ for _record in (
     SourcePermissionSummary,
     SourcePermissionsInspection,
     SourcePermissionsPreview,
+    SourceTestResult,
     SupervisorStatus,
     ToolCall,
     ToolResultBlock,

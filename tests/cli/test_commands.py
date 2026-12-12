@@ -28,6 +28,7 @@ from daita import (
     PostgreSQLSource,
     Skill,
     SkillSummary,
+    SourceTypeRegistry,
     SQLiteSource,
     cli,
 )
@@ -55,7 +56,7 @@ from daita.llm.models import (
     ToolCall,
 )
 from daita.llm.providers.mock import MockModelProvider
-from daita.security import SecretReference
+from daita.security import EmptySecretProvider, SecretReference
 from tests.support.cli import (
     invoke as _invoke,
     json_lines as _json_lines,
@@ -440,6 +441,15 @@ def test_chat_subcommand_is_a_strict_alias_of_the_textual_app():
     assert await_args.kwargs["conversation_id"] == "conversation-1"
 
 
+def _attached_source(args: argparse.Namespace) -> object:
+    """The source the attach flags connect, built through the type's form."""
+
+    adapter_id, settings, credential = cli._source_from_attach_args(args)
+    form = SourceTypeRegistry().require(adapter_id).connect
+    assert form is not None
+    return form.source(settings, args.source_name, credential, EmptySecretProvider())
+
+
 def test_attach_parser_builds_postgresql_source_with_secret_reference():
     args = cli.build_parser().parse_args(
         [
@@ -465,7 +475,7 @@ def test_attach_parser_builds_postgresql_source_with_secret_reference():
         ]
     )
 
-    source = cli._source_from_attach_args(args)
+    source = _attached_source(args)
 
     assert isinstance(source, PostgreSQLSource)
     assert source.host == "127.0.0.1"
@@ -495,7 +505,7 @@ def test_attach_parser_builds_folder_source(tmp_path: Path):
         ["attach", "atlas", "folder", str(tmp_path), "--source-name", "Drop"]
     )
 
-    source = cli._source_from_attach_args(args)
+    source = _attached_source(args)
 
     assert isinstance(source, FolderSource)
     assert Path(source.root) == tmp_path
@@ -508,7 +518,7 @@ def test_attach_parser_builds_sqlite_source_with_its_name(tmp_path: Path):
         ["attach", "atlas", "sqlite", str(database), "--source-name", "Sales"]
     )
 
-    source = cli._source_from_attach_args(args)
+    source = _attached_source(args)
 
     assert isinstance(source, SQLiteSource)
     assert Path(source.path) == database
@@ -538,7 +548,7 @@ def test_attach_parser_builds_http_source(tmp_path: Path):
         ]
     )
 
-    source = cli._source_from_attach_args(args)
+    source = _attached_source(args)
 
     assert isinstance(source, HttpSource)
     assert source.base_url == "https://api.usaspending.gov/api/v2"

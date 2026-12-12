@@ -39,7 +39,7 @@ from ..catalog.models import (
     catalog_resource_id,
 )
 from ..errors import DaitaError
-from ..security import SecretProvider
+from ..security import SecretProvider, SecretReference
 from .discovery import DiscoveryAdapter, detailed_entry, linked_revisions, references
 from .models import DiscoveryRequest, ResourceRef, SourceHealth, SourceRegistration
 from .protocols import (
@@ -50,6 +50,8 @@ from .protocols import (
 )
 from .registry import (
     SourceBackendContext,
+    SourceConnectForm,
+    SourceFormField,
     SourceOperation,
     SourceType,
     SourceTypeRegistry,
@@ -790,8 +792,66 @@ async def assert_source_type(source_type: SourceType, factory: SourceFactory) ->
             for operation, contract in _CONTRACTS.items():
                 if operation in source_type.operations:
                     await contract(run)
+            await _connect_form(run)
         finally:
             await agent.close()
+
+
+async def _connect_form(run: _Run) -> None:
+    """Settings prefilled from a stored source connect it again, and its test runs.
+
+    A type without a connect form can only be attached from Python.
+    """
+
+    from .protocols import HomeBoundSource
+    from .registry import SourceTestResult
+
+    form = run.source_type.connect
+    if form is None:
+        return
+    prefill = form.from_configuration
+    if prefill is None:
+        raise AssertionError(
+            "a connect form prefills an edit from the stored configuration"
+        )
+    stored = run.registration
+    settings = prefill(stored.configuration)
+    credential = next(
+        (
+            SecretReference.parse(value)
+            for name in run.source_type.credential_fields
+            if isinstance(value := stored.configuration.get(name), str)
+        ),
+        None,
+    )
+    secrets = run.fixture.secret_provider
+    source = form.source(settings, stored.display_name, credential, secrets)
+    if isinstance(source, HomeBoundSource):
+        # Its data folder is the agent's to choose, so only the settings recur.
+        source = source.bind_home(run.agent.home)
+    adapter = await source.open(
+        agent_id=run.agent.id, attached_at=CONTRACT_NOW, clock=lambda: CONTRACT_NOW
+    )
+    try:
+        reopened = adapter.registration
+    finally:
+        await adapter.close()
+    _expect(
+        prefill(reopened.configuration) == settings,
+        "connecting from the form's prefill must keep every setting",
+    )
+    if not isinstance(run.fixture.source, HomeBoundSource):
+        _expect(
+            (reopened.id, reopened.configuration) == (stored.id, stored.configuration),
+            "connecting from the form's prefill must reproduce the stored source",
+        )
+    if form.test is not None:
+        result = await form.test(settings, credential, secrets)
+        _expect(
+            isinstance(result, SourceTestResult)
+            and (result.setting is None or result.setting in form.settings),
+            "a form's test returns choices for one of its settings",
+        )
 
 
 def _assert_settings(source_type: SourceType, *, builtin: bool) -> None:
@@ -1288,12 +1348,34 @@ def memory_source_type(
         del context
         return {SourceOperation.TABULAR_READ: MemoryTabularBackend(tables)}
 
+    def connect(
+        settings: Mapping[str, object],
+        name: str | None,
+        credential: SecretReference | None,
+        secrets: SecretProvider,
+    ) -> MemorySource:
+        del name, secrets
+        return MemorySource(
+            str(settings["name"]),
+            tables,
+            None if credential is None else credential.to_uri(),
+            adapter_id,
+        )
+
     return SourceType(
         adapter_id=adapter_id,
         label=label,
         from_registration=from_registration,
         operations=frozenset({SourceOperation.TABULAR_READ}),
         create_backends=backends,
+        connect=SourceConnectForm(
+            settings={"name": {"type": "string", "minLength": 1}},
+            required=("name",),
+            build=connect,
+            agent=False,
+            fields={"name": SourceFormField("Name")},
+            from_configuration=lambda configuration: {"name": configuration["name"]},
+        ),
     )
 
 

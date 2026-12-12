@@ -72,7 +72,11 @@ from ..semantics import SemanticAnnotationState, SemanticAnnotationView, Semanti
 from ..skills import Skill, SkillSummary
 from ..sources.models import LinkCheck, SourceHealth, SourceRegistration
 from ..sources.protocols import ResourceSource
-from ..sources.types.postgresql.postgresql import PostgreSQLProbeResult
+from ..sources.registry import SourceTestResult
+from ..sources.types.postgresql.postgresql import (
+    PostgreSQLProbeResult,
+    postgresql_probe_result,
+)
 from ..sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from ..storage.sqlite_records import (
     EffectReceipt,
@@ -111,8 +115,8 @@ BACKOFF_MAX_SECONDS = 5.0
 ATTACH_TIMEOUT_SECONDS = 30.0
 # Members whose callback the host replaces with one interaction of this kind.
 _CONFIRMATIONS: typing.Final = {
-    "edit_sqlite_source": InteractionKind.SOURCE_EDIT_CONFIRMATION,
-    "edit_postgresql_source": InteractionKind.SOURCE_EDIT_CONFIRMATION,
+    "edit_source_settings": InteractionKind.SOURCE_EDIT_CONFIRMATION,
+    "replace_source_credential": InteractionKind.SOURCE_EDIT_CONFIRMATION,
     "create_routine": InteractionKind.ROUTINE_CONFIRMATION,
     "update_routine": InteractionKind.ROUTINE_CONFIRMATION,
 }
@@ -1212,33 +1216,6 @@ class RemoteAgent:
     async def attach(self, source: ResourceSource) -> SourceRegistration:
         return await self._call("attach", locals())
 
-    async def attach_sqlite(
-        self,
-        path: str | Path,
-        *,
-        name: str | None = None,
-    ) -> SourceRegistration:
-        return await self._call("attach_sqlite", locals())
-
-    async def edit_sqlite_source(
-        self,
-        source_id: str,
-        path: str | Path,
-        *,
-        confirmation_handler: SourceEditConfirmationHandler,
-        name: str | None = None,
-    ) -> SourceEditResult | None:
-        return await self._call("edit_sqlite_source", locals())
-
-    async def store_postgresql_password(self, password: str) -> SecretReference:
-        return await self._call("store_postgresql_password", locals())
-
-    async def delete_postgresql_password(
-        self,
-        reference: SecretReference,
-    ) -> None:
-        return await self._call("delete_postgresql_password", locals())
-
     async def store_source_credential(
         self, adapter_id: str, secret: str
     ) -> SecretReference:
@@ -1248,6 +1225,83 @@ class RemoteAgent:
         self, adapter_id: str, reference: SecretReference
     ) -> None:
         return await self._call("delete_source_credential", locals())
+
+    async def connect_source(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        credential: SecretReference | None = None,
+        name: str | None = None,
+    ) -> SourceRegistration:
+        return await self._call("connect_source", locals())
+
+    async def test_source(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        credential: SecretReference | None = None,
+    ) -> SourceTestResult:
+        return await self._call("test_source", locals())
+
+    async def edit_source_settings(
+        self,
+        source_id: str,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+        credential: SecretReference | None = None,
+        name: str | None = None,
+    ) -> SourceEditResult | None:
+        return await self._call("edit_source_settings", locals())
+
+    async def replace_source_credential(
+        self,
+        source_id: str,
+        credential: SecretReference,
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+    ) -> SourceEditResult | None:
+        return await self._call("replace_source_credential", locals())
+
+    # Per-type wrappers over the generic source API, kept for existing callers.
+
+    async def attach_sqlite(
+        self,
+        path: str | Path,
+        *,
+        name: str | None = None,
+    ) -> SourceRegistration:
+        return await self.connect_source(
+            "sqlite", {"path": os.path.abspath(path)}, name=name
+        )
+
+    async def edit_sqlite_source(
+        self,
+        source_id: str,
+        path: str | Path,
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+        name: str | None = None,
+    ) -> SourceEditResult | None:
+        return await self.edit_source_settings(
+            source_id,
+            "sqlite",
+            {"path": os.path.abspath(path)},
+            confirmation_handler=confirmation_handler,
+            name=name,
+        )
+
+    async def store_postgresql_password(self, password: str) -> SecretReference:
+        return await self.store_source_credential("postgresql", password)
+
+    async def delete_postgresql_password(
+        self,
+        reference: SecretReference,
+    ) -> None:
+        await self.delete_source_credential("postgresql", reference)
 
     async def probe_postgresql(
         self,
@@ -1260,7 +1314,19 @@ class RemoteAgent:
         ssl_mode: str = "require",
         public_network_only: bool = False,
     ) -> PostgreSQLProbeResult:
-        return await self._call("probe_postgresql", locals())
+        result = await self.test_source(
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
+            credential=credential,
+        )
+        return postgresql_probe_result(result)
 
     async def attach_postgresql(
         self,
@@ -1275,7 +1341,22 @@ class RemoteAgent:
         public_network_only: bool = False,
         name: str | None = None,
     ) -> SourceRegistration:
-        return await self._call("attach_postgresql", locals())
+        """Attach PostgreSQL with all reads and zero exact update scopes."""
+
+        return await self.connect_source(
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "schemas": _as_tuple(schemas),
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
+            credential=credential,
+            name=name,
+        )
 
     async def edit_postgresql_source(
         self,
@@ -1292,7 +1373,24 @@ class RemoteAgent:
         public_network_only: bool = False,
         name: str | None = None,
     ) -> SourceEditResult | None:
-        return await self._call("edit_postgresql_source", locals())
+        """Edit PostgreSQL with a reviewed atomic connection handoff."""
+
+        return await self.edit_source_settings(
+            source_id,
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "schemas": _as_tuple(schemas),
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
+            confirmation_handler=confirmation_handler,
+            credential=credential,
+            name=name,
+        )
 
     async def inspect_source_permissions(
         self,
@@ -1412,6 +1510,12 @@ def _guard(callback: Callable[..., object], *arguments: object) -> None:
         callback(*arguments)
     except Exception:
         _LOGGER.exception("host client callback failed")
+
+
+def _as_tuple(value: object) -> object:
+    # A list setting crosses the host socket as a tuple; text stays text, so
+    # the form refuses it rather than splitting it into characters.
+    return tuple(value) if isinstance(value, tuple | list) else value
 
 
 __all__ = ["HostClient", "HostUnavailableError", "RemoteAgent", "connect"]

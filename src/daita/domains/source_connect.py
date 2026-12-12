@@ -95,7 +95,7 @@ def _declaration(
     adapter_id = cast(str, arguments["type"])
     source_type = registry.get(adapter_id)
     form = None if source_type is None else source_type.connect
-    if source_type is None or form is None:
+    if source_type is None or form is None or not form.agent:
         raise CapabilityInputError(
             "source_type_unsupported",
             "The agent cannot connect this source type; a person can attach it.",
@@ -230,12 +230,12 @@ def source_connect_declarations(
     secrets: SecretProvider,
     connected: ConnectedNotice,
 ) -> SourceConnectDeclarations | None:
-    """The tool for every registered type with a connect form; None when none has."""
+    """The tool for every type whose form the agent may use; None when none is."""
 
     forms = {
         source_type.adapter_id: (source_type, source_type.connect)
         for source_type in registry.types()
-        if source_type.connect is not None
+        if source_type.connect is not None and source_type.connect.agent
     }
     if not forms:
         return None

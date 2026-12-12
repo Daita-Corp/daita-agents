@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -86,9 +87,11 @@ from .sources.protocols import (
     ResourceAdapterError as SourceRefreshError,
     ResourceSource,
 )
+from .sources.registry import SourceTestResult
 from .sources.types.postgresql.postgresql import (
     PostgreSQLProbeResult,
     PostgreSQLSourceError,
+    postgresql_probe_result,
 )
 from .sources.types.postgresql.postgresql_query import PostgreSQLReadDiagnostics
 from .sources.types.postgresql.postgresql_write import RelationalWriteReadiness
@@ -1098,38 +1101,6 @@ class Agent:
             confirmation_handler=confirmation_handler,
         )
 
-    async def attach_sqlite(
-        self,
-        path: str | Path,
-        *,
-        name: str | None = None,
-    ) -> SourceRegistration:
-        return await self._embedded.attach_sqlite(path, name=name)
-
-    async def edit_sqlite_source(
-        self,
-        source_id: str,
-        path: str | Path,
-        *,
-        confirmation_handler: SourceEditConfirmationHandler,
-        name: str | None = None,
-    ) -> SourceEditResult | None:
-        return await self._embedded.edit_sqlite_source(
-            source_id,
-            path,
-            confirmation_handler=confirmation_handler,
-            name=name,
-        )
-
-    async def store_postgresql_password(self, password: str) -> SecretReference:
-        return await self._embedded.store_postgresql_password(password)
-
-    async def delete_postgresql_password(
-        self,
-        reference: SecretReference,
-    ) -> None:
-        await self._embedded.delete_postgresql_password(reference)
-
     async def store_source_credential(
         self, adapter_id: str, secret: str
     ) -> SecretReference:
@@ -1142,6 +1113,108 @@ class Agent:
     ) -> None:
         await self._embedded.delete_source_credential(adapter_id, reference)
 
+    async def connect_source(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        credential: SecretReference | None = None,
+        name: str | None = None,
+    ) -> SourceRegistration:
+        """Attach one source of any type from the settings its connect form takes.
+
+        A credential is a reference, never a setting: store a secret first with
+        ``store_source_credential``.
+        """
+
+        return await self._embedded.connect_source(
+            adapter_id, settings, credential=credential, name=name
+        )
+
+    async def test_source(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        credential: SecretReference | None = None,
+    ) -> SourceTestResult:
+        """Check a source is reachable and list the choices it offers; stores nothing."""
+
+        return await self._embedded.test_source(
+            adapter_id, settings, credential=credential
+        )
+
+    async def edit_source_settings(
+        self,
+        source_id: str,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+        credential: SecretReference | None = None,
+        name: str | None = None,
+    ) -> SourceEditResult | None:
+        """Review and edit one source from new settings; no credential keeps its own."""
+
+        return await self._embedded.edit_source_settings(
+            source_id,
+            adapter_id,
+            settings,
+            confirmation_handler=confirmation_handler,
+            credential=credential,
+            name=name,
+        )
+
+    async def replace_source_credential(
+        self,
+        source_id: str,
+        credential: SecretReference,
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+    ) -> SourceEditResult | None:
+        """Review and give one source a new credential, keeping its settings."""
+
+        return await self._embedded.replace_source_credential(
+            source_id, credential, confirmation_handler=confirmation_handler
+        )
+
+    # Per-type wrappers over the generic source API, kept for existing callers.
+
+    async def attach_sqlite(
+        self,
+        path: str | Path,
+        *,
+        name: str | None = None,
+    ) -> SourceRegistration:
+        return await self.connect_source(
+            "sqlite", {"path": os.path.abspath(path)}, name=name
+        )
+
+    async def edit_sqlite_source(
+        self,
+        source_id: str,
+        path: str | Path,
+        *,
+        confirmation_handler: SourceEditConfirmationHandler,
+        name: str | None = None,
+    ) -> SourceEditResult | None:
+        return await self.edit_source_settings(
+            source_id,
+            "sqlite",
+            {"path": os.path.abspath(path)},
+            confirmation_handler=confirmation_handler,
+            name=name,
+        )
+
+    async def store_postgresql_password(self, password: str) -> SecretReference:
+        return await self.store_source_credential("postgresql", password)
+
+    async def delete_postgresql_password(
+        self,
+        reference: SecretReference,
+    ) -> None:
+        await self.delete_source_credential("postgresql", reference)
+
     async def probe_postgresql(
         self,
         *,
@@ -1153,15 +1226,19 @@ class Agent:
         ssl_mode: str = "require",
         public_network_only: bool = False,
     ) -> PostgreSQLProbeResult:
-        return await self._embedded.probe_postgresql(
-            host=host,
-            database=database,
-            username=username,
+        result = await self.test_source(
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
             credential=credential,
-            port=port,
-            ssl_mode=ssl_mode,
-            public_network_only=public_network_only,
         )
+        return postgresql_probe_result(result)
 
     async def attach_postgresql(
         self,
@@ -1178,15 +1255,18 @@ class Agent:
     ) -> SourceRegistration:
         """Attach PostgreSQL with all reads and zero exact update scopes."""
 
-        return await self._embedded.attach_postgresql(
-            host=host,
-            database=database,
-            username=username,
+        return await self.connect_source(
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "schemas": _as_tuple(schemas),
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
             credential=credential,
-            schemas=schemas,
-            port=port,
-            ssl_mode=ssl_mode,
-            public_network_only=public_network_only,
             name=name,
         )
 
@@ -1207,17 +1287,20 @@ class Agent:
     ) -> SourceEditResult | None:
         """Edit PostgreSQL with a reviewed atomic connection handoff."""
 
-        return await self._embedded.edit_postgresql_source(
+        return await self.edit_source_settings(
             source_id,
-            host=host,
-            database=database,
-            username=username,
-            credential=credential,
-            schemas=schemas,
+            "postgresql",
+            {
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "schemas": _as_tuple(schemas),
+                "ssl_mode": ssl_mode,
+                "public_network_only": public_network_only,
+            },
             confirmation_handler=confirmation_handler,
-            port=port,
-            ssl_mode=ssl_mode,
-            public_network_only=public_network_only,
+            credential=credential,
             name=name,
         )
 
@@ -1476,6 +1559,12 @@ def _validate_config(config: AgentConfig | None) -> None:
         if not isinstance(config, AgentConfig):
             raise TypeError("config must be AgentConfig or None")
         config.__post_init__()
+
+
+def _as_tuple(value: object) -> object:
+    # A list setting crosses the host socket as a tuple; text stays text, so
+    # the form refuses it rather than splitting it into characters.
+    return tuple(value) if isinstance(value, tuple | list) else value
 
 
 __all__ = [

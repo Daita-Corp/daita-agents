@@ -89,12 +89,12 @@ async def test_secrets_never_reach_the_log_and_are_redacted_from_errors(
         for harness in (accepted, refused):
             await harness.create_agent()
         stored = await accepted.http.post(
-            "/v1/agents/sales/sources/postgresql/passwords",
-            json={"password": SENTINEL},
+            "/v1/agents/sales/source-credentials",
+            json={"adapter_id": "postgresql", "secret": SENTINEL},
         )
         failed = await refused.http.post(
-            "/v1/agents/sales/sources/postgresql/passwords",
-            json={"password": SENTINEL},
+            "/v1/agents/sales/source-credentials",
+            json={"adapter_id": "postgresql", "secret": SENTINEL},
         )
         configured = await accepted.http.post(
             "/v1/agents/sales/model",
@@ -112,5 +112,5 @@ async def test_secrets_never_reach_the_log_and_are_redacted_from_errors(
     for response in (failed, configured):
         assert SENTINEL not in response.text
     log = accepted.paths.log.read_text(encoding="utf-8")
-    assert "/sources/postgresql/passwords" in log
+    assert "/source-credentials" in log
     assert SENTINEL not in log

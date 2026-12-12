@@ -347,11 +347,20 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
    tool-card titles and time-limit codes), `requires` (driver modules and the
    `daita-agents[extra]` that installs them; no extra for a core dependency)
    and `local_files` (hosted hosts skip a type that reads local files).
-6. Give each declared operation a backend with that operation's protocol
+6. Declare its connect form (`SourceType.connect`, a `SourceConnectForm`):
+   the agent-facing `settings` schemas and `build`, the person-facing `fields`
+   (a credential is one `secret` field, never a setting, per invariant 8), and
+   the `shortcut`, `test` and `from_configuration` hooks it needs. Set
+   `agent=False` unless the agent may declare one through `source_connect`.
+   People connect, test and edit it through the generic `connect_source`,
+   `test_source` and `edit_source_settings`; add no per-type host route or
+   `Agent` method.
+7. Give each declared operation a backend with that operation's protocol
    (`sources/backends.py`; checked when an agent is composed). Run
    `assert_source_type(source_type, factory)` from `daita.sources.testing`: the
-   factory seeds the standard dataset, and every declared operation must pass its
-   contract. Add one public end-to-end test.
+   factory seeds the standard dataset, every declared operation must pass its
+   contract, and the form must connect the source again from its prefill. Add
+   one public end-to-end test.
 
 ### Add a model provider
 1. Implement `ManagedModelProvider` under `src/daita/llm/providers/`, delegating
