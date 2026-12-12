@@ -614,7 +614,7 @@ class PresentationController:
         )
         if chosen is None:
             return None
-        return {**settings, result.setting: list(chosen)}
+        return {**settings, result.setting: tuple(chosen)}
 
     async def catalog_summary(self) -> Any:
         return await self.require_agent().catalog_summary()

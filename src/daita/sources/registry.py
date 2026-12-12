@@ -286,7 +286,7 @@ class SourceConnectForm:
         item = self.fields[name]
         if item.kind is SourceFieldKind.LIST:
             parts = text.split(",") if isinstance(text, str) else list(text)
-            items = [part.strip() for part in parts if part.strip()]
+            items = tuple(part.strip() for part in parts if part.strip())
             return items or None
         if not isinstance(text, str):
             raise ValueError(f"{item.title} takes one value")
@@ -329,7 +329,7 @@ class SourceConnectForm:
         """Entered values over ``base`` (e.g. a pasted URL's) over each default.
 
         A field left blank sends its default; a hidden field and the secret are
-        never sent.
+        never sent. Lists come out as tuples, which the host wire carries.
         """
 
         values = {
@@ -342,7 +342,7 @@ class SourceConnectForm:
             **{key: value for key, value in entered.items() if value is not None},
         }
         return {
-            key: value
+            key: tuple(value) if isinstance(value, list) else value
             for key, value in values.items()
             if key in self.fields
             and not _is_secret(self.fields[key])

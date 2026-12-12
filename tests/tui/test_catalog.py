@@ -456,7 +456,7 @@ async def test_postgresql_source_edit_probes_and_selects_schemas():
         (edited,) = agent.edited
         settings = edited["settings"]
         assert isinstance(settings, dict)
-        assert settings["schemas"] == ["core", "sales"]
+        assert settings["schemas"] == ("core", "sales")
         # A blank password keeps the saved one.
         assert edited["credential"] == saved
         assert agent.secrets == {}
@@ -516,7 +516,7 @@ async def test_a_folder_source_edits_through_its_form():
         (edited,) = agent.edited
         assert edited["settings"] == {
             "root": "/data/reports",
-            "subpaths": ["2026", "archive"],
+            "subpaths": ("2026", "archive"),
         }
         app.exit(0)
 

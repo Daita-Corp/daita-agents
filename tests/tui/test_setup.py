@@ -1126,7 +1126,7 @@ async def test_postgresql_setup_probes_and_preselects_schemas_with_tables():
         (connected,) = agent.connected
         settings = connected["settings"]
         assert isinstance(settings, dict)
-        assert settings["schemas"] == ["core", "sales"]
+        assert settings["schemas"] == ("core", "sales")
         # The connected source keeps its password.
         assert list(agent.secrets.values()) == ["secret"]
         app.exit(0)
@@ -1336,8 +1336,8 @@ async def test_http_source_setup_shows_its_fields_and_attaches():
             "url": "https://api.example.com/v2",
             "auth": HttpAuth.HEADER.value,
             "auth_name": "X-Api-Key",
-            "post_paths": ["/search/", "/export/"],
-            "download_hosts": ["files.example.com"],
+            "post_paths": ("/search/", "/export/"),
+            "download_hosts": ("files.example.com",),
         }
         assert agent.secrets == {connected["credential"]: "fixture-api-key"}
         app.exit(0)

@@ -243,11 +243,12 @@ def test_typed_values_become_settings_by_the_form_alone() -> None:
     settings = form.settings_from(entered)
 
     # Blank fields send their defaults; a hidden field and the secret never go.
+    # Lists come out as tuples because the host wire carries no lists.
     assert settings == {
         "url": "https://api.example.test",
         "auth": "none",
-        "post_paths": ["/a/", "/b/"],
-        "download_hosts": [],
+        "post_paths": ("/a/", "/b/"),
+        "download_hosts": (),
         "requests_per_minute": 30,
     }
     keyed = form.settings_from({**entered, "auth": "header"})
