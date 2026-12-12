@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
-from daita import SourceTypeRegistry
+from typing import Any
 
 from .models import (
     UserInputError,
@@ -275,25 +273,6 @@ def parse_source_override(message: str) -> tuple[str, str] | None:
         selector_characters.append(character)
         position += 1
     raise UserInputError("Close the quoted @ source name before entering a question.")
-
-
-def parse_postgresql_connection_url(
-    value: str,
-) -> tuple[str, int, str, str, str | None, str]:
-    """The PostgreSQL form's URL shortcut, in the order the setup screen reads."""
-
-    form = SourceTypeRegistry().require("postgresql").connect
-    if form is None or form.shortcut is None:
-        raise ValueError("PostgreSQL connection URLs are not supported")
-    settings, password = form.shortcut(value)
-    return (
-        cast(str, settings["host"]),
-        cast(int, settings["port"]),
-        cast(str, settings["database"]),
-        cast(str, settings["username"]),
-        password,
-        cast(str, settings["ssl_mode"]),
-    )
 
 
 def render_skill_editor_document(name: str, description: str, instructions: str) -> str:

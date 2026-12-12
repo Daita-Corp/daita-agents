@@ -21,6 +21,7 @@ from daita.llm.models import FinishReason, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
 from daita.security import EmptySecretProvider
 from daita.sources.models import SourceHealth
+from daita.sources.registry import SourceTestResult
 from daita.tui.screens.chat import welcome_text
 from tests.support.host import StartHost, host_workspace, remote_agent, short_root
 from tests.support.mcp import MemoryKeychain, conformance_identities, mock_transport
@@ -35,6 +36,7 @@ from tests.tui._support import (
     ConfirmScreen,
     DaitaApp,
     Footer,
+    FormAgent,
     Input,
     ModelSetupScreen,
     OptionList,
@@ -52,7 +54,6 @@ from tests.tui._support import (
     WelcomeView,
     _create_sqlite_source,
     asyncio,
-    parse_postgresql_connection_url,
     pytest,
     redact_presentation_value,
     settle_until,
@@ -61,17 +62,19 @@ from tests.tui._support import (
 
 
 def test_postgresql_url_and_redaction():
-    host, port, database, username, password, ssl = parse_postgresql_connection_url(
+    form = SourceTypeRegistry().require("postgresql").connect
+    assert form is not None and form.shortcut is not None
+    settings, password = form.shortcut(
         "postgresql://reader:p@db.example/app?sslmode=require"
     )
-    assert (host, port, database, username, password, ssl) == (
-        "db.example",
-        5432,
-        "app",
-        "reader",
-        "p",
-        "require",
-    )
+    assert (
+        settings["host"],
+        settings["port"],
+        settings["database"],
+        settings["username"],
+        password,
+        settings["ssl_mode"],
+    ) == ("db.example", 5432, "app", "reader", "p", "require")
     assert redact_presentation_value({"password": "x", "ok": 1}) == {
         "password": "[redacted]",
         "ok": 1,
@@ -993,17 +996,10 @@ async def test_control_screens_use_terminal_defaults_and_retain_dialog_geometry(
 
 
 @pytest.mark.tui_driven
-async def test_source_setup_accepts_a_successfully_attached_empty_catalog(monkeypatch):
+async def test_source_setup_accepts_a_successfully_attached_empty_catalog():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    attach_count = 0
-
-    async def attach_sqlite(_path: Path, *, name: str | None) -> object:
-        nonlocal attach_count
-        attach_count += 1
-        assert name == "Fixture"
-        return SimpleNamespace(id=f"source-{attach_count}")
-
-    monkeypatch.setattr(app.controller, "attach_sqlite", attach_sqlite)
+    agent = FormAgent()
+    app.controller.agent = agent  # type: ignore[assignment]
 
     async with app.run_test(size=(100, 32)) as pilot:
         modal_task = asyncio.create_task(app._await_modal(SourceSetupScreen()))
@@ -1011,16 +1007,13 @@ async def test_source_setup_accepts_a_successfully_attached_empty_catalog(monkey
         screen = app.screen
         assert isinstance(screen, SourceSetupScreen)
         screen.query_one("#source-type", Select).value = "sqlite"
+        await settle_until(pilot, lambda: bool(screen.query("#field-path")))
         screen.query_one("#source-name", Input).value = "Fixture"
-        screen.query_one("#source-path", Input).value = "/fixture.sqlite"
+        screen.query_one("#field-path", Input).value = "/fixture.sqlite"
 
         assert await pilot.click("#attach-source", offset=(2, 1)) is True
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if modal_task.done():
-                break
-        assert attach_count == 1
-        assert modal_task.done() is True
+        await settle_until(pilot, modal_task.done)
+        assert [item["name"] for item in agent.connected] == ["Fixture"]
         assert await modal_task is True
         app.exit(0)
 
@@ -1028,163 +1021,114 @@ async def test_source_setup_accepts_a_successfully_attached_empty_catalog(monkey
 @pytest.mark.tui_driven
 async def test_source_setup_starts_with_unfilled_labeled_fields():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    async with app.run_test(size=(100, 32)) as pilot:
+    async with app.run_test(size=(100, 40)) as pilot:
         await app.push_screen(SourceSetupScreen())
         await pilot.pause()
         setup = app.screen
         assert isinstance(setup, SourceSetupScreen)
-
-        field_ids = (
-            "source-name",
-            "source-path",
-            "pg-host",
-            "pg-port",
-            "pg-database",
-            "pg-username",
-            "pg-password",
-            "pg-schemas",
-        )
-        assert all(
-            setup.query_one(f"#{field_id}", Input).value == "" for field_id in field_ids
-        )
         assert setup.query_one("#source-type", Select).value is Select.NULL
-        assert setup.query_one("#pg-ssl", Select).value is Select.NULL
-        assert setup.query_one("#pg-port", Input).placeholder == "Port"
-        assert setup.query_one("#pg-schemas", Input).placeholder == (
-            "Schemas (comma-separated)"
-        )
+        assert setup.query_one("#source-name", Input).value == ""
+
+        setup.query_one("#source-type", Select).value = "postgresql"
+        await settle_until(pilot, lambda: bool(setup.query("#form-enter-fields")))
+        setup.query_one("#form-enter-fields", Button).press()
+        await settle_until(pilot, lambda: setup.query_one("#field-host").display)
+        inputs = tuple(setup.query("#source-fields Input").results(Input))
+        assert inputs
+        assert all(item.value == "" and item.placeholder for item in inputs)
+        assert setup.query_one("#field-ssl_mode", Select).value is Select.NULL
         app.exit(0)
 
 
 @pytest.mark.tui_driven
-async def test_postgresql_url_honors_an_explicit_ssl_selection(monkeypatch):
+async def test_postgresql_url_honors_an_explicit_ssl_selection():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    credential = SecretReference.keychain("test-postgresql-url-ssl")
-    probed: dict[str, object] = {}
+    agent = FormAgent(setting="schemas", choices=(("analytics", True),))
+    app.controller.agent = agent  # type: ignore[assignment]
 
-    async def store_password(_password: str) -> SecretReference:
-        return credential
-
-    async def probe_postgresql(**kwargs: object) -> object:
-        probed.update(kwargs)
-        return SimpleNamespace(
-            schemas=(SimpleNamespace(name="analytics", has_base_tables=True),),
-            truncated=False,
-        )
-
-    async def attach_postgresql(**_kwargs: object) -> object:
-        return SimpleNamespace(id="source-postgresql")
-
-    monkeypatch.setattr(app.controller, "store_postgresql_password", store_password)
-    monkeypatch.setattr(app.controller, "probe_postgresql", probe_postgresql)
-    monkeypatch.setattr(app.controller, "attach_postgresql", attach_postgresql)
-
-    async with app.run_test(size=(100, 32)) as pilot:
+    async with app.run_test(size=(100, 40)) as pilot:
         modal_task = asyncio.create_task(app._await_modal(SourceSetupScreen()))
         await pilot.pause()
         setup = app.screen
         assert isinstance(setup, SourceSetupScreen)
         setup.query_one("#source-type", Select).value = "postgresql"
         # The form shows PostgreSQL's fields once the type change settles.
-        await pilot.pause()
-        setup.query_one("#source-path", Input).value = (
+        await settle_until(pilot, lambda: bool(setup.query("#form-shortcut")))
+        setup.query_one("#form-shortcut", Input).value = (
             "postgresql://postgres:fixture_admin_password@127.0.0.1:55432/"
             "daita_fixture"
         )
-        setup.query_one("#pg-schemas", Input).value = "analytics"
-        setup.query_one("#pg-ssl", Select).value = "disable"
+        setup.query_one("#field-schemas", Input).value = "analytics"
+        setup.query_one("#field-ssl_mode", Select).value = "disable"
 
         assert await pilot.click("#attach-source", offset=(2, 1)) is True
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if isinstance(app.screen, SelectionScreen):
-                break
+        await settle_until(
+            pilot,
+            lambda: isinstance(app.screen, SelectionScreen) or modal_task.done(),
+        )
         picker = app.screen
         assert isinstance(picker, SelectionScreen)
         picker.action_confirm()
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if modal_task.done():
-                break
+        await settle_until(pilot, modal_task.done)
 
         assert await modal_task is True
-        assert probed["host"] == "127.0.0.1"
-        assert probed["port"] == 55432
-        assert probed["database"] == "daita_fixture"
-        assert probed["username"] == "postgres"
-        assert probed["ssl_mode"] == "disable"
+        (connected,) = agent.connected
+        settings = connected["settings"]
+        assert isinstance(settings, dict)
+        assert settings["host"] == "127.0.0.1"
+        assert settings["port"] == 55432
+        assert settings["database"] == "daita_fixture"
+        assert settings["username"] == "postgres"
+        assert settings["ssl_mode"] == "disable"
+        assert list(agent.secrets.values()) == ["fixture_admin_password"]
         app.exit(0)
 
 
 @pytest.mark.tui_driven
-async def test_postgresql_setup_probes_and_preselects_schemas_with_tables(monkeypatch):
+async def test_postgresql_setup_probes_and_preselects_schemas_with_tables():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    credential = SecretReference.keychain("test-postgresql-probe")
-    attached: dict[str, object] = {}
-    deleted: list[SecretReference] = []
+    agent = FormAgent(
+        setting="schemas",
+        choices=(("public", False), ("core", True), ("sales", True)),
+    )
+    app.controller.agent = agent  # type: ignore[assignment]
 
-    async def store_password(_password: str) -> SecretReference:
-        return credential
-
-    async def probe_postgresql(**_kwargs: object) -> object:
-        return SimpleNamespace(
-            schemas=(
-                SimpleNamespace(name="public", has_base_tables=False),
-                SimpleNamespace(name="core", has_base_tables=True),
-                SimpleNamespace(name="sales", has_base_tables=True),
-            ),
-            truncated=False,
-        )
-
-    async def attach_postgresql(**kwargs: object) -> object:
-        attached.update(kwargs)
-        return SimpleNamespace(id="source-postgresql")
-
-    async def delete_password(reference: SecretReference) -> None:
-        deleted.append(reference)
-
-    monkeypatch.setattr(app.controller, "store_postgresql_password", store_password)
-    monkeypatch.setattr(app.controller, "probe_postgresql", probe_postgresql)
-    monkeypatch.setattr(app.controller, "attach_postgresql", attach_postgresql)
-    monkeypatch.setattr(app.controller, "delete_postgresql_password", delete_password)
-
-    async with app.run_test(size=(100, 32)) as pilot:
+    async with app.run_test(size=(100, 40)) as pilot:
         modal_task = asyncio.create_task(app._await_modal(SourceSetupScreen()))
         await pilot.pause()
         setup = app.screen
         assert isinstance(setup, SourceSetupScreen)
         setup.query_one("#source-type", Select).value = "postgresql"
-        await pilot.pause()
+        await settle_until(pilot, lambda: bool(setup.query("#form-enter-fields")))
         # Separate connection fields stay hidden until asked for.
-        assert setup.query_one("#pg-host", Input).display is False
-        assert await pilot.click("#pg-fields") is True
-        await pilot.pause()
-        assert setup.query_one("#pg-host", Input).display is True
-        assert setup.query_one("#source-path", Input).display is False
-        setup.query_one("#pg-host", Input).value = "127.0.0.1"
-        setup.query_one("#pg-database", Input).value = "fixture"
-        setup.query_one("#pg-username", Input).value = "reader"
-        setup.query_one("#pg-password", Input).value = "secret"
-        setup.query_one("#pg-ssl", Select).value = "disable"
+        assert setup.query_one("#field-host", Input).display is False
+        assert await pilot.click("#form-enter-fields") is True
+        await settle_until(pilot, lambda: setup.query_one("#field-host").display)
+        assert setup.query_one("#form-shortcut", Input).display is False
+        setup.query_one("#field-host", Input).value = "127.0.0.1"
+        setup.query_one("#field-database", Input).value = "fixture"
+        setup.query_one("#field-username", Input).value = "reader"
+        setup.query_one("#field-password", Input).value = "secret"
+        setup.query_one("#field-ssl_mode", Select).value = "disable"
 
         assert await pilot.click("#attach-source", offset=(2, 1)) is True
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if isinstance(app.screen, SelectionScreen):
-                break
+        await settle_until(
+            pilot,
+            lambda: isinstance(app.screen, SelectionScreen) or modal_task.done(),
+        )
         picker = app.screen
         assert isinstance(picker, SelectionScreen)
         assert picker._selected == {"core", "sales"}
         picker.action_confirm()
 
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if modal_task.done():
-                break
-        assert modal_task.done() is True
+        await settle_until(pilot, modal_task.done)
         assert await modal_task is True
-        assert attached["schemas"] == ("core", "sales")
-        assert deleted == []
+        (connected,) = agent.connected
+        settings = connected["settings"]
+        assert isinstance(settings, dict)
+        assert settings["schemas"] == ["core", "sales"]
+        # The connected source keeps its password.
+        assert list(agent.secrets.values()) == ["secret"]
         app.exit(0)
 
 
@@ -1249,8 +1193,9 @@ async def test_attaching_a_source_confirms_the_connection_or_says_it_could_not(
             setup = app.screen
             assert isinstance(setup, SourceSetupScreen)
             setup.query_one("#source-type", Select).value = "sqlite"
+            await settle_until(pilot, lambda: bool(setup.query("#field-path")))
             setup.query_one("#source-name", Input).value = "Records"
-            setup.query_one("#source-path", Input).value = str(database)
+            setup.query_one("#field-path", Input).value = str(database)
             assert await pilot.click("#attach-source", offset=(2, 1)) is True
             await settle_until(
                 pilot,
@@ -1346,63 +1291,55 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
 
 
 @pytest.mark.tui_driven
-async def test_http_source_setup_shows_its_fields_and_attaches(monkeypatch):
+async def test_http_source_setup_shows_its_fields_and_attaches():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    attached: dict[str, object] = {}
-
-    async def attach_http(**kwargs: object) -> object:
-        attached.update(kwargs)
-        return SimpleNamespace(id="source-http")
-
-    async def check_source(_source_id: str) -> object:
-        return SimpleNamespace(state="ready", message=None, checked_at=None)
-
-    monkeypatch.setattr(app.controller, "attach_http", attach_http)
-    monkeypatch.setattr(app.controller, "check_source", check_source)
+    agent = FormAgent()
+    app.controller.agent = agent  # type: ignore[assignment]
 
     async with app.run_test(size=(100, 40)) as pilot:
         modal_task = asyncio.create_task(app._await_modal(SourceSetupScreen()))
         await pilot.pause()
         setup = app.screen
         assert isinstance(setup, SourceSetupScreen)
-        assert not setup.query_one("#http-url").display
+        assert not setup.query("#field-url")
         setup.query_one("#source-type", Select).value = "http"
-        await pilot.pause()
-        assert setup.query_one("#http-url").display
-        assert setup.query_one("#http-auth").display
+        await settle_until(pilot, lambda: bool(setup.query("#field-url")))
+        assert setup.query_one("#field-url").display
+        assert setup.query_one("#field-auth").display
         # No key by default: no key or header-name fields yet.
-        assert not setup.query_one("#http-key").display
-        assert not setup.query_one("#http-auth-name").display
-        assert not setup.query_one("#pg-schemas").display
-        setup.query_one("#http-auth", Select).value = "header"
-        await pilot.pause()
-        assert setup.query_one("#http-key").display
-        assert setup.query_one("#http-auth-name").display
+        assert not setup.query_one("#field-api_key").display
+        assert not setup.query_one("#field-auth_name").display
+        # The agent keeps the responses itself; there is no folder to choose.
+        assert not setup.query("#field-schemas, #field-path, #field-root")
+        setup.query_one("#field-auth", Select).value = "header"
+        await settle_until(pilot, lambda: setup.query_one("#field-api_key").display)
+        assert setup.query_one("#field-auth_name").display
 
         setup.query_one("#source-name", Input).value = "Spend API"
-        # The agent keeps the responses itself; there is no folder to choose.
-        assert not setup.query_one("#source-path").display
-        setup.query_one("#http-url", Input).value = "https://api.example.com/v2"
-        setup.query_one("#http-auth-name", Input).value = "X-Api-Key"
-        setup.query_one("#http-key", Input).value = "fixture-api-key"
-        setup.query_one("#http-post-paths", Input).value = "/search/, /export/"
-        setup.query_one("#http-download-hosts", Input).value = "files.example.com"
+        setup.query_one("#field-url", Input).value = "https://api.example.com/v2"
+        setup.query_one("#field-auth_name", Input).value = "X-Api-Key"
+        setup.query_one("#field-api_key", Input).value = "fixture-api-key"
+        setup.query_one("#field-post_paths", Input).value = "/search/, /export/"
+        setup.query_one("#field-download_hosts", Input).value = "files.example.com"
 
         assert await pilot.click("#attach-source", offset=(2, 1)) is True
-        for _ in range(20):
-            await pilot.pause(0.05)
-            if modal_task.done():
-                break
+        await settle_until(pilot, modal_task.done)
         assert await modal_task is True
-        assert attached == {
+        (connected,) = agent.connected
+        assert connected["name"] == "Spend API"
+        settings = connected["settings"]
+        assert isinstance(settings, dict)
+        assert {
+            key: settings[key]
+            for key in ("url", "auth", "auth_name", "post_paths", "download_hosts")
+        } == {
             "url": "https://api.example.com/v2",
-            "name": "Spend API",
-            "auth": HttpAuth.HEADER,
+            "auth": HttpAuth.HEADER.value,
             "auth_name": "X-Api-Key",
-            "api_key": "fixture-api-key",
-            "post_paths": ("/search/", "/export/"),
-            "download_hosts": ("files.example.com",),
+            "post_paths": ["/search/", "/export/"],
+            "download_hosts": ["files.example.com"],
         }
+        assert agent.secrets == {connected["credential"]: "fixture-api-key"}
         app.exit(0)
 
 
@@ -1431,6 +1368,7 @@ async def test_http_attach_keeps_the_key_only_while_the_source_exists(
 
         async def test_source(self, adapter_id: str, settings, *, credential=None):
             self._build(adapter_id, settings, credential)
+            return SourceTestResult()
 
         async def connect_source(
             self, adapter_id: str, settings, *, credential=None, name=None
@@ -1440,23 +1378,25 @@ async def test_http_attach_keeps_the_key_only_while_the_source_exists(
             assert isinstance(source, HttpSource) and source.credential == stored
             raise RuntimeError("attach failed")
 
+    async def no_choice(*_args: object) -> None:
+        raise AssertionError("an HTTP test offers no choices")
+
     monkeypatch.setattr(app.controller, "require_agent", lambda: _Agent())
+    bearer = {"url": "https://api.example.com", "auth": HttpAuth.BEARER.value}
     with pytest.raises(RuntimeError, match="attach failed"):
-        await app.controller.attach_http(
-            url="https://api.example.com",
-            name=None,
-            auth=HttpAuth.BEARER,
-            api_key="fixture-api-key",
+        await app.controller.connect(
+            "http", bearer, secret="fixture-api-key", name=None, choose=no_choice
         )
     assert calls == ["store", "attach", "delete"]
 
     calls.clear()
     # An invalid declaration fails before anything reaches the keychain.
     with pytest.raises(ValueError):
-        await app.controller.attach_http(
-            url="ftp://api.example.com",
+        await app.controller.connect(
+            "http",
+            {**bearer, "url": "ftp://api.example.com"},
+            secret="fixture-api-key",
             name=None,
-            auth=HttpAuth.BEARER,
-            api_key="fixture-api-key",
+            choose=no_choice,
         )
     assert calls == []

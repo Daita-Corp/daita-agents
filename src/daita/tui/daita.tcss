@@ -159,7 +159,7 @@ Screen {
     color: $text-muted;
 }
 
-#pg-fields {
+#form-enter-fields {
     height: 1;
     margin-bottom: 1;
 }
@@ -474,6 +474,39 @@ ModalScreen Input:focus,
 .control-panel Input:focus {
     border: none;
     border-bottom: heavy $border;
+}
+
+/* A form's yes/no field: one quiet line like the inputs, no box. */
+.control-panel Checkbox {
+    width: auto;
+    height: 1;
+    margin: 1 0 0 0;
+    padding: 0 1;
+    border: none;
+    background: transparent;
+    color: $text-muted;
+}
+
+.control-panel Checkbox:focus,
+.control-panel Checkbox:hover {
+    border: none;
+    background: transparent;
+    color: $foreground;
+}
+
+.control-panel Checkbox > .toggle--button {
+    background: transparent;
+    color: $text-muted;
+}
+
+.control-panel Checkbox.-on > .toggle--button {
+    color: $foreground;
+}
+
+.control-panel Checkbox:focus > .toggle--label {
+    background: transparent;
+    color: $foreground;
+    text-style: bold;
 }
 
 ModalScreen Button,

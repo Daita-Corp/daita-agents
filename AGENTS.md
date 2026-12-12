@@ -354,7 +354,9 @@ creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
    `agent=False` unless the agent may declare one through `source_connect`.
    People connect, test and edit it through the generic `connect_source`,
    `test_source` and `edit_source_settings`; add no per-type host route or
-   `Agent` method.
+   `Agent` method. The TUI setup and edit screens and `daita attach --set`
+   render the form, so the type needs no TUI or CLI code: if a field needs a
+   widget its kinds cannot express, extend the kinds rather than the screens.
 7. Give each declared operation a backend with that operation's protocol
    (`sources/backends.py`; checked when an agent is composed). Run
    `assert_source_type(source_type, factory)` from `daita.sources.testing`: the

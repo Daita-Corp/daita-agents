@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Input, Label, Select, Static
+from textual.widget import Widget
+from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
 
-from ... import HttpAuth
 from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
@@ -20,18 +19,17 @@ from ...llm.provider_definitions import (
     provider_definition,
     reasoning_efforts,
 )
-from ..commands import parse_postgresql_connection_url
-from ..models import (
-    BUILTIN_PROVIDER_IDS,
-    MODEL_SUGGESTIONS,
-    POSTGRESQL_CONNECTION_URL_ERROR,
-    PROVIDERS,
-    SSL_MODES,
-    PickerOption,
-)
+from ..models import BUILTIN_PROVIDER_IDS, MODEL_SUGGESTIONS, PROVIDERS, PickerOption
 from ..projection import connection_notice
 from ..sanitization import sanitize_terminal_text
 from .selection import SelectionScreen
+from .source_form import (
+    choice_picker,
+    clear_secret,
+    field_widgets,
+    read_fields,
+    show_fields,
+)
 
 
 class AgentCreateScreen(Screen[str | None]):
@@ -619,6 +617,10 @@ class SourceSetupScreen(Screen[bool]):
     def __init__(self) -> None:
         super().__init__()
         self._busy = False
+        self._form: Any = None
+        self._kind: str | None = None
+        # A form with a shortcut starts at its paste box until asked for fields.
+        self._separate_fields = False
         # What the live source reported after attaching, for the app to show.
         self.connection_notice: tuple[str, bool] = ("", False)
 
@@ -634,110 +636,84 @@ class SourceSetupScreen(Screen[bool]):
                 id="source-type",
             )
             yield Input(placeholder="Display name", id="source-name")
-            yield Input(placeholder="API base URL (https://…)", id="http-url")
-            yield Input(placeholder="Path or PostgreSQL URL", id="source-path")
-            yield Select(
-                (
-                    ("No key", HttpAuth.NONE.value),
-                    ("Bearer token", HttpAuth.BEARER.value),
-                    ("Key in a header", HttpAuth.HEADER.value),
-                    ("Key in a query parameter", HttpAuth.QUERY.value),
-                ),
-                value=HttpAuth.NONE.value,
-                allow_blank=False,
-                id="http-auth",
-            )
-            yield Input(
-                placeholder="Header or query parameter name, e.g. X-Api-Key",
-                id="http-auth-name",
-            )
-            yield Input(placeholder="API key", id="http-key", password=True)
-            yield Input(
-                placeholder="Paths that may take a POST, comma-separated (optional)",
-                id="http-post-paths",
-            )
-            yield Input(
-                placeholder="Other hosts it links files on, comma-separated (optional)",
-                id="http-download-hosts",
-            )
-            yield Input(placeholder="Schemas (comma-separated)", id="pg-schemas")
-            yield Button(
-                "Enter connection fields instead of a URL ›",
-                id="pg-fields",
-                classes="section-action",
-            )
-            yield Input(placeholder="Host", id="pg-host")
-            yield Input(placeholder="Port", id="pg-port")
-            yield Input(placeholder="Database", id="pg-database")
-            yield Input(placeholder="Username", id="pg-username")
-            yield Input(placeholder="Password", id="pg-password", password=True)
-            yield Select(
-                ((mode, mode) for mode in sorted(SSL_MODES)),
-                prompt="SSL mode",
-                id="pg-ssl",
-            )
+            yield Vertical(id="source-fields")
             yield Label("", id="onboard-error", markup=False)
             yield Button("Attach", id="attach-source", variant="primary")
             yield Footer()
 
-    # Shown by type; PostgreSQL's separate fields only after asking for them.
-    _PATH_PLACEHOLDERS = {
-        "sqlite": "Path to a .sqlite or .db file",
-        "folder": "Folder path",
-        "postgresql": "postgresql://user:password@host:5432/database",
-    }
-    _HTTP_FIELD_IDS = (
-        "http-url",
-        "http-auth",
-        "http-post-paths",
-        "http-download-hosts",
-    )
-    _FIELD_IDS = ("pg-host", "pg-port", "pg-database", "pg-username", "pg-password")
-
-    def on_mount(self) -> None:
-        self._show_fields_for(None, separate_fields=False)
-
-    def on_select_changed(self, event: Select.Changed) -> None:
+    async def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "source-type":
-            value = None if event.value is Select.NULL else str(event.value)
-            self._show_fields_for(value, separate_fields=False)
-        elif event.select.id == "http-auth":
-            self._show_http_auth_fields()
+            kind = None if event.value is Select.NULL else str(event.value)
+            await self._show_form(kind)
+        else:
+            self._refresh_fields()
 
-    def _show_http_auth_fields(self) -> None:
-        http = self.query_one("#source-type", Select).value == "http"
-        auth = self.query_one("#http-auth", Select).value
-        self.query_one("#http-key").display = http and auth != HttpAuth.NONE.value
-        self.query_one("#http-auth-name").display = http and auth in {
-            HttpAuth.HEADER.value,
-            HttpAuth.QUERY.value,
-        }
+    def on_checkbox_changed(self, _event: Checkbox.Changed) -> None:
+        self._refresh_fields()
 
-    def _show_fields_for(self, kind: str | None, *, separate_fields: bool) -> None:
-        postgresql = kind == "postgresql"
-        path = self.query_one("#source-path", Input)
-        path.placeholder = self._PATH_PLACEHOLDERS.get(
-            kind or "", "Path or PostgreSQL URL"
+    async def _show_form(self, kind: str | None) -> None:
+        container = self.query_one("#source-fields", Vertical)
+        await container.remove_children()
+        self._kind = kind
+        self._form = (
+            None
+            if kind is None
+            else self.app.controller.source_form(kind)  # type: ignore[attr-defined]
         )
-        path.display = not separate_fields and kind != "http"
-        self.query_one("#pg-schemas").display = postgresql
-        self.query_one("#pg-ssl").display = postgresql
-        self.query_one("#pg-fields").display = postgresql and not separate_fields
-        for field_id in self._FIELD_IDS:
-            self.query_one(f"#{field_id}").display = separate_fields
-        for field_id in self._HTTP_FIELD_IDS:
-            self.query_one(f"#{field_id}").display = kind == "http"
-        self._show_http_auth_fields()
+        self._separate_fields = False
+        if self._form is None:
+            return
+        widgets: list[Widget] = []
+        if self._form.shortcut is not None:
+            widgets.append(
+                Input(placeholder="Paste a connection URL", id="form-shortcut")
+            )
+            widgets.append(
+                Button(
+                    "Enter connection fields instead of a URL ›",
+                    id="form-enter-fields",
+                    classes="section-action",
+                )
+            )
+        widgets.extend(field_widgets(self._form))
+        await container.mount_all(widgets)
+        self._refresh_fields()
+
+    def _refresh_fields(self) -> None:
+        form = self._form
+        if form is None:
+            return
+        container = self.query_one("#source-fields", Vertical)
+        pasting = form.shortcut is not None and not self._separate_fields
+        if form.shortcut is not None:
+            container.query_one("#form-shortcut").display = pasting
+            container.query_one("#form-enter-fields").display = pasting
+        # Beside the paste box: only what a pasted URL leaves open.
+        hidden = (
+            frozenset(
+                name
+                for name, item in form.fields.items()
+                if name in form.required or item.kind.value == "secret"
+            )
+            if pasting
+            else frozenset()
+        )
+        show_fields(container, form, hidden=hidden)
 
     def action_cancel(self) -> None:
         if not self._busy:
             self.dismiss(False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "pg-fields":
-            self.query_one("#source-path", Input).value = ""
-            self._show_fields_for("postgresql", separate_fields=True)
-            self.query_one("#pg-host", Input).focus()
+        if event.button.id == "form-enter-fields":
+            self.query_one("#form-shortcut", Input).value = ""
+            self._separate_fields = True
+            self._refresh_fields()
+            shown = [
+                item for item in self.query("#source-fields Input") if item.display
+            ]
+            if shown:
+                shown[0].focus()
             return
         if event.button.id == "attach-source" and not self._busy:
             self._busy = True
@@ -750,32 +726,10 @@ class SourceSetupScreen(Screen[bool]):
             )
 
     async def _attach_source(self) -> None:
-        kind = self.query_one("#source-type", Select).value
         name = self.query_one("#source-name", Input).value.strip() or None
-        path_value = self.query_one("#source-path", Input).value.strip()
-        registration = None
         attached = False
         try:
-            if kind == "sqlite":
-                if not path_value:
-                    raise ValueError("SQLite requires a path")
-                registration = await self.app.controller.attach_sqlite(  # type: ignore[attr-defined]
-                    Path(path_value).expanduser(),
-                    name=name,
-                )
-            elif kind == "postgresql":
-                registration = await self._attach_postgresql(name, path_value)
-            elif kind == "folder":
-                if not path_value:
-                    raise ValueError("A folder requires a path")
-                registration = await self.app.controller.attach_folder(  # type: ignore[attr-defined]
-                    Path(path_value).expanduser(),
-                    name=name,
-                )
-            elif kind == "http":
-                registration = await self._attach_http(name)
-            else:
-                raise ValueError("Choose a source type")
+            registration = await self._connect(name)
             if registration is None:
                 return
             attached = True
@@ -802,132 +756,45 @@ class SourceSetupScreen(Screen[bool]):
         if attached:
             self.dismiss(True)
 
+    async def _connect(self, name: str | None) -> Any:
+        form, kind = self._form, self._kind
+        if form is None or kind is None:
+            raise ValueError("Choose a source type")
+        container = self.query_one("#source-fields", Vertical)
+        entered, secret = read_fields(container, form)
+        clear_secret(container, form)
+        base: dict[str, object] | None = None
+        if form.shortcut is not None and not self._separate_fields:
+            pasted = self.query_one("#form-shortcut", Input).value.strip()
+            secret = None
+            if pasted:
+                base, secret = form.shortcut(pasted)
+        settings = form.settings_from(entered, base=base)
+        missing = form.missing(settings)
+        if missing:
+            raise ValueError(
+                "Enter " + ", ".join(form.fields[key].title.lower() for key in missing)
+            )
+        self._show_source_message("Connecting…")
+        return await self.app.controller.connect(  # type: ignore[attr-defined]
+            kind, settings, secret=secret, name=name, choose=self._choose
+        )
+
+    async def _choose(
+        self, title: str, result: Any, initial: tuple[str, ...]
+    ) -> tuple[str, ...] | None:
+        label = self.app.controller.source_type(self._kind).label  # type: ignore[attr-defined]
+        selected = await self.app._await_modal(  # type: ignore[attr-defined]
+            choice_picker(label, title, result.choices, initial)
+        )
+        if selected is not None:
+            self._show_source_message("Cataloging…")
+        return None if selected is None else tuple(str(item) for item in selected)
+
     def _show_source_message(self, message: str, *, error: bool = False) -> None:
         label = self.query_one("#onboard-error", Label)
         label.set_class(error, "-error")
         label.update(message)
-
-    async def _attach_http(self, name: str | None) -> Any:
-        url = self.query_one("#http-url", Input).value.strip()
-        if not url:
-            raise ValueError("An HTTP API requires its base URL")
-        auth = HttpAuth(str(self.query_one("#http-auth", Select).value))
-        auth_name = self.query_one("#http-auth-name", Input).value.strip() or None
-        key = self.query_one("#http-key", Input)
-        api_key = key.value
-        key.value = ""
-        self._show_source_message("Attaching the API…")
-        return await self.app.controller.attach_http(  # type: ignore[attr-defined]
-            url=url,
-            name=name,
-            auth=auth,
-            auth_name=(
-                auth_name if auth in {HttpAuth.HEADER, HttpAuth.QUERY} else None
-            ),
-            api_key=api_key or None,
-            post_paths=_comma_list(self.query_one("#http-post-paths", Input).value),
-            download_hosts=_comma_list(
-                self.query_one("#http-download-hosts", Input).value
-            ),
-        )
-
-    async def _attach_postgresql(self, name: str | None, path_value: str) -> Any:
-        controller = self.app.controller  # type: ignore[attr-defined]
-        if path_value:
-            try:
-                host, port, database, username, password, ssl_mode = (
-                    parse_postgresql_connection_url(path_value)
-                )
-            except ValueError as error:
-                raise ValueError(POSTGRESQL_CONNECTION_URL_ERROR) from error
-            selected_ssl_mode = self.query_one("#pg-ssl", Select).value
-            if selected_ssl_mode is not Select.NULL:
-                ssl_mode = str(selected_ssl_mode)
-        else:
-            host = self.query_one("#pg-host", Input).value.strip()
-            database = self.query_one("#pg-database", Input).value.strip()
-            username = self.query_one("#pg-username", Input).value.strip()
-            password = self.query_one("#pg-password", Input).value
-            ssl_mode = str(self.query_one("#pg-ssl", Select).value or "require")
-            try:
-                port = int(self.query_one("#pg-port", Input).value or "5432")
-            except ValueError as error:
-                raise ValueError("Port must be an integer") from error
-        if not all((host, database, username, password)):
-            raise ValueError(
-                "PostgreSQL requires host, database, username, and password"
-            )
-        credential = await controller.store_postgresql_password(password)
-        entered_schemas = tuple(
-            item.strip()
-            for item in self.query_one("#pg-schemas", Input).value.split(",")
-            if item.strip()
-        ) or ("public",)
-        registration = None
-        try:
-            self._show_source_message("Testing connection and inspecting schemas…")
-            probe = await controller.probe_postgresql(
-                host=host,
-                database=database,
-                username=username,
-                credential=credential,
-                port=port,
-                ssl_mode=ssl_mode,
-            )
-            if not probe.schemas:
-                raise ValueError(
-                    "Connection succeeded, but no non-system schemas are visible."
-                )
-            available = {item.name for item in probe.schemas}
-            table_schemas = tuple(
-                item.name for item in probe.schemas if item.has_base_tables
-            )
-            entered_visible = tuple(
-                schema for schema in entered_schemas if schema in available
-            )
-            initial = (
-                table_schemas
-                if entered_schemas == ("public",) and table_schemas
-                else entered_visible or table_schemas
-            )
-            selected = await self.app._await_modal(  # type: ignore[attr-defined]
-                SelectionScreen(
-                    title="Select PostgreSQL schemas",
-                    options=tuple(
-                        PickerOption(
-                            item.name,
-                            item.name,
-                            "contains tables" if item.has_base_tables else "empty",
-                        )
-                        for item in probe.schemas
-                    ),
-                    multi=True,
-                    initial_selected=initial,
-                )
-            )
-            if selected is None:
-                return None
-            schemas = tuple(str(item) for item in selected)
-            self.query_one("#pg-schemas", Input).value = ", ".join(schemas)
-            self._show_source_message("Cataloging selected schemas…")
-            registration = await controller.attach_postgresql(
-                host=host,
-                database=database,
-                username=username,
-                credential=credential,
-                schemas=schemas,
-                port=port,
-                ssl_mode=ssl_mode,
-                name=name,
-            )
-            return registration
-        finally:
-            if registration is None:
-                await controller.delete_postgresql_password(credential)
-
-
-def _comma_list(value: str) -> tuple[str, ...]:
-    return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
 def _optional_int(value: str) -> int | None:
