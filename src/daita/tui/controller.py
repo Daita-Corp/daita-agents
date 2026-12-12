@@ -7,7 +7,7 @@ import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,6 @@ from daita import (
     ConversationRun,
     DeliveryInspection,
     DeliveryView,
-    HttpAuth,
     LocalFileAccess,
     LocalWorkspace,
     LoopExit,
@@ -64,7 +63,7 @@ from daita.llm.provider_definitions import (
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
-from daita.security import SecretReference
+from daita.security import EmptySecretProvider, SecretReference
 from daita.semantics import SEMANTIC_SAVE_TOOL_NAME
 from daita.skills import Skill, validate_skill_name
 from daita.skills.capabilities import SKILL_SAVE_TOOL_NAME
@@ -151,10 +150,9 @@ MODEL_SETUP_ERRORS = {
 SOURCE_REFRESH_ERRORS = dict(SourceTypeRegistry().errors().guidance)
 
 
-# The HTTP API source type's adapter id.
-_HTTP_TYPE = "http"
-_POSTGRESQL_TYPE = "postgresql"
-_EDITABLE_TYPES = frozenset({"sqlite", _POSTGRESQL_TYPE})
+# Shows what a source test offers for one setting and returns the person's
+# picks, or None when they cancel: (field title, test result, preticked).
+SourceChooser = Callable[[str, Any, tuple[str, ...]], Awaitable[tuple[str, ...] | None]]
 
 
 class PresentationController:
@@ -428,254 +426,195 @@ class PresentationController:
             str(error), fallback="Model configuration failed.", maximum=512
         )
 
-    async def attach_sqlite(self, path: Path, *, name: str | None) -> Any:
-        return await self.require_agent().connect_source(
-            "sqlite", {"path": os.path.abspath(path)}, name=name
-        )
+    def source_type(self, adapter_id: str) -> SourceType | None:
+        return SourceTypeRegistry().get(adapter_id)
 
-    async def attach_folder(self, path: Path, *, name: str | None) -> Any:
-        return await self.require_agent().connect_source(
-            "folder", {"root": os.path.abspath(path)}, name=name
-        )
+    def source_form(self, adapter_id: str) -> Any:
+        source_type = self.source_type(adapter_id)
+        if source_type is None or source_type.connect is None:
+            raise UserInputError(f"Source type {adapter_id!r} has no connect form.")
+        return source_type.connect
 
-    async def attach_http(
-        self,
-        *,
-        url: str,
-        name: str | None,
-        auth: HttpAuth = HttpAuth.NONE,
-        auth_name: str | None = None,
-        api_key: str | None = None,
-        post_paths: tuple[str, ...] = (),
-        download_hosts: tuple[str, ...] = (),
-    ) -> Any:
-        """Attach an HTTP API, keeping any key in the keychain, never in config.
+    def source_editable(self, adapter_id: str) -> bool:
+        """Whether the edit API takes this type: some setting may change."""
 
-        The key is stored only after the declaration validates, and deleted again
-        if attaching fails; detaching the source deletes it later.
-        """
-
-        agent = self.require_agent()
-        if auth is not HttpAuth.NONE and not api_key:
-            raise UserInputError("Enter the API key, or choose No key.")
-        settings: dict[str, object] = {
-            "url": url,
-            "auth": auth.value,
-            "post_paths": tuple(post_paths),
-            "download_hosts": tuple(download_hosts),
-        }
-        if auth_name is not None:
-            settings["auth_name"] = auth_name
-        # Validate everything before anything reaches the keychain.
-        await agent.test_source(
-            _HTTP_TYPE,
-            settings,
-            credential=(
-                None if auth is HttpAuth.NONE else SecretReference.keychain("unsaved")
-            ),
-        )
-        credential = None
-        if auth is not HttpAuth.NONE and api_key:
-            credential = await agent.store_source_credential(_HTTP_TYPE, api_key)
-        try:
-            return await agent.connect_source(
-                _HTTP_TYPE, settings, credential=credential, name=name
+        source_type = self.source_type(adapter_id)
+        form = None if source_type is None else source_type.connect
+        return (
+            form is not None
+            and form.from_configuration is not None
+            and any(
+                item.editable_after_create and item.kind.value != "secret"
+                for item in form.fields.values()
             )
-        except BaseException:
-            if credential is not None:
-                await agent.delete_source_credential(_HTTP_TYPE, credential)
-            raise
-
-    async def store_postgresql_password(self, password: str) -> SecretReference:
-        return await self.require_agent().store_source_credential(
-            _POSTGRESQL_TYPE, password
-        )
-
-    async def delete_postgresql_password(self, reference: SecretReference) -> None:
-        await self.require_agent().delete_source_credential(_POSTGRESQL_TYPE, reference)
-
-    async def probe_postgresql(
-        self,
-        *,
-        host: str,
-        database: str,
-        username: str,
-        credential: SecretReference,
-        port: int = 5432,
-        ssl_mode: str = "require",
-    ) -> Any:
-        # The schema pickers read PostgreSQL's probe record until they render
-        # from the form; the wrapper is test_source underneath.
-        return await self.require_agent().probe_postgresql(
-            host=host,
-            database=database,
-            username=username,
-            credential=credential,
-            port=port,
-            ssl_mode=ssl_mode,
-        )
-
-    async def probe_postgresql_source(
-        self,
-        source: Any,
-        *,
-        host: str,
-        port: int,
-        database: str,
-        username: str,
-        password: str | None,
-        ssl_mode: str,
-    ) -> Any:
-        """Probe edited PostgreSQL fields without changing the saved source."""
-
-        if source.adapter_id != _POSTGRESQL_TYPE:
-            raise UserInputError("Only PostgreSQL sources expose schema discovery.")
-        credential = _saved_credential(source)
-        temporary_credential: SecretReference | None = None
-        try:
-            if password:
-                temporary_credential = await self.store_postgresql_password(password)
-                credential = temporary_credential
-            if credential is None:
-                raise UserInputError(
-                    "This PostgreSQL source has no saved password; enter a new password."
-                )
-            return await self.probe_postgresql(
-                host=host,
-                port=port,
-                database=database,
-                username=username,
-                credential=credential,
-                ssl_mode=ssl_mode,
-            )
-        finally:
-            password = None
-            if temporary_credential is not None:
-                await self.delete_postgresql_password(temporary_credential)
-
-    async def attach_postgresql(
-        self,
-        *,
-        host: str,
-        database: str,
-        username: str,
-        credential: SecretReference,
-        schemas: tuple[str, ...],
-        port: int = 5432,
-        ssl_mode: str = "require",
-        name: str | None = None,
-    ) -> Any:
-        return await self.require_agent().connect_source(
-            _POSTGRESQL_TYPE,
-            {
-                "host": host,
-                "port": port,
-                "database": database,
-                "username": username,
-                "schemas": tuple(schemas),
-                "ssl_mode": ssl_mode,
-            },
-            credential=credential,
-            name=name,
         )
 
     def source_edit_defaults(self, source: Any) -> dict[str, Any]:
-        """Return safe editable connection fields from one public registration."""
+        """The settings one registration was connected with, to prefill an edit."""
 
-        # The edit screen draws SQLite and PostgreSQL fields by hand for now.
-        source_type = SourceTypeRegistry().get(source.adapter_id)
-        form = None if source_type is None else source_type.connect
-        if (
-            source.adapter_id not in _EDITABLE_TYPES
-            or form is None
-            or form.from_configuration is None
-        ):
+        if not self.source_editable(source.adapter_id):
             raise UserInputError(
                 f"Source type {source.adapter_id!r} cannot be edited here."
             )
+        form = self.source_form(source.adapter_id)
+        assert form.from_configuration is not None
         try:
-            settings = form.from_configuration(source.configuration)
+            return form.from_configuration(source.configuration)
         except (KeyError, TypeError, ValueError) as error:
             raise UserInputError("The saved source settings are invalid.") from error
-        return {
-            "source_id": source.id,
-            "adapter_id": source.adapter_id,
-            "name": source.display_name,
-            **settings,
-        }
 
-    async def edit_source_connection(
+    async def test(
         self,
-        source: Any,
+        adapter_id: str,
+        settings: Mapping[str, object],
         *,
-        name: str,
-        path: Path | None = None,
-        host: str | None = None,
-        port: int | None = None,
-        database: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        schemas: tuple[str, ...] = (),
-        ssl_mode: str | None = None,
-        confirmation_handler: Callable[[Any], Any],
+        credential: SecretReference | None = None,
     ) -> Any:
-        """Validate, review, and atomically replace one source connection."""
+        return await self.require_agent().test_source(
+            adapter_id, settings, credential=credential
+        )
+
+    async def connect(
+        self,
+        adapter_id: str,
+        settings: Mapping[str, object],
+        *,
+        secret: str | None,
+        name: str | None,
+        choose: SourceChooser,
+    ) -> Any:
+        """Test, let the person choose what the test offers, then connect.
+
+        A secret reaches the keychain only after the settings check out, and
+        is deleted again unless the source is connected; detaching the source
+        deletes it later. None means the person cancelled the choice.
+        """
 
         agent = self.require_agent()
-        if source.adapter_id == "sqlite":
-            if path is None:
-                raise UserInputError("SQLite requires an absolute file path.")
-            return await agent.edit_source_settings(
-                source.id,
-                "sqlite",
-                {"path": os.path.abspath(path)},
-                name=name,
-                confirmation_handler=confirmation_handler,
+        form = self.source_form(adapter_id)
+        secret = self._needed_secret(form, settings, secret, saved=False)
+        self._check_settings(form, settings, name, secret is not None)
+        credential = None
+        if secret is not None:
+            credential = await agent.store_source_credential(adapter_id, secret)
+        registration = None
+        try:
+            chosen = await self._choose(adapter_id, form, settings, credential, choose)
+            if chosen is None:
+                return None
+            registration = await agent.connect_source(
+                adapter_id, chosen, credential=credential, name=name
             )
-        if source.adapter_id != _POSTGRESQL_TYPE:
-            raise UserInputError(
-                f"Source type {source.adapter_id!r} cannot be edited here."
-            )
-        if (
-            not host
-            or not database
-            or not username
-            or not schemas
-            or not ssl_mode
-            or port is None
-        ):
-            raise UserInputError("Complete all PostgreSQL connection fields.")
-        credential = _saved_credential(source)
-        created_credential: SecretReference | None = None
+            return registration
+        finally:
+            secret = None
+            if credential is not None and registration is None:
+                await agent.delete_source_credential(adapter_id, credential)
+
+    async def edit(
+        self,
+        source: Any,
+        settings: Mapping[str, object],
+        *,
+        secret: str | None,
+        name: str,
+        choose: SourceChooser,
+        confirmation_handler: Callable[[Any], Any],
+    ) -> Any:
+        """Validate, review and atomically replace one source's connection.
+
+        A blank secret keeps the saved one. None means nothing changed.
+        """
+
+        agent = self.require_agent()
+        adapter_id = source.adapter_id
+        form = self.source_form(adapter_id)
+        saved = _saved_credential(source)
+        secret = self._needed_secret(form, settings, secret, saved=saved is not None)
+        self._check_settings(
+            form, settings, name, secret is not None or saved is not None
+        )
+        credential = saved
+        created: SecretReference | None = None
         result: Any = None
         try:
-            if password:
-                created_credential = await self.store_postgresql_password(password)
-                credential = created_credential
-            if credential is None:
-                raise UserInputError(
-                    "This PostgreSQL source has no saved password; enter a new password."
-                )
+            if secret is not None:
+                created = await agent.store_source_credential(adapter_id, secret)
+                credential = created
+            if not form.credential_needed(settings):
+                credential = None
+            chosen = await self._choose(adapter_id, form, settings, credential, choose)
+            if chosen is None:
+                return None
             result = await agent.edit_source_settings(
                 source.id,
-                _POSTGRESQL_TYPE,
-                {
-                    "host": host,
-                    "port": port,
-                    "database": database,
-                    "username": username,
-                    "schemas": tuple(schemas),
-                    "ssl_mode": ssl_mode,
-                },
+                adapter_id,
+                chosen,
                 credential=credential,
                 name=name,
                 confirmation_handler=confirmation_handler,
             )
             return result
         finally:
-            password = None
-            if created_credential is not None and result is None:
-                await self.delete_postgresql_password(created_credential)
+            secret = None
+            if created is not None and result is None:
+                await agent.delete_source_credential(adapter_id, created)
+
+    @staticmethod
+    def _needed_secret(
+        form: Any,
+        settings: Mapping[str, object],
+        secret: str | None,
+        *,
+        saved: bool,
+    ) -> str | None:
+        if not form.credential_needed(settings):
+            return None
+        if not secret and not saved:
+            raise UserInputError(f"Enter the {str(form.credential_label).lower()}.")
+        return secret or None
+
+    @staticmethod
+    def _check_settings(
+        form: Any,
+        settings: Mapping[str, object],
+        name: str | None,
+        has_credential: bool,
+    ) -> None:
+        # The host checks again; this keeps a typo away from the keychain.
+        placeholder = SecretReference.keychain("unsaved") if has_credential else None
+        try:
+            form.source(settings, name, placeholder, EmptySecretProvider())
+        except (TypeError, ValueError) as error:
+            raise UserInputError(str(error)) from error
+
+    async def _choose(
+        self,
+        adapter_id: str,
+        form: Any,
+        settings: Mapping[str, object],
+        credential: SecretReference | None,
+        choose: SourceChooser,
+    ) -> dict[str, object] | None:
+        if form.test is None:
+            return dict(settings)
+        result = await self.test(adapter_id, settings, credential=credential)
+        if result.setting is None:
+            return dict(settings)
+        field = form.fields[result.setting]
+        if not result.choices:
+            raise UserInputError(
+                f"The connection works, but it offers no {field.title.lower()} "
+                "to choose from."
+            )
+        chosen = await choose(
+            field.title,
+            result,
+            form.preselected(result, settings),
+        )
+        if chosen is None:
+            return None
+        return {**settings, result.setting: tuple(chosen)}
 
     async def catalog_summary(self) -> Any:
         return await self.require_agent().catalog_summary()
@@ -1831,16 +1770,11 @@ def summarize_sources(sources: tuple[Any, ...]) -> str:
 
 
 def _saved_credential(source: Any) -> SecretReference | None:
-    reference_text = source.configuration.get("credential_ref")
-    return (
-        SecretReference.parse(reference_text)
-        if isinstance(reference_text, str)
-        else None
-    )
+    """The credential a registration was connected with, by its type's fields."""
 
-
-def _configuration_integer(configuration: Any, key: str) -> int:
-    value = configuration.get(key)
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise UserInputError(f"saved source {key} is invalid")
-    return value
+    source_type = SourceTypeRegistry().get(source.adapter_id)
+    for key in () if source_type is None else source_type.credential_fields:
+        value = source.configuration.get(key)
+        if isinstance(value, str):
+            return SecretReference.parse(value)
+    return None

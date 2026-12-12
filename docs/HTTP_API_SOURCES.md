@@ -58,6 +58,10 @@ daita attach atlas http --url https://api.example.com/v1 \
   --auth header --auth-name X-Api-Key --secret-ref keychain:example-api
 ```
 
+Every setting can also be given as `--set KEY=VALUE` (for example
+`--set auth=header --set auth_name=X-Api-Key --credential-ref keychain:example-api`);
+`daita attach --help` lists each source type's settings.
+
 In the terminal app, type `/source add` and choose **HTTP API**. Enter the
 base URL; for an API with a key, choose how the key is sent and paste it. The app stores the key in your keychain as a
 credential owned by the source, so detaching the source deletes it. POST

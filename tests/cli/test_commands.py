@@ -232,6 +232,9 @@ def test_current_parser_keeps_the_existing_one_shot_surface_green():
                 "--post-path",
                 "--download-host",
                 "--requests-per-minute",
+                "--set",
+                "--credential-env",
+                "--credential-ref",
             }
         ),
     )
@@ -608,6 +611,65 @@ def test_attach_confirms_the_connection_from_the_live_source() -> None:
     result = json.loads(stdout)
     assert result["name"] == "drop"
     assert result["connection"] == {"reachable": True, "read_only": True}
+
+
+def test_attach_set_flags_connect_the_same_source_as_the_older_flags() -> None:
+    older = cli.build_parser().parse_args(
+        [
+            "attach",
+            "atlas",
+            "postgresql",
+            "--host",
+            "db.example.test",
+            "--database",
+            "shop",
+            "--username",
+            "reader",
+            "--schema",
+            "sales",
+            "--schema",
+            "core",
+            "--password-env",
+            "SHOP_PASSWORD",
+        ]
+    )
+    generic = cli.build_parser().parse_args(
+        [
+            "attach",
+            "atlas",
+            "postgresql",
+            "--set",
+            "host=db.example.test",
+            "--set",
+            "database=shop",
+            "--set",
+            "username=reader",
+            "--set",
+            "schemas=sales",
+            "--set",
+            "schemas=core",
+            "--credential-env",
+            "SHOP_PASSWORD",
+        ]
+    )
+
+    assert cli._source_from_attach_args(generic) == cli._source_from_attach_args(older)
+    for settings in (["--set", "nope=1"], ["--set", "port=many"], ["--set", "x"]):
+        args = cli.build_parser().parse_args(
+            ["attach", "atlas", "postgresql", "--host", "h", *settings]
+        )
+        with pytest.raises(ValueError):
+            cli._source_from_attach_args(args)
+
+
+def test_attach_help_lists_each_types_settings_from_its_form() -> None:
+    attach = _subcommands(cli.build_parser())["attach"]
+    shown = attach.format_help()
+
+    for source_type in SourceTypeRegistry().types():
+        assert source_type.connect is not None
+        assert source_type.adapter_id in shown
+        assert all(key in shown for key in source_type.connect.settings)
 
 
 def test_attach_refuses_a_kind_without_a_command_line_form():

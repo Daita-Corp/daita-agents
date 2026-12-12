@@ -18,10 +18,13 @@ from tests.tui._support import (
     Composer,
     ConfirmScreen,
     DaitaApp,
+    FormAgent,
     Input,
     OptionList,
     Path,
     PermissionsScreen,
+    SecretReference,
+    Select,
     SelectionScreen,
     SimpleNamespace,
     SourceEditScreen,
@@ -374,9 +377,13 @@ async def test_source_edit_screen_reviews_and_switches_atomically(
             command_task = asyncio.create_task(
                 app._open_command_screen("source_edit", {})
             )
-            await settle_until(pilot, lambda: isinstance(app.screen, SourceEditScreen))
+            await settle_until(
+                pilot,
+                lambda: isinstance(app.screen, SourceEditScreen)
+                and bool(app.screen.query("#field-path")),
+            )
             assert isinstance(app.screen, SourceEditScreen)
-            app.screen.query_one("#edit-source-path", Input).value = str(edited_path)
+            app.screen.query_one("#field-path", Input).value = str(edited_path)
             apply_button = app.screen.query_one("#edit-source-apply", Button)
             apply_button.scroll_visible(animate=False)
             await pilot.pause()
@@ -397,8 +404,9 @@ async def test_source_edit_screen_reviews_and_switches_atomically(
         await opened.close()
 
 
-async def test_postgresql_source_edit_probes_and_selects_schemas(monkeypatch):
+async def test_postgresql_source_edit_probes_and_selects_schemas():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    saved = SecretReference.keychain("test-postgresql-edit")
     source = SimpleNamespace(
         id="source-postgresql",
         active=True,
@@ -411,60 +419,47 @@ async def test_postgresql_source_edit_probes_and_selects_schemas(monkeypatch):
             "username": "reader",
             "schemas": ["public"],
             "ssl_mode": "disable",
-            "credential_ref": "keychain:test-postgresql-edit",
+            "credential_ref": saved.to_uri(),
         },
     )
-    edited: dict[str, object] = {}
-
-    async def list_sources() -> tuple[object, ...]:
-        return (source,)
-
-    async def probe_postgresql_source(*_args: object, **_kwargs: object) -> object:
-        return SimpleNamespace(
-            schemas=(
-                SimpleNamespace(name="public", has_base_tables=False),
-                SimpleNamespace(name="core", has_base_tables=True),
-                SimpleNamespace(name="sales", has_base_tables=True),
-            ),
-            truncated=False,
-        )
-
-    async def edit_source_connection(*_args: object, **kwargs: object) -> object:
-        edited.update(kwargs)
-        return SimpleNamespace(source=source)
-
-    monkeypatch.setattr(app.controller, "list_sources", list_sources)
-    monkeypatch.setattr(
-        app.controller, "probe_postgresql_source", probe_postgresql_source
+    agent = FormAgent(
+        setting="schemas",
+        choices=(("public", False), ("core", True), ("sales", True)),
+        sources=(source,),
     )
-    monkeypatch.setattr(
-        app.controller, "edit_source_connection", edit_source_connection
-    )
+    app.controller.agent = agent  # type: ignore[assignment]
 
     async with app.run_test(size=(100, 34)) as pilot:
         modal_task = asyncio.create_task(app._await_modal(SourceEditScreen()))
         await pilot.pause()
         edit = app.screen
         assert isinstance(edit, SourceEditScreen)
+        await settle_until(pilot, lambda: bool(edit.query("#field-host")))
+        # The form is prefilled from the saved connection.
+        assert edit.query_one("#field-host", Input).value == "127.0.0.1"
+        assert edit.query_one("#field-ssl_mode", Select).value == "disable"
         apply_button = edit.query_one("#edit-source-apply", Button)
         apply_button.scroll_visible(animate=False)
         await pilot.pause()
         assert await pilot.click(apply_button, offset=(2, 1)) is True
-        for _ in range(200):
-            await pilot.pause(0.05)
-            if isinstance(app.screen, SelectionScreen):
-                break
+        await settle_until(
+            pilot,
+            lambda: isinstance(app.screen, SelectionScreen) or modal_task.done(),
+        )
         picker = app.screen
         assert isinstance(picker, SelectionScreen)
         assert picker._selected == {"core", "sales"}
         picker.action_confirm()
 
-        for _ in range(200):
-            await pilot.pause(0.05)
-            if modal_task.done():
-                break
+        await settle_until(pilot, modal_task.done)
         assert await modal_task is True
-        assert edited["schemas"] == ("core", "sales")
+        (edited,) = agent.edited
+        settings = edited["settings"]
+        assert isinstance(settings, dict)
+        assert settings["schemas"] == ("core", "sales")
+        # A blank password keeps the saved one.
+        assert edited["credential"] == saved
+        assert agent.secrets == {}
         app.exit(0)
 
 
@@ -492,7 +487,42 @@ async def test_source_edit_rejects_a_zero_resource_preview_without_confirmation(
         app.exit(0)
 
 
-@pytest.mark.parametrize("adapter_id", ["folder", "http"])
+async def test_a_folder_source_edits_through_its_form():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    source = SimpleNamespace(
+        id="source-folder",
+        active=True,
+        adapter_id="folder",
+        display_name="Reports",
+        configuration={"root": "/data/reports", "subpaths": []},
+    )
+    agent = FormAgent(sources=(source,))
+    app.controller.agent = agent  # type: ignore[assignment]
+
+    async with app.run_test(size=(100, 34)) as pilot:
+        modal_task = asyncio.create_task(
+            app._await_modal(SourceEditScreen(source_id=source.id))
+        )
+        await pilot.pause()
+        edit = app.screen
+        assert isinstance(edit, SourceEditScreen)
+        await settle_until(pilot, lambda: bool(edit.query("#field-root")))
+        assert edit.query_one("#field-root", Input).value == "/data/reports"
+        edit.query_one("#field-subpaths", Input).value = "2026, archive"
+        edit.query_one("#edit-source-apply", Button).press()
+        await settle_until(pilot, modal_task.done)
+
+        assert await modal_task is True
+        (edited,) = agent.edited
+        assert edited["settings"] == {
+            "root": "/data/reports",
+            "subpaths": ("2026", "archive"),
+        }
+        app.exit(0)
+
+
+# HTTP keeps its own data folder, so the edit API refuses it.
+@pytest.mark.parametrize("adapter_id", ["http", "unregistered-type"])
 async def test_editing_a_source_type_without_an_edit_form_keeps_the_app_open(
     monkeypatch, adapter_id: str
 ):
