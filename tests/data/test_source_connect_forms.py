@@ -13,6 +13,7 @@ import pytest
 from daita import Agent, FolderSource
 from daita.security import SecretReference
 from daita.sources import SourceTypeRegistry
+from daita.sources.registry import SourceChoice, SourceTestResult
 from tests.support.workspace import workspace_for
 
 pytestmark = pytest.mark.integration
@@ -227,3 +228,55 @@ def test_a_pasted_postgresql_url_fills_the_form_and_keeps_the_password_apart() -
     assert password == "s3cret"
     assert "s3cret" not in repr(settings)
     assert settings["host"] == "db.example.test" and settings["port"] == 6543
+
+
+def test_typed_values_become_settings_by_the_form_alone() -> None:
+    form = SourceTypeRegistry().require("http").connect
+    assert form is not None
+
+    entered = {
+        "url": form.parse_text("url", " https://api.example.test "),
+        "post_paths": form.parse_text("post_paths", "/a/, ,/b/"),
+        "requests_per_minute": form.parse_text("requests_per_minute", "30"),
+        "auth_name": form.parse_text("auth_name", "X-Key"),
+    }
+    settings = form.settings_from(entered)
+
+    # Blank fields send their defaults; a hidden field and the secret never go.
+    # Lists come out as tuples because the host wire carries no lists.
+    assert settings == {
+        "url": "https://api.example.test",
+        "auth": "none",
+        "post_paths": ("/a/", "/b/"),
+        "download_hosts": (),
+        "requests_per_minute": 30,
+    }
+    keyed = form.settings_from({**entered, "auth": "header"})
+    assert keyed["auth_name"] == "X-Key" and "api_key" not in keyed
+    for name, text in (("requests_per_minute", "many"), ("auth", "basic")):
+        with pytest.raises(ValueError):
+            form.parse_text(name, text)
+
+
+def test_a_test_preticks_suggested_choices_only_for_a_default_entry() -> None:
+    form = SourceTypeRegistry().require("postgresql").connect
+    assert form is not None
+    offered = SourceTestResult(
+        setting="schemas",
+        choices=(
+            SourceChoice("public"),
+            SourceChoice("core", suggested=True),
+            SourceChoice("sales", suggested=True),
+        ),
+    )
+
+    def ticked(result: SourceTestResult, schemas: list[str]) -> tuple[str, ...]:
+        return form.preselected(result, {"schemas": schemas})
+
+    assert ticked(offered, ["public"]) == ("core", "sales")
+    assert ticked(offered, ["sales", "gone"]) == ("sales",)
+    assert ticked(offered, ["gone"]) == ("core", "sales")
+    plain = SourceTestResult(
+        setting="schemas", choices=(SourceChoice("audit"), SourceChoice("logs"))
+    )
+    assert ticked(plain, ["gone"]) == ("audit", "logs")

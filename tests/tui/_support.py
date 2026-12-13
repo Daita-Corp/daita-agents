@@ -91,7 +91,7 @@ __all__ = (
     "learning_invocation_message",
     "os",
     "osc52_sequence",
-    "parse_postgresql_connection_url",
+    "FormAgent",
     "parse_source_override",
     "project_tool_details",
     "pytest",
@@ -113,6 +113,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from rich.text import Text
@@ -162,6 +163,7 @@ from daita.llm.models import (
 from daita.llm.providers.mock import MockModelProvider
 from daita.routines.models import ScheduleKind
 from daita.security import CredentialSession, SecretReference, SecretResolutionError
+from daita.sources.registry import SourceChoice, SourceTestResult
 from daita.tui.app import DaitaApp
 from daita.tui.clipboard import (
     MAX_CLIPBOARD_UTF8_BYTES,
@@ -175,7 +177,6 @@ from daita.tui.commands import (
     BUILTIN_SLASH_COMMANDS,
     SLASH_COMMAND_COMPLETIONS,
     learning_invocation_message,
-    parse_postgresql_connection_url,
     parse_source_override,
 )
 from daita.tui.models import (
@@ -299,3 +300,97 @@ async def settle_until(
         await pilot.pause()
         if ready():
             return
+
+
+class FormAgent:
+    """The generic source API the TUI calls, recording what it was sent.
+
+    ``choices`` are (value, suggested) pairs a test offers for ``setting``.
+    """
+
+    def __init__(
+        self,
+        *,
+        setting: str | None = None,
+        choices: tuple[tuple[str, bool], ...] = (),
+        sources: tuple[object, ...] = (),
+    ) -> None:
+        self.setting = setting
+        self.choices = choices
+        self.sources = sources
+        self.connected: list[dict[str, object]] = []
+        self.edited: list[dict[str, object]] = []
+        self.tested: list[dict[str, object]] = []
+        # Stored secrets not yet deleted, by reference.
+        self.secrets: dict[SecretReference, str] = {}
+
+    async def store_source_credential(
+        self, adapter_id: str, secret: str
+    ) -> SecretReference:
+        reference = SecretReference.keychain(f"stored-{len(self.secrets) + 1}")
+        self.secrets[reference] = secret
+        return reference
+
+    async def delete_source_credential(
+        self, adapter_id: str, reference: SecretReference
+    ) -> None:
+        self.secrets.pop(reference, None)
+
+    async def test_source(
+        self, adapter_id: str, settings: Any, *, credential: Any = None
+    ) -> SourceTestResult:
+        self.tested.append(dict(settings))
+        return SourceTestResult(
+            setting=self.setting if self.choices else None,
+            choices=tuple(
+                SourceChoice(value, suggested=suggested)
+                for value, suggested in self.choices
+            ),
+        )
+
+    async def connect_source(
+        self,
+        adapter_id: str,
+        settings: Any,
+        *,
+        credential: Any = None,
+        name: Any = None,
+    ) -> object:
+        self.connected.append(
+            {
+                "adapter_id": adapter_id,
+                "settings": dict(settings),
+                "credential": credential,
+                "name": name,
+            }
+        )
+        return SimpleNamespace(id=f"source-{len(self.connected)}")
+
+    async def edit_source_settings(
+        self,
+        source_id: str,
+        adapter_id: str,
+        settings: Any,
+        *,
+        confirmation_handler: Any,
+        credential: Any = None,
+        name: Any = None,
+    ) -> object:
+        self.edited.append(
+            {
+                "source_id": source_id,
+                "settings": dict(settings),
+                "credential": credential,
+                "name": name,
+            }
+        )
+        return SimpleNamespace(source=None)
+
+    async def check_source(self, source_id: str) -> object:
+        raise RuntimeError("no live source in this test")
+
+    async def list_sources(self) -> tuple[object, ...]:
+        return self.sources
+
+    async def close(self) -> None:
+        return None

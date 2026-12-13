@@ -645,11 +645,44 @@ there are no per-type source routes. `Agent.attach_sqlite`,
 `attach_postgresql`, `probe_postgresql`, `edit_sqlite_source`,
 `edit_postgresql_source`, `store_postgresql_password` and
 `delete_postgresql_password` remain as thin wrappers over the generic members,
-on `RemoteAgent` too (`CLIENT_WRAPPER_MEMBERS`). The CLI's `attach` flags and
-the TUI's hand-drawn setup and edit screens map their fields to form settings
-and call the generic members; rendering those screens from the form comes later.
-The conformance kit connects a stored source again from its form's prefill and
-runs its test.
+on `RemoteAgent` too (`CLIENT_WRAPPER_MEMBERS`). The conformance kit connects a
+stored source again from its form's prefill and runs its test.
+
+The TUI and the CLI render the form, so a new type needs no surface code. They
+reach it only through the public `SourceType.connect`, and the form holds the
+rules both share: `parse_text` reads typed text by kind (a `path` is expanded
+and made absolute, a `number` must parse, a `list` takes comma-separated text or
+repeated values, a `boolean` takes true/false, an `enum` one of its options),
+`settings_from` lays entered values over a pasted URL's settings over each
+field's default and drops hidden fields and the secret, `missing` names unset
+required settings, and `preselected` decides which of a test's choices start
+ticked: the `suggested` ones while the entry still equals the field's default;
+otherwise the entered values the test offers, then the suggested ones, then
+everything offered.
+
+- **TUI** (`tui/screens/source_form.py`): one widget per kind in form order,
+  with ids from the setting name (`#field-host`). `text`, `path`, `number` and
+  `list` are inputs, `secret` a password input, `enum` a select, `boolean` a
+  checkbox; `visible_when` hides fields live. A form with a `shortcut` opens on
+  a paste box (`#form-shortcut`) beside its optional fields, with a button
+  (`#form-enter-fields`) to enter every field instead. The setup screen and the
+  edit screen call the controller's generic `connect` and `edit`: a secret is
+  stored only after the settings build, the form's `test` runs, its choices
+  open in the picker for the setting it names, and the stored secret is deleted
+  again unless the source connects. The edit screen prefills from
+  `from_configuration`, keeps the saved credential when the secret is left
+  blank, and disables fields that are not editable after create. It is offered
+  for a type whose form has `from_configuration` and some setting editable
+  after create; HTTP marks every setting fixed, so it is not.
+- **CLI** (`daita attach <agent> <kind> [path]`): `--set KEY=VALUE` gives a
+  setting (repeat a list setting's key for each item), `--credential-env NAME`
+  or `--credential-ref env:NAME|keychain:ACCOUNT` the credential, and the
+  positional path fills the form's one `path` field. `--help` lists each type's
+  settings from its form. The older flags (`--host`, `--port`, `--database`,
+  `--username`, `--schema`, `--ssl-mode`, `--url`, `--auth`, `--auth-name`,
+  `--post-path`, `--download-host`, `--requests-per-minute`, `--password-env`,
+  `--secret-ref`) remain aliases; one whose setting the chosen type lacks is
+  ignored, as before.
 
 `source_connect` (`source.connect`, `domains/source_connect.py`) is one
 `CHANGE_INFRASTRUCTURE` capability over every form the agent may use, offered only to runs a

@@ -30,7 +30,6 @@ from . import (
     ArtifactError,
     EffectReceipt,
     EffectResolutionDecision,
-    HttpAuth,
     LocalFileAccess,
     LocalWorkspace,
     MCPAuthentication,
@@ -213,59 +212,55 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true", dest="as_json")
     demo.set_defaults(name=DEMO_AGENT)
 
-    attach = commands.add_parser("attach", help="attach a read-only source")
+    attach = commands.add_parser(
+        "attach",
+        help="attach a read-only source",
+        description="Attach a source from its type's connect form. Give each "
+        "setting with --set KEY=VALUE (repeat a list setting's key for each "
+        "item) and the credential with --credential-env or --credential-ref.",
+        epilog=_attach_fields_help(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     attach.add_argument("name")
     attach.add_argument(
         "kind",
         choices=tuple(item.adapter_id for item in SourceTypeRegistry().types()),
     )
-    attach.add_argument("path", type=Path, nargs="?")
-    attach.add_argument("--host")
-    attach.add_argument("--port", type=int, default=5432)
-    attach.add_argument("--database")
-    attach.add_argument("--username")
     attach.add_argument(
-        "--password-env",
-        help="environment variable containing the PostgreSQL password",
+        "path", type=Path, nargs="?", help="fills the type's one path setting"
     )
     attach.add_argument(
-        "--schema",
+        "--set",
         action="append",
-        dest="schemas",
-        help="PostgreSQL schema to attach; repeat for multiple schemas",
+        dest="settings",
+        metavar="KEY=VALUE",
+        help="one form setting; repeat a list setting's key for each item",
     )
-    attach.add_argument(
-        "--ssl-mode",
-        choices=("disable", "prefer", "allow", "require", "verify-ca", "verify-full"),
-        default="require",
+    credentials = attach.add_mutually_exclusive_group()
+    credentials.add_argument(
+        "--credential-env",
+        metavar="NAME",
+        help="environment variable that holds the source's credential",
+    )
+    credentials.add_argument(
+        "--credential-ref",
+        metavar="REF",
+        help="the source's credential: env:NAME or keychain:ACCOUNT",
     )
     attach.add_argument("--source-name")
-    attach.add_argument("--url", help="HTTP API base URL (attach http)")
-    attach.add_argument(
-        "--auth",
-        choices=tuple(item.value for item in HttpAuth),
-        default=HttpAuth.NONE.value,
-        help="how the HTTP API credential is sent",
+    aliases = attach.add_argument_group(
+        "older flags", "kept as aliases of --set and the credential flags"
     )
-    attach.add_argument(
-        "--auth-name", help="header or query parameter that carries the credential"
-    )
-    attach.add_argument(
-        "--secret-ref", help="HTTP API credential: env:NAME or keychain:ACCOUNT"
-    )
-    attach.add_argument(
-        "--post-path",
-        action="append",
-        dest="post_paths",
-        help="HTTP API path that may take a read-style POST; repeat for more",
-    )
-    attach.add_argument(
-        "--download-host",
-        action="append",
-        dest="download_hosts",
-        help="other host the API links files on (GET only, no credential)",
-    )
-    attach.add_argument("--requests-per-minute", type=int, default=60)
+    for flag, (setting, many) in _ATTACH_SETTING_ALIASES.items():
+        aliases.add_argument(
+            flag,
+            action="append" if many else "store",
+            dest=f"alias_{setting}",
+            metavar="VALUE",
+            help=f"same as --set {setting}=VALUE",
+        )
+    aliases.add_argument("--password-env", help="same as --credential-env")
+    aliases.add_argument("--secret-ref", help="same as --credential-ref")
 
     sources = commands.add_parser("sources", help="list attached sources")
     sources.add_argument("name")
@@ -1752,69 +1747,141 @@ async def _execute(args: argparse.Namespace) -> object:
             await agent.close()
 
 
+# Older attach flags, kept because people script them: flag -> (setting, repeats).
+# A flag whose setting the chosen type does not have is ignored, as before.
+_ATTACH_SETTING_ALIASES: dict[str, tuple[str, bool]] = {
+    "--host": ("host", False),
+    "--port": ("port", False),
+    "--database": ("database", False),
+    "--username": ("username", False),
+    "--schema": ("schemas", True),
+    "--ssl-mode": ("ssl_mode", False),
+    "--url": ("url", False),
+    "--auth": ("auth", False),
+    "--auth-name": ("auth_name", False),
+    "--post-path": ("post_paths", True),
+    "--download-host": ("download_hosts", True),
+    "--requests-per-minute": ("requests_per_minute", False),
+}
+
+
+def _attach_fields_help() -> str:
+    """Each type's settings, read from its connect form."""
+
+    lines = ["settings by source type:"]
+    for source_type in SourceTypeRegistry().types():
+        form = source_type.connect
+        if form is None:
+            continue
+        lines.append(f"  {source_type.adapter_id} ({source_type.label}):")
+        for key, item in form.fields.items():
+            if item.kind.value == "secret":
+                lines.append(
+                    f"    credential  {item.title}, via --credential-env or "
+                    "--credential-ref"
+                )
+                continue
+            facts = [item.kind.value]
+            if key in form.required:
+                facts.append("required")
+            if item.kind.value == "enum":
+                facts.append(
+                    "one of " + ", ".join(map(str, form.settings[key]["enum"]))  # type: ignore[call-overload]
+                )
+            if item.default not in (None, [], ""):
+                shown = item.default
+                if isinstance(shown, list):
+                    shown = ",".join(map(str, shown))
+                elif isinstance(shown, bool):
+                    shown = str(shown).lower()
+                facts.append(f"default {shown}")
+            if item.visible_when:
+                facts.append(
+                    "only with "
+                    + ", ".join(
+                        f"{name}={'|'.join(map(str, values))}"
+                        for name, values in item.visible_when.items()
+                    )
+                )
+            lines.append(f"    {key}  {item.title} ({'; '.join(facts)})")
+    return "\n".join(lines)
+
+
 def _source_from_attach_args(
     args: argparse.Namespace,
 ) -> tuple[str, dict[str, object], SecretReference | None]:
     """The source type, its form settings and credential, from attach flags."""
 
-    if args.kind == "sqlite":
-        if args.path is None:
-            raise ValueError("attach sqlite requires a path")
-        return "sqlite", {"path": os.path.abspath(args.path)}, None
-    if args.kind == "folder":
-        if args.path is None:
-            raise ValueError("attach folder requires a path")
-        return "folder", {"root": os.path.abspath(args.path)}, None
-    if args.kind == "http":
-        if args.url is None:
-            raise ValueError("attach http requires --url")
-        if args.path is not None:
-            raise ValueError(
-                "attach http takes no path; the agent keeps the API's responses"
-            )
-        settings: dict[str, object] = {
-            "url": args.url,
-            "auth": args.auth,
-            "post_paths": tuple(args.post_paths or ()),
-            "download_hosts": tuple(args.download_hosts or ()),
-            "requests_per_minute": args.requests_per_minute,
-        }
-        if args.auth_name is not None:
-            settings["auth_name"] = args.auth_name
-        return (
-            "http",
-            settings,
-            None if args.secret_ref is None else SecretReference.parse(args.secret_ref),
-        )
-    if args.kind != "postgresql":
+    source_type = SourceTypeRegistry().get(args.kind)
+    form = None if source_type is None else source_type.connect
+    if form is None:
         raise ValueError(f"attach {args.kind} has no command-line form")
+    typed: dict[str, list[str]] = {}
+    for flag, (key, _many) in _ATTACH_SETTING_ALIASES.items():
+        value = getattr(args, f"alias_{key}", None)
+        if value is not None and key in form.fields:
+            typed.setdefault(key, []).extend(
+                value if isinstance(value, list) else [value]
+            )
+    for item in args.settings or ():
+        key, separator, value = item.partition("=")
+        key = key.strip()
+        if not separator or not key:
+            raise ValueError(f"--set takes KEY=VALUE, not {item!r}")
+        if key not in form.fields:
+            raise ValueError(f"attach {args.kind} has no setting {key!r}")
+        typed.setdefault(key, []).append(value)
+    paths = [key for key, item in form.fields.items() if item.kind.value == "path"]
     if args.path is not None:
-        raise ValueError("attach postgresql does not accept a path")
-    required = {
-        "--host": args.host,
-        "--database": args.database,
-        "--username": args.username,
-    }
-    missing = tuple(name for name, value in required.items() if value is None)
+        if len(paths) != 1:
+            raise ValueError(f"attach {args.kind} takes no path")
+        typed.setdefault(paths[0], []).append(os.fspath(args.path))
+    entered: dict[str, object] = {}
+    for key, values in typed.items():
+        item = form.fields[key]
+        if item.kind.value == "secret":
+            raise ValueError(
+                f"{key} is the credential: pass it with --credential-env or "
+                "--credential-ref"
+            )
+        if item.kind.value != "list" and len(values) > 1:
+            raise ValueError(f"attach {args.kind} takes one {key}")
+        entered[key] = form.parse_text(
+            key, values if item.kind.value == "list" else values[0]
+        )
+    settings = form.settings_from(entered)
+    missing = form.missing(settings)
     if missing:
-        raise ValueError("attach postgresql requires " + ", ".join(missing))
+        raise ValueError(
+            f"attach {args.kind} requires "
+            + ", ".join(_attach_flag(key, paths) for key in missing)
+        )
+    reference = args.credential_ref or args.secret_ref
+    environment = args.credential_env or args.password_env
+    if reference is not None and environment is not None:
+        raise ValueError("give the credential once")
+    if (reference or environment) and form.credential_label is None:
+        raise ValueError(f"attach {args.kind} takes no credential")
     credential = (
-        None
-        if args.password_env is None
-        else SecretReference.environment(args.password_env)
+        SecretReference.parse(reference)
+        if reference is not None
+        else None if environment is None else SecretReference.environment(environment)
     )
-    return (
-        "postgresql",
-        {
-            "host": args.host,
-            "port": args.port,
-            "database": args.database,
-            "username": args.username,
-            "schemas": tuple(args.schemas or ("public",)),
-            "ssl_mode": args.ssl_mode,
-        },
-        credential,
+    return args.kind, settings, credential
+
+
+def _attach_flag(key: str, paths: list[str]) -> str:
+    if paths == [key]:
+        return "a path"
+    flag = next(
+        (
+            flag
+            for flag, (setting, _) in _ATTACH_SETTING_ALIASES.items()
+            if setting == key
+        ),
+        None,
     )
+    return flag or f"--set {key}=VALUE"
 
 
 def _host_command(args: argparse.Namespace) -> int:

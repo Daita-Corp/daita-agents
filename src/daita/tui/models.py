@@ -23,13 +23,6 @@ MAX_QUEUED_EVENTS = 4_096
 PROVIDERS = (*PROVIDER_PRESENTATION, ("custom", "Custom API (OpenAI-compatible)"))
 BUILTIN_PROVIDER_IDS = _DEFINED_BUILTIN_PROVIDER_IDS
 SUBSCRIPTION_PROVIDER_IDS = _DEFINED_SUBSCRIPTION_PROVIDER_IDS
-SSL_MODES = frozenset(
-    {"disable", "prefer", "allow", "require", "verify-ca", "verify-full"}
-)
-POSTGRESQL_CONNECTION_URL_ERROR = (
-    "Enter a valid postgres:// or postgresql:// URL with a username, host, "
-    "and database. Only the sslmode query parameter is supported."
-)
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
 
-from ..models import SSL_MODES, PickerOption, UserInputError
+from ... import SourceOperation
+from ..models import PickerOption, UserInputError
 from ..sanitization import sanitize_terminal_text
 from .confirm import ConfirmScreen
 from .selection import SelectionScreen
+from .source_form import (
+    choice_picker,
+    clear_secret,
+    field_widgets,
+    read_fields,
+    show_fields,
+)
 
 
 class SourceEditScreen(Screen[bool]):
@@ -26,8 +33,9 @@ class SourceEditScreen(Screen[bool]):
         super().__init__()
         self._initial_source_id = source_id
         self._source: Any = None
-        self._adapter_id: str | None = None
+        self._form: Any = None
         self._preview_error: str | None = None
+        self._choice_cancelled = False
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="source-edit", classes="control-panel"):
@@ -40,22 +48,7 @@ class SourceEditScreen(Screen[bool]):
             )
             yield Button("Choose source", id="edit-source-choose")
             yield Input(placeholder="Display name", id="edit-source-name")
-            yield Input(placeholder="SQLite file", id="edit-source-path")
-            yield Input(placeholder="Host", id="edit-pg-host")
-            yield Input(placeholder="Port", id="edit-pg-port")
-            yield Input(placeholder="Database", id="edit-pg-database")
-            yield Input(placeholder="Username", id="edit-pg-username")
-            yield Input(
-                placeholder="New password (blank keeps current)",
-                id="edit-pg-password",
-                password=True,
-            )
-            yield Input(placeholder="Schemas (comma-separated)", id="edit-pg-schemas")
-            yield Select(
-                ((mode, mode) for mode in sorted(SSL_MODES)),
-                prompt="SSL mode",
-                id="edit-pg-ssl",
-            )
+            yield Vertical(id="edit-source-fields")
             yield Label("", id="source-edit-error", markup=False)
             yield Button(
                 "Validate and review", id="edit-source-apply", variant="primary"
@@ -81,10 +74,10 @@ class SourceEditScreen(Screen[bool]):
             if source is None:
                 self._show_error("The selected source is no longer active.")
                 return
-            self._load_source(source)
+            await self._load_source(source)
             return
         if len(sources) == 1:
-            self._load_source(sources[0])
+            await self._load_source(sources[0])
             return
         await self._choose_source()
 
@@ -126,11 +119,12 @@ class SourceEditScreen(Screen[bool]):
         if selected is None:
             return
         source = next(item for item in sources if item.id == selected[0])
-        self._load_source(source)
+        await self._load_source(source)
 
-    def _load_source(self, source: Any) -> None:
+    async def _load_source(self, source: Any) -> None:
+        controller = self.app.controller  # type: ignore[attr-defined]
         try:
-            defaults = self.app.controller.source_edit_defaults(source)  # type: ignore[attr-defined]
+            defaults = controller.source_edit_defaults(source)
         except UserInputError as error:
             # Raised inside a worker, an uncaught error would close the whole app.
             self._show_error(
@@ -142,24 +136,14 @@ class SourceEditScreen(Screen[bool]):
                 )
             )
             return
+        form = controller.source_form(source.adapter_id)
+        container = self.query_one("#edit-source-fields", Vertical)
+        await container.remove_children()
+        await container.mount_all(field_widgets(form, defaults, editing=True))
         self._source = source
-        self._adapter_id = str(defaults["adapter_id"])
-        self.query_one("#edit-source-name", Input).value = str(defaults["name"])
-        self.query_one("#edit-source-path", Input).value = str(defaults.get("path", ""))
-        self.query_one("#edit-pg-host", Input).value = str(defaults.get("host", ""))
-        self.query_one("#edit-pg-port", Input).value = str(defaults.get("port", ""))
-        self.query_one("#edit-pg-database", Input).value = str(
-            defaults.get("database", "")
-        )
-        self.query_one("#edit-pg-username", Input).value = str(
-            defaults.get("username", "")
-        )
-        schemas = defaults.get("schemas", ())
-        self.query_one("#edit-pg-schemas", Input).value = ", ".join(schemas)
-        ssl_mode = defaults.get("ssl_mode")
-        if isinstance(ssl_mode, str):
-            self.query_one("#edit-pg-ssl", Select).value = ssl_mode
-        self.query_one("#edit-pg-password", Input).clear()
+        self._form = form
+        show_fields(container, form)
+        self.query_one("#edit-source-name", Input).value = str(source.display_name)
         self.query_one("#source-edit-help", Static).update(
             sanitize_terminal_text(
                 f"Editing {source.display_name} ({source.adapter_id}). "
@@ -171,113 +155,47 @@ class SourceEditScreen(Screen[bool]):
         )
         self._show_error("")
 
+    def on_select_changed(self, _event: Select.Changed) -> None:
+        if self._form is not None:
+            show_fields(self.query_one("#edit-source-fields", Vertical), self._form)
+
+    def on_checkbox_changed(self, _event: Checkbox.Changed) -> None:
+        if self._form is not None:
+            show_fields(self.query_one("#edit-source-fields", Vertical), self._form)
+
     async def _apply(self) -> None:
-        if self._source is None or self._adapter_id is None:
+        source, form = self._source, self._form
+        if source is None or form is None:
             self._show_error("Choose a source first.")
             return
         name = self.query_one("#edit-source-name", Input).value.strip()
         if not name:
             self._show_error("Display name cannot be empty.")
             return
-        password_input = self.query_one("#edit-pg-password", Input)
-        password = password_input.value or None
-        password_input.clear()
+        container = self.query_one("#edit-source-fields", Vertical)
         self._preview_error = None
+        self._choice_cancelled = False
         self._show_error("")
+        secret: str | None = None
         try:
-            if self._adapter_id == "sqlite":
-                raw_path = self.query_one("#edit-source-path", Input).value.strip()
-                if not raw_path:
-                    raise ValueError("Enter the replacement path.")
-                result = await self.app.controller.edit_source_connection(  # type: ignore[attr-defined]
-                    self._source,
-                    name=name,
-                    path=Path(raw_path).expanduser().resolve(strict=False),
-                    confirmation_handler=self._confirm_preview,
+            entered, secret = read_fields(container, form)
+            clear_secret(container, form)
+            settings = form.settings_from(entered)
+            missing = form.missing(settings)
+            if missing:
+                raise ValueError(
+                    "Enter "
+                    + ", ".join(form.fields[key].title.lower() for key in missing)
                 )
-            else:
-                try:
-                    port = int(self.query_one("#edit-pg-port", Input).value)
-                except ValueError as error:
-                    raise ValueError(
-                        "Port must be an integer from 1 through 65535."
-                    ) from error
-                if not 1 <= port <= 65_535:
-                    raise ValueError("Port must be an integer from 1 through 65535.")
-                entered_schemas = tuple(
-                    item.strip()
-                    for item in self.query_one("#edit-pg-schemas", Input).value.split(
-                        ","
-                    )
-                    if item.strip()
-                )
-                host = self.query_one("#edit-pg-host", Input).value.strip()
-                database = self.query_one("#edit-pg-database", Input).value.strip()
-                username = self.query_one("#edit-pg-username", Input).value.strip()
-                ssl_mode = str(
-                    self.query_one("#edit-pg-ssl", Select).value or "require"
-                )
-                self._show_help("Testing connection and inspecting schemas…")
-                probe = await self.app.controller.probe_postgresql_source(  # type: ignore[attr-defined]
-                    self._source,
-                    host=host,
-                    port=port,
-                    database=database,
-                    username=username,
-                    password=password,
-                    ssl_mode=ssl_mode,
-                )
-                visible_schemas = tuple(item.name for item in probe.schemas)
-                table_schemas = tuple(
-                    item.name for item in probe.schemas if item.has_base_tables
-                )
-                if not visible_schemas:
-                    raise ValueError(
-                        "The connection succeeded, but no non-system schemas are visible."
-                    )
-                initial = tuple(
-                    item for item in entered_schemas if item in visible_schemas
-                )
-                if entered_schemas == ("public",) and table_schemas:
-                    initial = table_schemas
-                elif not initial:
-                    initial = table_schemas or visible_schemas
-                options = tuple(
-                    PickerOption(
-                        item.name,
-                        item.name,
-                        "contains tables" if item.has_base_tables else "empty",
-                    )
-                    for item in probe.schemas
-                )
-                selected = await self.app._await_modal(  # type: ignore[attr-defined]
-                    SelectionScreen(
-                        title="Select PostgreSQL schemas",
-                        options=options,
-                        multi=True,
-                        initial_selected=initial,
-                    )
-                )
-                if selected is None:
-                    self._show_help(
-                        "Connection unchanged. Select schemas to continue reviewing it."
-                    )
-                    return
-                schemas = tuple(selected)
-                self.query_one("#edit-pg-schemas", Input).value = ", ".join(schemas)
-                self._show_help("Cataloging selected schemas…")
-                result = await self.app.controller.edit_source_connection(  # type: ignore[attr-defined]
-                    self._source,
-                    name=name,
-                    host=host,
-                    port=port,
-                    database=database,
-                    username=username,
-                    password=password,
-                    schemas=schemas,
-                    ssl_mode=ssl_mode,
-                    confirmation_handler=self._confirm_preview,
-                )
+            self._show_help("Testing the connection…")
+            result = await self.app.controller.edit(  # type: ignore[attr-defined]
+                source,
+                settings,
+                secret=secret,
+                name=name,
+                choose=self._choose,
+                confirmation_handler=self._confirm_preview,
+            )
         except Exception as error:
             self._show_error(
                 sanitize_terminal_text(
@@ -289,13 +207,30 @@ class SourceEditScreen(Screen[bool]):
             )
             return
         finally:
-            password = None
-            password_input.clear()
+            secret = None
+            clear_secret(container, form)
         if result is None:
-            if self._preview_error is None:
+            if self._choice_cancelled:
+                self._show_help(
+                    "Connection unchanged. Choose to continue reviewing it."
+                )
+            elif self._preview_error is None:
                 self._show_error("Connection changes were not applied.")
             return
         self.dismiss(True)
+
+    async def _choose(
+        self, title: str, result: Any, initial: tuple[str, ...]
+    ) -> tuple[str, ...] | None:
+        label = self.app.controller.source_type(self._source.adapter_id).label  # type: ignore[attr-defined]
+        selected = await self.app._await_modal(  # type: ignore[attr-defined]
+            choice_picker(label, title, result.choices, initial)
+        )
+        if selected is None:
+            self._choice_cancelled = True
+            return None
+        self._show_help("Cataloging…")
+        return tuple(str(item) for item in selected)
 
     async def _confirm_preview(self, preview: Any) -> bool:
         if preview.resource_count == 0:
@@ -323,9 +258,14 @@ class SourceEditScreen(Screen[bool]):
             shown = ", ".join(preview.omitted_read_resources[:5])
             suffix = "" if len(preview.omitted_read_resources) <= 5 else ", ..."
             lines.append(f"Not carried forward: {shown}{suffix}")
-        if preview.adapter_id == "postgresql":
+        source_type = self.app.controller.source_type(preview.adapter_id)  # type: ignore[attr-defined]
+        if (
+            source_type is not None
+            and SourceOperation.RELATIONAL_WRITE in source_type.operations
+        ):
             lines.append(
-                "PostgreSQL update/upsert access: none; exact scopes must be enabled again"
+                f"{source_type.label} update/upsert access: none; exact scopes must "
+                "be enabled again"
             )
         lines.append("A new conversation will start; existing history is retained.")
         accepted = await self.app._await_modal(  # type: ignore[attr-defined]

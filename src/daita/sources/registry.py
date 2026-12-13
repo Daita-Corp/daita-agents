@@ -7,6 +7,7 @@ always registered; callers add their own types explicitly at agent composition.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -273,6 +274,109 @@ class SourceConnectForm:
             if hook is not None and not callable(hook):
                 raise TypeError("connect form hooks must be callable")
 
+    # What surfaces use to turn typed input into settings, so the TUI and the
+    # CLI need no code per type. The host checks the result again.
+
+    def parse_text(self, name: str, text: str | Iterable[str]) -> object:
+        """One field's value from typed text; a list field also takes many items.
+
+        Blank text is ``None``: the field is left out and gets its default.
+        """
+
+        item = self.fields[name]
+        if item.kind is SourceFieldKind.LIST:
+            parts = text.split(",") if isinstance(text, str) else list(text)
+            items = tuple(part.strip() for part in parts if part.strip())
+            return items or None
+        if not isinstance(text, str):
+            raise ValueError(f"{item.title} takes one value")
+        value = text.strip()
+        if not value:
+            return None
+        if item.kind is SourceFieldKind.PATH:
+            return os.path.abspath(os.path.expanduser(value))
+        if item.kind is SourceFieldKind.NUMBER:
+            for number in (int, float):
+                try:
+                    return number(value)
+                except ValueError:
+                    pass
+            raise ValueError(f"{item.title} must be a number")
+        if item.kind is SourceFieldKind.BOOLEAN:
+            if value.lower() in {"true", "yes", "on", "1"}:
+                return True
+            if value.lower() in {"false", "no", "off", "0"}:
+                return False
+            raise ValueError(f"{item.title} must be true or false")
+        if item.kind is SourceFieldKind.ENUM and value not in self._options(name):
+            raise ValueError(f"{item.title} must be one of the offered values")
+        return value
+
+    def visible(self, name: str, values: Mapping[str, object]) -> bool:
+        """Whether a field shows, given the current values (defaults for blanks)."""
+
+        return all(
+            self._value(key, values) in allowed
+            for key, allowed in self.fields[name].visible_when.items()
+        )
+
+    def settings_from(
+        self,
+        entered: Mapping[str, object],
+        *,
+        base: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Entered values over ``base`` (e.g. a pasted URL's) over each default.
+
+        A field left blank sends its default; a hidden field and the secret are
+        never sent. Lists come out as tuples, which the host wire carries.
+        """
+
+        values = {
+            **{
+                key: item.default
+                for key, item in self.fields.items()
+                if item.default is not None
+            },
+            **(base or {}),
+            **{key: value for key, value in entered.items() if value is not None},
+        }
+        return {
+            key: tuple(value) if isinstance(value, list) else value
+            for key, value in values.items()
+            if key in self.fields
+            and not _is_secret(self.fields[key])
+            and self.visible(key, values)
+        }
+
+    def missing(self, settings: Mapping[str, object]) -> tuple[str, ...]:
+        return tuple(key for key in self.required if key not in settings)
+
+    def preselected(
+        self, result: SourceTestResult, settings: Mapping[str, object]
+    ) -> tuple[str, ...]:
+        """Which of a test's choices start ticked.
+
+        The suggested ones while the entry still equals the field's default;
+        otherwise the entered values the test offers, falling back to the
+        suggested ones and then to everything offered.
+        """
+
+        offered = tuple(item.value for item in result.choices)
+        suggested = tuple(item.value for item in result.choices if item.suggested)
+        if result.setting is None:
+            return ()
+        entered = settings.get(result.setting)
+        default = self.fields[result.setting].default if self.fields else None
+        if _same(entered, default) and suggested:
+            return suggested
+        wanted = entered if isinstance(entered, list | tuple) else (entered,)
+        return tuple(item for item in wanted if item in offered) or suggested or offered
+
+    def _value(self, key: str, values: Mapping[str, object]) -> object:
+        value = values.get(key)
+        return self.fields[key].default if value is None else value
+
     def credential_needed(self, settings: Mapping[str, object]) -> bool:
         if self.credential_label is None:
             return False
@@ -338,6 +442,12 @@ class SourceConnectForm:
 
 def _is_secret(item: SourceFormField) -> bool:
     return item.kind is SourceFieldKind.SECRET
+
+
+def _same(left: object, right: object) -> bool:
+    if isinstance(left, list | tuple) and isinstance(right, list | tuple):
+        return list(left) == list(right)
+    return left == right
 
 
 def _check_kind(
