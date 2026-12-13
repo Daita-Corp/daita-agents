@@ -125,8 +125,8 @@ SELECT m.nspname, m.relname, m.relkind, m.estimate,
    JOIN pg_namespace AS fk_ns ON fk_ns.oid = fk_src.relnamespace
    WHERE fk.contype = 'f' AND fk.conparentid = 0 AND fk.confrelid = m.oid
      AND fk_ns.nspname = ANY($1::text[])) AS inbound_foreign_keys,
-  (SELECT greatest(s.last_analyze, s.last_autoanalyze)
-   FROM pg_stat_all_tables AS s WHERE s.relid = m.oid) AS last_analyzed
+  greatest(pg_stat_get_last_analyze_time(m.oid),
+           pg_stat_get_last_autoanalyze_time(m.oid)) AS last_analyzed
 FROM matched AS m
 WHERE m.named + m.columned > 0
 ORDER BY m.exact DESC, m.named DESC, m.columned DESC, m.estimate DESC NULLS LAST,
@@ -1642,6 +1642,8 @@ async def _execute_user_query(
         max_rows=max_rows,
         max_bytes=max_bytes,
     )
+    # The shape statement already resolved every type, so this unnamed statement
+    # is still on the server when the cursor binds it (see prepare_for_cursor).
     statement = await connection.prepare(bounded_sql, timeout=timeout_seconds)
     cursor = statement.cursor(
         *parameters,
@@ -1757,6 +1759,8 @@ async def _execute_exact_tabular_query(
         max_rows=max_rows,
         max_bytes=max_bytes,
     )
+    # The shape statement already resolved every type, so this unnamed statement
+    # is still on the server when the cursor binds it (see prepare_for_cursor).
     statement = await connection.prepare(bounded_sql, timeout=timeout_seconds)
     cursor = statement.cursor(
         *parameters,

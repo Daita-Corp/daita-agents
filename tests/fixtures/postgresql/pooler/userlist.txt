@@ -1,0 +1,2 @@
+"daita_reader" "daita_fixture_password"
+"postgres" "fixture_admin_password"

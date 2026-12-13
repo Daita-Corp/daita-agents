@@ -305,7 +305,11 @@ differ on an unchanged source or if the catalog changed where the probe stayed s
 `tests/data/test_source_kit.py` runs `assert_source_type` offline for SQLite, folder,
 HTTP (against a loopback server) and the in-memory type. PostgreSQL runs it in
 `tests/live/data/test_source_contract.py` behind `DAITA_RUN_POSTGRES_FIXTURE=1`, seeding
-the standard dataset in its own schema of the read fixture as the fixture's admin.
+the standard dataset in its own schema of the read fixture as the fixture's admin. The
+same file runs it as a restricted role without the `pg_stat_*` views, and, with
+`DAITA_RUN_POSTGRES_POOLER=1` and `tests/fixtures/postgresql/pooler.compose.yaml`
+started, through PgBouncer in transaction mode with and without prepared-statement
+tracking.
 
 The scheduled-write case (`tests/live/routines/test_scheduled_write.py`) runs a
 real model's one-time routine in a real host while no client watches: the run

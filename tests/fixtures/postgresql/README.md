@@ -78,3 +78,34 @@ Stop and discard it with:
 ```bash
 docker compose -f tests/fixtures/postgresql/compose.yaml down
 ```
+
+## Transaction poolers
+
+`pooler.compose.yaml` adds two PgBouncer 1.26.1 instances in transaction mode in
+front of the same database, as stand-ins for the pooled endpoints of hosted
+services:
+
+| Port | Prepared statements | Stands in for |
+| --- | --- | --- |
+| 55436 | Tracked (`max_prepared_statements = 1000`) | Neon's pooled endpoint, which documents PgBouncer in transaction mode with this value, and Supabase's dedicated PgBouncer pooler (1.21 or later) |
+| 55437 | Not tracked (`max_prepared_statements = 0`) | Supabase's shared pooler (Supavisor), which documents no prepared-statement support in transaction mode |
+
+PgBouncer 1.26.1 is the current release; tracking needs 1.21 or later. Both use
+`query_wait_timeout = 120` as Neon documents, and `default_pool_size = 2`, small
+on purpose so consecutive transactions reach different server sessions. The
+settings are in `pooler/`; `pooler/userlist.txt` holds the fixture's own
+passwords.
+
+```bash
+docker compose -f tests/fixtures/postgresql/compose.yaml \
+  -f tests/fixtures/postgresql/pooler.compose.yaml up -d --wait
+
+DAITA_RUN_POSTGRES_FIXTURE=1 DAITA_RUN_POSTGRES_POOLER=1 \
+.venv/bin/python -m pytest tests/live/data/test_source_contract.py \
+  -o addopts="--tb=short -q --strict-markers" -v
+```
+
+Attach through a pooler by using its port with the read fixture's settings.
+`test_fixture_read.py` and `test_write_unavailable.py` run through one with
+`DAITA_FIXTURE_POSTGRES_PORT=55437`.
+Stop both files' services with the same two `-f` options and `down`.

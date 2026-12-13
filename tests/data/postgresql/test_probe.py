@@ -112,6 +112,7 @@ async def test_postgresql_probe_uses_fixed_bounded_sql_and_always_closes(
             {"schema_name": "empty", "has_base_tables": False},
             {"schema_name": "information_schema", "has_base_tables": True},
             {"schema_name": "pg_catalog", "has_base_tables": True},
+            {"schema_name": "Odd-Name", "has_base_tables": True},
         )
     )
     driver = _Asyncpg(connection)
