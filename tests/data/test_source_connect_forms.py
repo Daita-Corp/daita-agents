@@ -230,6 +230,33 @@ def test_a_pasted_postgresql_url_fills_the_form_and_keeps_the_password_apart() -
     assert settings["host"] == "db.example.test" and settings["port"] == 6543
 
 
+def test_a_pasted_neon_url_with_channel_binding_connects_and_says_what_is_not_used() -> (
+    None
+):
+    form = SourceTypeRegistry().require("postgresql").connect
+    assert form is not None and form.shortcut is not None
+    assert form.shortcut_note is not None
+    base = "postgresql://reader:s3cret@ep-x-pooler.example.test/neondb"
+
+    for query in (
+        "?sslmode=require&channel_binding=require",
+        "?channel_binding=require&sslmode=verify-full",
+    ):
+        settings, password = form.shortcut(base + query)
+        assert password == "s3cret" and settings["database"] == "neondb"
+        assert form.shortcut_note(base + query)
+    for query in ("", "?sslmode=require", "?channel_binding=prefer"):
+        form.shortcut(base + query)
+        assert form.shortcut_note(base + query) is None
+    for query in (
+        "?channel_binding=always",
+        "?sslmode=require&sslmode=disable",
+        "?sslmode=require&options=-c",
+    ):
+        with pytest.raises(ValueError):
+            form.shortcut(base + query)
+
+
 def test_typed_values_become_settings_by_the_form_alone() -> None:
     form = SourceTypeRegistry().require("http").connect
     assert form is not None
