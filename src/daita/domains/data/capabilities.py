@@ -1,4 +1,4 @@
-"""Declare and execute SQL reads and structured PostgreSQL updates."""
+"""Declare and execute SQL reads and structured relational writes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import hashlib
 import math
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
@@ -192,14 +192,14 @@ def _data_query_export_note(file_outputs: tuple[str, ...]) -> str:
 
 
 RELATIONAL_WRITE_DESCRIPTION = (
-    "Write to a PostgreSQL table with one SQL statement in one call: INSERT with a "
-    "column list, UPDATE or DELETE with WHERE, including INSERT ... SELECT, ON "
-    "CONFLICT (columns), UPDATE ... FROM and DELETE ... USING. Daita previews the "
-    "rows on the approval card, rechecks them and writes once. mode=preview only "
-    "shows the count and samples. Only outcome=committed proves it. Limits: one "
-    'table with write permission, no RETURNING, 64 KiB. Example: {"sql": "UPDATE '
-    'orders SET status = $1 WHERE id = $2", "parameters": ["paid", 7]}. Mistakes: '
-    "asking for approval in chat; retrying after denial."
+    "Write to a database table with one SQL statement in one call: INSERT with a "
+    "column list, UPDATE or DELETE with WHERE, including INSERT ... SELECT, the "
+    "source's upsert form and joined UPDATE or DELETE. Daita previews the rows on "
+    "the approval card, rechecks them and writes once. mode=preview only shows the "
+    "count and samples. Only outcome=committed proves it. Limits: one table with "
+    "write permission, no RETURNING, 64 KiB. Bind values with parameters in the "
+    "source's placeholder style. Mistakes: asking for approval in chat; retrying "
+    "after denial."
 )
 RELATIONAL_WRITE_RECEIPT_POLICY = EffectReceiptPolicy(
     receipt_kind="data.write",
@@ -2085,7 +2085,12 @@ def _query_output_schema() -> dict[str, object]:
     }
 
 
-def relational_write_capability_declarations() -> CapabilityDeclarations:
+def relational_write_capability_declarations(
+    dialects: Sequence[SqlDialect] = (),
+) -> CapabilityDeclarations:
+    """The write tool; ``dialects`` are the writable types', for binding hints."""
+
+    hints = "; ".join(item.parameter_hint for item in dialects if item.parameter_hint)
     input_schema: dict[str, object] = {
         "type": "object",
         "properties": {
@@ -2094,7 +2099,11 @@ def relational_write_capability_declarations() -> CapabilityDeclarations:
             "parameters": {
                 "type": "array",
                 "maxItems": 32_767,
-                "description": "Values for $1, $2, ... by index.",
+                "description": (
+                    f"{hints}."
+                    if hints
+                    else "Values in the source's placeholder style."
+                ),
             },
         },
         "required": ["source_id", "sql"],
@@ -2206,7 +2215,6 @@ def relational_write_capability_declarations() -> CapabilityDeclarations:
                     ),
                     keywords=(
                         "data",
-                        "postgresql",
                         "rows",
                         "row",
                         "table",
@@ -2230,8 +2238,10 @@ def relational_write_declarations(
     agent_id: str,
     backends: Mapping[str, RelationalWriteBackend],
     source_adapter_id: SourceAdapterLookup,
+    *,
+    dialects: Sequence[SqlDialect] = (),
 ) -> DataQueryDeclarations:
-    declarations = relational_write_capability_declarations()
+    declarations = relational_write_capability_declarations(dialects)
     return DataQueryDeclarations(
         declarations.capabilities,
         (

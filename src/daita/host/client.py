@@ -77,7 +77,7 @@ from ..sources.types.postgresql.postgresql import (
     PostgreSQLProbeResult,
     postgresql_probe_result,
 )
-from ..sources.types.postgresql.postgresql_write import RelationalWriteReadiness
+from ..sources.write_readiness import RelationalWriteReadiness
 from ..storage.sqlite_records import (
     EffectReceipt,
     EffectResolutionDecision,

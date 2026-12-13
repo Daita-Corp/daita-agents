@@ -286,6 +286,7 @@ from ..skills.capabilities import (
     SkillCapabilityDomain,
     skill_declarations,
 )
+from ..sources.errors import RelationalWriteError
 from ..sources.models import (
     DiscoveryRequest,
     LinkCheck,
@@ -307,14 +308,13 @@ from ..sources.registry import (
     SourceTypeRegistry,
 )
 from ..sources.types.folder.folder import SessionFolderSource
-from ..sources.types.postgresql.postgresql import POSTGRESQL_ADAPTER_ID
 from ..sources.types.postgresql.postgresql_query import (
     PostgreSQLReadDiagnostics,
     read_diagnostics,
 )
-from ..sources.types.postgresql.postgresql_write import (
-    PostgreSQLWriteBackend,
+from ..sources.write_readiness import (
     RelationalWriteReadiness,
+    unwritable_source_readiness,
 )
 from ..storage.advisory import AdvisoryStorage
 from ..storage.protocols import StateStore
@@ -1599,6 +1599,12 @@ class EmbeddedAgent:
             identity.id,
             source_backends[SourceOperation.RELATIONAL_WRITE],
             data_view.source_adapter_id,
+            dialects=tuple(
+                item.dialect
+                for item in registry.types()
+                if SourceOperation.RELATIONAL_WRITE in item.operations
+                and item.dialect is not None
+            ),
         )
         if hosted != (workspace is None and workspace_backend is None):
             raise AgentHomeError("workspace composition is inconsistent")
@@ -4943,16 +4949,34 @@ class EmbeddedAgent:
             read_mode=read_mode,
             read_resource_ids=read_resource_ids,
             relational_write_scopes=relational_write_scopes,
-            inspect_write_table=self._write_backend().inspect_write_table,
+            inspect_write_table=self._inspect_write_table,
         )
 
-    def _write_backend(self) -> PostgreSQLWriteBackend:
-        # The PostgreSQL readiness record also reports other sources as unavailable.
+    async def _write_backend(self, source_id: str) -> Any | None:
+        """The write backend of the source's own type, or None if it has none."""
+
+        registration = await self._store.load_source(self.identity.id, source_id)
+        if registration is None:
+            return None
+        return self._source_backends[SourceOperation.RELATIONAL_WRITE].get(
+            registration.adapter_id
+        )
+
+    async def _inspect_write_table(
+        self, *, agent_id: str, source_id: str, table: str
+    ) -> Mapping[str, tuple[str, ...]]:
+        backend = await self._write_backend(source_id)
+        if backend is None:
+            raise RelationalWriteError(
+                "write_source_not_available",
+                "The selected source is not an active writable source owned by "
+                "this agent.",
+            )
         return cast(
-            PostgreSQLWriteBackend,
-            self._source_backends[SourceOperation.RELATIONAL_WRITE][
-                POSTGRESQL_ADAPTER_ID
-            ],
+            Mapping[str, tuple[str, ...]],
+            await backend.inspect_write_table(
+                agent_id=agent_id, source_id=source_id, table=table
+            ),
         )
 
     async def relational_write_readiness(
@@ -4961,8 +4985,14 @@ class EmbeddedAgent:
         """Inspect one table's stored write scope without mutating state."""
 
         self._require_open()
-        return await self._write_backend().relational_write_readiness(
-            agent_id=self.identity.id, source_id=source_id, table=table
+        backend = await self._write_backend(source_id)
+        if backend is None:
+            return unwritable_source_readiness(source_id, table)
+        return cast(
+            RelationalWriteReadiness,
+            await backend.relational_write_readiness(
+                agent_id=self.identity.id, source_id=source_id, table=table
+            ),
         )
 
     async def _retire_source_backends(self, source_id: str) -> None:

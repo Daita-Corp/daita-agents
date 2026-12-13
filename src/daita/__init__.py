@@ -116,8 +116,8 @@ from .sources.registry import (
 from .sources.types.folder.folder import FolderSource
 from .sources.types.http.http import HttpAuth, HttpSource
 from .sources.types.postgresql.postgresql import PostgreSQLSource
-from .sources.types.postgresql.postgresql_write import RelationalWriteReadiness
 from .sources.types.sqlite.sqlite import SQLiteSource
+from .sources.write_readiness import RelationalWriteReadiness
 from .storage.sqlite_records import (
     EffectReceipt,
     EffectResolution,

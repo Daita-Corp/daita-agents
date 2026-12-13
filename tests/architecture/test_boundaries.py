@@ -1478,9 +1478,8 @@ def test_database_write_control_plane_keeps_current_owners():
     assert "relational_write_readiness" in agent_methods
     assert "relational_write_readiness" in embedded_methods
     assert "relational_write_readiness" in backend_methods
-    assert _class_owners("RelationalWriteReadiness") == {
-        "sources/types/postgresql/postgresql_write.py"
-    }
+    # One record every writable type reports, owned by no engine.
+    assert _class_owners("RelationalWriteReadiness") == {"sources/write_readiness.py"}
     assert "relational_write_readiness" not in controller
     assert "relational_write_readiness" not in context
     assert ".relational_write_readiness(" in cli

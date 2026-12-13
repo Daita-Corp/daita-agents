@@ -52,6 +52,7 @@ from daita.host.protocol import (
 )
 from daita.host.server import AREAS
 from daita.host.supervise import host_is_newer, host_status, stop_host
+from daita.hosting import embedded as embedded_module
 from daita.hosting.errors import AgentNotFoundError
 from daita.hosting.sources import SourceEditPreview
 from daita.llm.models import (
@@ -64,7 +65,6 @@ from daita.llm.models import (
 from daita.llm.pricing import CostEstimate
 from daita.llm.subscription_auth import CodexDevicePrompt, CodexOAuthCredential
 from daita.loop.models import LoopExitKind
-from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
 from tests.host.conftest import StartHost
 from tests.support.approval_learning import (
     MockModelProvider,
@@ -1115,11 +1115,12 @@ async def test_write_readiness_reaches_the_agent_by_table_name(
 ) -> None:
     seen: dict[str, str] = {}
 
-    async def readiness(self: object, **arguments: str) -> None:
-        seen.update(arguments)
+    def readiness(source_id: str, table: str) -> None:
+        seen.update(source_id=source_id, table=table)
         raise ValueError("reached the backend")
 
-    monkeypatch.setattr(PostgreSQLWriteBackend, "relational_write_readiness", readiness)
+    # An unknown source has no write backend; the host answers for it.
+    monkeypatch.setattr(embedded_module, "unwritable_source_readiness", readiness)
     harness = await start_host()
     await harness.create_agent()
     agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
