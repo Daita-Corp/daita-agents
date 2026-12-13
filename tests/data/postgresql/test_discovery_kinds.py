@@ -185,7 +185,11 @@ class _Connection:
             rows = []
         return list(rows[:limit])
 
-    async def cursor(
+    async def prepare(self, sql: str, timeout: float | None = None) -> _Statement:
+        await self.round_trip(1, timeout)
+        return _Statement(self, sql)
+
+    async def bulk_cursor(
         self,
         sql: str,
         schemas: Sequence[str],
@@ -194,7 +198,7 @@ class _Connection:
         timeout: float | None = None,
     ) -> _Cursor:
         tag = self._tag(sql)
-        await self.round_trip(2, timeout)
+        await self.round_trip(1, timeout)
         wanted = list(zip(schemas, names, strict=True))
         if tag == "bulk_columns":
             self.reads.extend(wanted)
@@ -229,6 +233,25 @@ class _Connection:
     async def rollback(self) -> None: ...
 
     async def execute(self, *_: object) -> None: ...
+
+
+@dataclass(frozen=True)
+class _Statement:
+    """A prepared bulk statement; its cursor binds and streams the rows."""
+
+    connection: _Connection
+    sql: str
+
+    async def cursor(
+        self,
+        schemas: Sequence[str],
+        names: Sequence[str],
+        limit: int,
+        timeout: float | None = None,
+    ) -> _Cursor:
+        return await self.connection.bulk_cursor(
+            self.sql, schemas, names, limit, timeout
+        )
 
 
 @dataclass(frozen=True)

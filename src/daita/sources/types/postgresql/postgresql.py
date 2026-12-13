@@ -436,17 +436,17 @@ SELECT
     c.relname AS resource_name,
     {ROW_ESTIMATE_SQL} AS reltuples,
     pg_total_relation_size(c.oid) AS size_bytes,
+    -- The functions behind pg_stat_user_tables, which a managed role may not read.
     GREATEST(
-        s.last_vacuum,
-        s.last_autovacuum,
-        s.last_analyze,
-        s.last_autoanalyze
+        pg_stat_get_last_vacuum_time(c.oid),
+        pg_stat_get_last_autovacuum_time(c.oid),
+        pg_stat_get_last_analyze_time(c.oid),
+        pg_stat_get_last_autoanalyze_time(c.oid)
     ) AS statistics_as_of
 FROM pg_class AS c
 JOIN pg_namespace AS n ON n.oid = c.relnamespace
 JOIN unnest($1::text[], $2::text[]) AS known(schema_name, resource_name)
   ON known.schema_name = n.nspname AND known.resource_name = c.relname
-LEFT JOIN pg_stat_user_tables AS s ON s.relid = c.oid
 WHERE c.relkind IN ('r', 'p', 'f', 'm')
 ORDER BY n.nspname, c.relname
 LIMIT $3
@@ -969,8 +969,9 @@ async def _read_by_table(
         # A fetch that outlasts the budget aborts only this savepoint, so the
         # relationships and estimates reads can still run.
         async with connection.transaction():
-            cursor = await connection.cursor(
-                sql,
+            # Not connection.cursor(), which always names its statement.
+            statement = await prepare_for_cursor(connection, sql, timeout=remaining)
+            cursor = await statement.cursor(
                 [schema for schema, _ in wanted],
                 [name for _, name in wanted],
                 limit + 1,
@@ -1452,10 +1453,9 @@ def _probe_result(rows: Sequence[object]) -> PostgreSQLProbeResult:
         for row in rows:
             normalized = _probe_row_mapping(row)
             name = _row_text(normalized, "schema_name")
-            if _is_system_schema(name):
+            # Neither a system schema nor one whose name cannot be attached is offered.
+            if _is_system_schema(name) or _IDENTIFIER.fullmatch(name) is None:
                 continue
-            if _IDENTIFIER.fullmatch(name) is None:
-                raise ValueError("probe schema name is invalid")
             schemas.append((name, _row_bool(normalized, "has_base_tables")))
         truncated = len(schemas) > _MAX_PROBE_SCHEMAS
         return PostgreSQLProbeResult.build(
@@ -1619,6 +1619,9 @@ async def _connect_configuration(
                 ssl=False if ssl_mode == "disable" else ssl_mode,
                 timeout=_CONNECT_TIMEOUT_SECONDS,
                 command_timeout=_COMMAND_TIMEOUT_SECONDS,
+                # Unnamed statements: a transaction pooler can hand the next
+                # transaction to a server session holding other clients' names.
+                statement_cache_size=0,
             )
     except asyncio.CancelledError:
         raise
@@ -1683,6 +1686,18 @@ def _is_public_ip(value: str) -> bool:
     if mapped is not None:
         address = mapped
     return address.is_global and not address.is_multicast
+
+
+async def prepare_for_cursor(connection: Any, sql: str, *, timeout: float) -> Any:
+    """Prepare ``sql`` for a cursor on a connection that uses unnamed statements.
+
+    asyncpg looks up a type it has not seen with its own unnamed statement, which
+    replaces this one on the server, and a cursor binds without parsing again.
+    The second prepare finds every type known, so the statement stays in place.
+    """
+
+    await connection.prepare(sql, timeout=timeout)
+    return await connection.prepare(sql, timeout=timeout)
 
 
 async def _rollback_postgresql_transaction(

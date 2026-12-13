@@ -316,6 +316,18 @@ a missing table or column comes back as `query_invalid` with the server's messag
 hint and position. Other failures cross by SQLSTATE category only, because their
 text can echo a value (`postgresql_query.py`, `sqlite_query.py`).
 
+PostgreSQL connections work through transaction poolers (PgBouncer, Supavisor),
+where consecutive transactions can reach different server sessions. Every setting
+is transaction-local (`set_config(..., true)`), and connections use unnamed
+statements (`statement_cache_size=0`), because a named one would collide with, or
+run, another client's statement of the same name on a shared session. asyncpg's
+own type lookup replaces the unnamed statement and a cursor binds without
+parsing again, so every cursor's statement is prepared after its types are known:
+reads by their shape statement, discovery and writes through `prepare_for_cursor`.
+Discovery and live lookup read statistics times through the `pg_stat_get_*`
+functions, which managed roles keep when the `pg_stat_*` views are revoked.
+`docs/POSTGRESQL_SOURCES.md` is the user contract for hosted services.
+
 PostgreSQL reads run in a read-only transaction with `search_path` pinned to the
 source's configured schemas; `pg_catalog` stays implicitly first. With one schema
 an unqualified name means that schema, and with several it is refused with

@@ -1,0 +1,33 @@
+# Opt-in transaction poolers in front of the read fixture:
+#   docker compose -f compose.yaml -f pooler.compose.yaml up -d --wait
+services:
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DAITA_FIXTURE_POOLER_PORT:-55436}:6432"
+    volumes:
+      - ./pooler/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pooler/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -d daita_fixture"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  pgbouncer-no-prepared:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DAITA_FIXTURE_UNPREPARED_POOLER_PORT:-55437}:6432"
+    volumes:
+      - ./pooler/pgbouncer-no-prepared.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pooler/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -d daita_fixture"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
