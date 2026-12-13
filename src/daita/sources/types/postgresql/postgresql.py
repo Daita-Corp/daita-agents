@@ -2060,24 +2060,7 @@ def parse_postgresql_url(value: str) -> tuple[dict[str, object], str | None]:
         if raw_password is None or not raw_password
         else _decode_url_component(raw_password)
     )
-    ssl_mode = "require"
-    if parsed.query:
-        try:
-            parameters = parse_qsl(
-                parsed.query,
-                keep_blank_values=True,
-                strict_parsing=True,
-                max_num_fields=2,
-            )
-        except ValueError:
-            raise ValueError("PostgreSQL connection URL is invalid") from None
-        if (
-            len(parameters) != 1
-            or parameters[0][0] != "sslmode"
-            or parameters[0][1] not in _SSL_MODES
-        ):
-            raise ValueError("PostgreSQL connection URL is invalid")
-        ssl_mode = parameters[0][1]
+    ssl_mode = _url_parameters(parsed.query).get("sslmode", "require")
     settings: dict[str, object] = {
         "host": host,
         "port": port,
@@ -2086,6 +2069,45 @@ def parse_postgresql_url(value: str) -> tuple[dict[str, object], str | None]:
         "ssl_mode": ssl_mode,
     }
     return settings, password
+
+
+# Neon's connection strings add channel_binding; it is accepted so they paste whole.
+_URL_PARAMETERS = {
+    "sslmode": _SSL_MODES,
+    "channel_binding": frozenset({"disable", "prefer", "require"}),
+}
+
+
+def _url_parameters(query: str) -> dict[str, str]:
+    if not query:
+        return {}
+    try:
+        parameters = parse_qsl(
+            query,
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=len(_URL_PARAMETERS),
+        )
+    except ValueError:
+        raise ValueError("PostgreSQL connection URL is invalid") from None
+    values = dict(parameters)
+    if len(values) != len(parameters) or any(
+        value not in _URL_PARAMETERS.get(name, ()) for name, value in parameters
+    ):
+        raise ValueError("PostgreSQL connection URL is invalid")
+    return values
+
+
+def postgresql_url_note(value: str) -> str | None:
+    """What a pasted URL asked for that Daita does not do, for the person."""
+
+    if _url_parameters(urlsplit(value).query).get("channel_binding") != "require":
+        return None
+    # asyncpg's SCRAM login never uses channel binding.
+    return (
+        "The URL asked for channel_binding=require, which Daita does not support; "
+        "the connection uses its SSL mode without channel binding."
+    )
 
 
 def _decode_url_component(value: str) -> str:
@@ -2151,6 +2173,7 @@ POSTGRESQL_CONNECT_FORM = SourceConnectForm(
         ),
     },
     shortcut=parse_postgresql_url,
+    shortcut_note=postgresql_url_note,
     test=_test_postgresql,
     from_configuration=_postgresql_settings,
 )
@@ -2167,5 +2190,6 @@ __all__ = [
     "PostgreSQLSourceError",
     "parse_postgresql_url",
     "postgresql_probe_result",
+    "postgresql_url_note",
     "postgresql_source_from_registration",
 ]

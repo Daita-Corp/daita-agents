@@ -1056,7 +1056,7 @@ async def test_postgresql_url_honors_an_explicit_ssl_selection():
         await settle_until(pilot, lambda: bool(setup.query("#form-shortcut")))
         setup.query_one("#form-shortcut", Input).value = (
             "postgresql://postgres:fixture_admin_password@127.0.0.1:55432/"
-            "daita_fixture"
+            "daita_fixture?sslmode=require&channel_binding=require"
         )
         setup.query_one("#field-schemas", Input).value = "analytics"
         setup.query_one("#field-ssl_mode", Select).value = "disable"
@@ -1081,6 +1081,8 @@ async def test_postgresql_url_honors_an_explicit_ssl_selection():
         assert settings["username"] == "postgres"
         assert settings["ssl_mode"] == "disable"
         assert list(agent.secrets.values()) == ["fixture_admin_password"]
+        # The notice after attaching says channel binding was not used.
+        assert "channel_binding" in setup.connection_notice[0]
         app.exit(0)
 
 

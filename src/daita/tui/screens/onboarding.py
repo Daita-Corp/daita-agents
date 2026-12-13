@@ -623,6 +623,7 @@ class SourceSetupScreen(Screen[bool]):
         self._separate_fields = False
         # What the live source reported after attaching, for the app to show.
         self.connection_notice: tuple[str, bool] = ("", False)
+        self._shortcut_note: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="onboard", classes="control-panel source-panel"):
@@ -734,9 +735,12 @@ class SourceSetupScreen(Screen[bool]):
                 return
             attached = True
             self._show_source_message("Checking the connection…")
-            self.connection_notice = connection_notice(
+            notice, warning = connection_notice(
                 await self.app.controller.check_source(registration.id)  # type: ignore[attr-defined]
             )
+            if self._shortcut_note:
+                notice, warning = f"{notice} {self._shortcut_note}", True
+            self.connection_notice = (notice, warning)
         except Exception as error:
             self._show_source_message(
                 sanitize_terminal_text(
@@ -764,11 +768,14 @@ class SourceSetupScreen(Screen[bool]):
         entered, secret = read_fields(container, form)
         clear_secret(container, form)
         base: dict[str, object] | None = None
+        self._shortcut_note = None
         if form.shortcut is not None and not self._separate_fields:
             pasted = self.query_one("#form-shortcut", Input).value.strip()
             secret = None
             if pasted:
                 base, secret = form.shortcut(pasted)
+                if form.shortcut_note is not None:
+                    self._shortcut_note = form.shortcut_note(pasted)
         settings = form.settings_from(entered, base=base)
         missing = form.missing(settings)
         if missing:

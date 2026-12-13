@@ -232,6 +232,8 @@ class SourceConnectForm:
     fields: Mapping[str, SourceFormField] = field(default_factory=dict)
     # A pasted connection URL -> (settings, secret it carried or None).
     shortcut: Callable[[str], tuple[dict[str, object], str | None]] | None = None
+    # What an accepted pasted URL asked for that the type does not do, or None.
+    shortcut_note: Callable[[str], str | None] | None = None
     # Checks the source is reachable; may offer choices for one setting.
     test: SourceTester | None = None
     # A stored configuration -> the settings that connected it, to prefill an
@@ -270,7 +272,12 @@ class SourceConnectForm:
                 raise ValueError(f"form field {name} is visible after unknown fields")
             if item.kind is SourceFieldKind.ENUM and not self._options(name):
                 raise ValueError(f"enum form field {name} needs options in settings")
-        for hook in (self.shortcut, self.test, self.from_configuration):
+        for hook in (
+            self.shortcut,
+            self.shortcut_note,
+            self.test,
+            self.from_configuration,
+        ):
             if hook is not None and not callable(hook):
                 raise TypeError("connect form hooks must be callable")
 
