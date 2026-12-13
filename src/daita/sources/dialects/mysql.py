@@ -70,8 +70,7 @@ _REFUSED_FUNCTIONS = frozenset(
 )
 # Built-in functions both servers share or one of them has; each reads only its
 # arguments or the session's own harmless facts.
-_BUILTIN_FUNCTIONS = frozenset(
-    """
+_BUILTIN_FUNCTIONS = frozenset("""
     ABS ACOS ADDDATE ADDTIME AES_DECRYPT AES_ENCRYPT ANY_VALUE ASCII ASIN ATAN ATAN2
     AVG BIN BIN_TO_UUID BIT_AND BIT_COUNT BIT_LENGTH BIT_OR BIT_XOR CAN_ACCESS_COLUMN
     CAST CEIL CEILING CHAR CHAR_LENGTH CHARACTER_LENGTH CHARSET CHR COALESCE
@@ -108,21 +107,18 @@ _BUILTIN_FUNCTIONS = frozenset(
     UNIX_TIMESTAMP UPDATEXML UPPER USER UTC_DATE UTC_TIME UTC_TIMESTAMP UUID
     UUID_SHORT UUID_TO_BIN VALUES VAR_POP VAR_SAMP VARIANCE VERSION WEEK WEEKDAY
     WEEKOFYEAR WEIGHT_STRING YEAR YEARWEEK
-    """.split()
-)
+    """.split())
 # Spatial functions are pure and many; both servers name them ST_ and MBR.
 _BUILTIN_PREFIXES = ("ST_", "MBR")
 # Reserved words and type names that can stand before "(" without being a call.
-_GRAMMAR = frozenset(
-    """
+_GRAMMAR = frozenset("""
     AGAINST ALL AND ANY AS BETWEEN BIGINT BINARY BY CASE CHARACTER COLUMNS DATETIME
     DEC DECIMAL DISTINCT DIV DOUBLE ELSE END ESCAPE EXCEPT EXISTS FLOAT FOR FORCE
     FROM GROUP HAVING IGNORE IN INDEX INT INTEGER INTERSECT INTO IS JOIN KEY LATERAL
     LIKE LIMIT NCHAR NESTED NOT NUMERIC OFFSET ON OR ORDER OVER PARTITION PATH REAL
     RECURSIVE REGEXP RLIKE ROW SELECT SET SIGNED SMALLINT SOME TABLE THEN UNION
     UNSIGNED UPDATE USE USING VARBINARY VARCHAR WHEN WHERE WINDOW WITH XOR
-    """.split()
-)
+    """.split())
 # Names before "(" that define rather than call: INSERT INTO t (a), AS x (a).
 _DEFINING = frozenset({"AS", "INTO", "INSERT", "IGNORE", "TABLE", "WITH", "RECURSIVE"})
 
@@ -166,7 +162,9 @@ def _check_gap(text: str, offset: int, placeholders: list[int]) -> None:
             "variable_not_allowed",
             "MySQL user and system variables (@name, @@name) are not allowed.",
         )
-    placeholders.extend(offset + index for index, char in enumerate(text) if char == "?")
+    placeholders.extend(
+        offset + index for index, char in enumerate(text) if char == "?"
+    )
 
 
 def driver_sql(sql: str) -> str:
@@ -239,6 +237,9 @@ def _written_calls(sqlglot: Any, sql: str) -> tuple[str, ...]:
         name = token.text.upper()[:256]
         before = tokens[index - 1] if index else None
         if before is not None and before.token_type is types.DOT:
+            # INSERT INTO db.t (a): a qualified table, not a call.
+            if index > 2 and tokens[index - 3].text.upper() in _DEFINING:
+                continue
             qualifier = tokens[index - 2].text if index > 1 else ""
             calls.add(f"{qualifier.upper()[:128]}.{name}")
             continue
@@ -247,8 +248,10 @@ def _written_calls(sqlglot: Any, sql: str) -> tuple[str, ...]:
             continue
         if before is not None and before.text.upper() in _DEFINING:
             continue
-        if before is not None and before.token_type is types.COMMA and (
-            _defines_cte(tokens, index + 1, types)
+        if (
+            before is not None
+            and before.token_type is types.COMMA
+            and (_defines_cte(tokens, index + 1, types))
         ):
             continue
         calls.add(f"`{token.text}`" if quoted else name)

@@ -5,7 +5,6 @@ Start ``tests/fixtures/mysql/compose.yaml`` and set ``DAITA_RUN_MYSQL_FIXTURE=1`
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,48 +22,32 @@ from daita.sources.testing import (
 )
 from daita.sources.types.mysql.mysql import MySQLSource
 from daita.sources.types.mysql.mysql_query import MySQLEngine
+from tests.support.mysql_live import (
+    SERVERS,
+    MySQLAdmin,
+    admin_connection,
+    enabled,
+    server_port,
+)
 
 pytestmark = [
     pytest.mark.contract,
     pytest.mark.requires_db,
     pytest.mark.skipif(
-        os.environ.get("DAITA_RUN_MYSQL_FIXTURE") != "1",
+        not enabled(),
         reason="set DAITA_RUN_MYSQL_FIXTURE=1 after starting "
         "tests/fixtures/mysql/compose.yaml",
     ),
 ]
 
-SERVERS = {
-    "mysql": ("DAITA_MYSQL_PORT", "53306"),
-    "mariadb": ("DAITA_MARIADB_PORT", "53307"),
-}
-ADMIN_PASSWORD = "fixture_admin_password"
 _KIT = "daita_kit"
 _READER = "daita_kit_reader"
 _READER_PASSWORD = "kit_reader_password"
 
 
-def server_port(server: str) -> int:
-    variable, default = SERVERS[server]
-    return int(os.environ.get(variable, default))
-
-
-async def admin_connection(port: int) -> Any:
-    import aiomysql  # type: ignore[import-untyped]
-
-    return await aiomysql.connect(
-        host="127.0.0.1",
-        port=port,
-        user="root",
-        password=ADMIN_PASSWORD,
-        autocommit=True,
-    )
-
-
-async def admin_run(connection: Any, *statements: str) -> None:
-    async with connection.cursor() as cursor:
-        for statement in statements:
-            await cursor.execute(statement)
+async def admin_run(connection: MySQLAdmin, *statements: str) -> None:
+    for statement in statements:
+        await connection.execute(statement)
 
 
 @pytest.fixture(params=sorted(SERVERS))
@@ -73,7 +56,7 @@ async def kit_server(
 ) -> AsyncIterator[tuple[int, Any]]:
     port = server_port(request.param)
     monkeypatch.setenv("DAITA_KIT_MYSQL_PASSWORD", _READER_PASSWORD)
-    admin = await admin_connection(port)
+    admin = await admin_connection(request.param)
     try:
         yield port, admin
     finally:
@@ -82,7 +65,7 @@ async def kit_server(
             f"DROP DATABASE IF EXISTS {_KIT}",
             f"DROP USER IF EXISTS '{_READER}'@'%'",
         )
-        admin.close()
+        await admin.close()
 
 
 async def test_mysql_passes_the_source_kit(kit_server: tuple[int, Any]) -> None:

@@ -1,12 +1,16 @@
-"""Writes on a real PostgreSQL: the four rules, against a real server.
+"""Writes on real servers: the four rules, against PostgreSQL, MySQL and MariaDB.
 
 Run what was checked; ask the source; verify the effect; refuse by principle. Preview
 runs no write, and apply refuses any change.
 
-Needs a disposable server whose admin connects without a password:
+PostgreSQL needs a disposable server whose admin connects without a password:
 
     DAITA_RUN_POSTGRES_WRITES=1 DAITA_WRITES_POSTGRES_PORT=55477 \
     DAITA_WRITES_POSTGRES_ADMIN=daita_admin pytest tests/live/data/test_source_first_writes.py
+
+MySQL and MariaDB use the stand-ins in ``tests/fixtures/mysql/compose.yaml`` with
+``DAITA_RUN_MYSQL_FIXTURE=1``. Each test runs on every enabled server; a rule that
+only PostgreSQL's language can express says so with ``postgresql_only``.
 """
 
 from __future__ import annotations
@@ -40,17 +44,13 @@ from daita.llm.models import (
 from daita.llm.pricing import CostEstimate
 from daita.sources.errors import RelationalWriteError
 from daita.sources.registry import SourceOperation
+from daita.sources.types.mysql.mysql import MySQLSource
 from daita.sources.types.postgresql import postgresql_write as native
 from daita.sources.types.postgresql.postgresql_write import PostgreSQLWriteBackend
+from tests.support import mysql_live
 from tests.support.workspace import workspace_for
 
-pytestmark = [
-    pytest.mark.requires_db,
-    pytest.mark.skipif(
-        os.environ.get("DAITA_RUN_POSTGRES_WRITES") != "1",
-        reason="Set DAITA_RUN_POSTGRES_WRITES=1 with a disposable PostgreSQL server.",
-    ),
-]
+pytestmark = [pytest.mark.requires_db]
 
 _PORT = int(os.environ.get("DAITA_WRITES_POSTGRES_PORT", "55477"))
 _ADMIN = os.environ.get("DAITA_WRITES_POSTGRES_ADMIN", "daita_admin")
@@ -121,6 +121,55 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA shop TO {_ROLE};
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA shop TO {_ROLE};
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA shop TO {_ROLE};
 """
+# The same tables in MySQL's language: a database stands in for the schema. The
+# account has its own name, apart from the stand-ins' own release writer.
+_MYSQL_ROLE = "daita_shop_writer"
+_MYSQL_SEED = (
+    "CREATE DATABASE shop CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+    f"CREATE USER '{_MYSQL_ROLE}'@'%' IDENTIFIED BY ''",
+    "CREATE TABLE shop.items (id BIGINT PRIMARY KEY, name TEXT NOT NULL, "
+    "qty INT NOT NULL DEFAULT 0, price DECIMAL(10, 2), due DATE, tag TEXT, "
+    "touched_at DATETIME(6))",
+    "INSERT INTO shop.items (id, name, qty, price) VALUES "
+    "(1, 'one', 1, 1.50), (2, 'two', 2, 2.50), (3, 'three', 3, 3.50)",
+    "CREATE TABLE shop.prices (item_id BIGINT, price DECIMAL(10, 2))",
+    "INSERT INTO shop.prices VALUES (1, 9.00), (2, 8.00), (2, 7.00), (3, 6.00), "
+    "(3, 6.00)",
+    "CREATE TABLE shop.incoming (id BIGINT, name TEXT)",
+    "INSERT INTO shop.incoming VALUES (10, 'ten'), (11, 'eleven')",
+    "CREATE TABLE shop.audit (note TEXT)",
+    "CREATE TABLE shop.audited (id BIGINT PRIMARY KEY, name TEXT)",
+    "INSERT INTO shop.audited VALUES (1, 'a'), (2, 'b')",
+    "CREATE TRIGGER shop.audited_insert BEFORE INSERT ON shop.audited "
+    "FOR EACH ROW INSERT INTO shop.audit VALUES ('INSERT')",
+    "CREATE TRIGGER shop.audited_update BEFORE UPDATE ON shop.audited "
+    "FOR EACH ROW INSERT INTO shop.audit VALUES ('UPDATE')",
+    "CREATE TABLE shop.shifting (id BIGINT PRIMARY KEY, name TEXT)",
+    "INSERT INTO shop.shifting VALUES (1, 'a')",
+    "CREATE TRIGGER shop.shifting_insert BEFORE INSERT ON shop.shifting "
+    "FOR EACH ROW SET NEW.id = NEW.id + 100",
+    "CREATE TRIGGER shop.shifting_update BEFORE UPDATE ON shop.shifting "
+    "FOR EACH ROW SET NEW.id = NEW.id + 100",
+    "CREATE TABLE shop.stamped (id BIGINT PRIMARY KEY, name TEXT, "
+    "stamped_at DATETIME(6))",
+    "INSERT INTO shop.stamped VALUES (1, 'a', NULL)",
+    "CREATE TRIGGER shop.stamped_update BEFORE UPDATE ON shop.stamped "
+    "FOR EACH ROW SET NEW.stamped_at = NOW(6)",
+    "CREATE TABLE shop.keyless (id BIGINT, name TEXT)",
+    "INSERT INTO shop.keyless VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+    "CREATE TABLE shop.skus (id BIGINT PRIMARY KEY, sku VARCHAR(64) UNIQUE NOT NULL, "
+    "name TEXT)",
+    "INSERT INTO shop.skus VALUES (1, 's1', 'a'), (2, 's2', 'b')",
+    "CREATE TABLE shop.`generated` (id BIGINT AUTO_INCREMENT PRIMARY KEY, name TEXT)",
+    "CREATE TABLE shop.parents (id BIGINT PRIMARY KEY)",
+    "INSERT INTO shop.parents VALUES (1), (2)",
+    "CREATE TABLE shop.children (id BIGINT PRIMARY KEY, parent_id BIGINT, "
+    "FOREIGN KEY (parent_id) REFERENCES shop.parents (id) ON DELETE CASCADE)",
+    "INSERT INTO shop.children VALUES (1, 1)",
+    "CREATE TABLE shop.secret (id BIGINT)",
+    "CREATE VIEW shop.item_view AS SELECT * FROM shop.items",
+    f"GRANT SELECT, INSERT, UPDATE, DELETE ON shop.* TO '{_MYSQL_ROLE}'@'%'",
+)
 _NOW = datetime(2026, 9, 6, 12, tzinfo=UTC)
 _ITEM_UPDATES = ("name", "qty", "price", "due", "tag", "touched_at")
 _INSERTS = {
@@ -145,8 +194,32 @@ async def _connect(database: str = "postgres") -> Any:
     )
 
 
+@pytest.fixture(params=["postgresql", *sorted(mysql_live.SERVERS)])
+def engine(request: pytest.FixtureRequest) -> str:
+    """The server under test; each one runs only when its stand-in is enabled."""
+
+    if request.param == "postgresql":
+        if os.environ.get("DAITA_RUN_POSTGRES_WRITES") != "1":
+            pytest.skip("Set DAITA_RUN_POSTGRES_WRITES=1 with a disposable server.")
+    elif not mysql_live.enabled():
+        pytest.skip("Set DAITA_RUN_MYSQL_FIXTURE=1 with the MySQL stand-ins.")
+    return cast(str, request.param)
+
+
 @pytest.fixture
-async def admin() -> AsyncIterator[Any]:
+def postgresql_only(engine: str) -> None:
+    """A rule written in a language only PostgreSQL speaks."""
+
+    if engine != "postgresql":
+        pytest.skip("PostgreSQL-only statement or behaviour.")
+
+
+@pytest.fixture
+async def admin(engine: str) -> AsyncIterator[Any]:
+    if engine != "postgresql":
+        async for connection in _mysql_admin(engine):
+            yield connection
+        return
     server = await _connect()
     try:
         await server.execute(f"DROP DATABASE IF EXISTS {_DATABASE} WITH (FORCE)")
@@ -160,6 +233,23 @@ async def admin() -> AsyncIterator[Any]:
             await connection.close()
         await server.execute(f"DROP DATABASE IF EXISTS {_DATABASE} WITH (FORCE)")
         await server.execute(f"DROP ROLE IF EXISTS {_ROLE}")
+    finally:
+        await server.close()
+
+
+async def _mysql_admin(engine: str) -> AsyncIterator[Any]:
+    server = await mysql_live.admin_connection(engine)
+    reset = ("DROP DATABASE IF EXISTS shop", f"DROP USER IF EXISTS '{_MYSQL_ROLE}'@'%'")
+    try:
+        for statement in (*reset, *_MYSQL_SEED):
+            await server.execute(statement)
+        connection = await mysql_live.admin_connection(engine, "shop")
+        try:
+            yield connection
+        finally:
+            await connection.close()
+        for statement in reset:
+            await server.execute(statement)
     finally:
         await server.close()
 
@@ -202,6 +292,7 @@ class _Writes:
     agent: Agent
     model: _Model
     source_id: str
+    engine: str = "postgresql"
     approvals: list[ApprovalRequest] = field(default_factory=list)
     on_approval: Callable[[], Awaitable[None]] | None = None
     decision: ApprovalDecision = ApprovalDecision.APPROVE
@@ -217,6 +308,7 @@ class _Writes:
         """One scripted run that loads data_write, calls it and reports."""
 
         self.runs += 1
+        sql, parameters = self.spoken(sql, parameters)
         arguments: dict[str, object] = {
             "source": "Shop",
             "sql": sql,
@@ -246,17 +338,28 @@ class _Writes:
         )
         return cast(Mapping[str, object], block.output)
 
+    def spoken(
+        self, sql: str, parameters: tuple[object, ...]
+    ) -> tuple[str, tuple[object, ...]]:
+        """The statement in this server's parameter style; tests write ``$n``."""
+
+        if self.engine == "postgresql":
+            return sql, parameters
+        text, values = mysql_live.question_marks(sql, parameters)
+        return text, tuple(values)
+
     def backend(self) -> PostgreSQLWriteBackend:
         return cast(
             PostgreSQLWriteBackend,
             self.agent._embedded._source_backends[SourceOperation.RELATIONAL_WRITE][
-                "postgresql"
+                "postgresql" if self.engine == "postgresql" else "mysql"
             ],
         )
 
     async def checked(
         self, sql: str, parameters: tuple[object, ...] = ()
     ) -> WriteFacts:
+        sql, parameters = self.spoken(sql, parameters)
         checked = self.backend().describe(
             sql, source_id=self.source_id, parameters=parameters, schemas=("shop",)
         )
@@ -321,13 +424,15 @@ async def _enable(
 
 
 @pytest.fixture
-async def writes(admin: Any, tmp_path: Path) -> AsyncIterator[_Writes]:
-    agent = await _agent(tmp_path, admin)
+async def writes(admin: Any, engine: str, tmp_path: Path) -> AsyncIterator[_Writes]:
+    agent = await _agent(tmp_path, admin, engine=engine)
     yield agent
     await agent.agent.close()
 
 
-async def _agent(tmp_path: Path, admin: Any, *, enable: bool = True) -> _Writes:
+async def _agent(
+    tmp_path: Path, admin: Any, *, enable: bool = True, engine: str = "postgresql"
+) -> _Writes:
     model = _Model()
     holder: dict[str, _Writes] = {}
 
@@ -356,15 +461,24 @@ async def _agent(tmp_path: Path, admin: Any, *, enable: bool = True) -> _Writes:
             ssl_mode="disable",
             name="Shop",
         )
+        if engine == "postgresql"
+        else MySQLSource(
+            host="127.0.0.1",
+            port=mysql_live.server_port(engine),
+            database="shop",
+            username=_MYSQL_ROLE,
+            ssl_mode="disable",
+            name="Shop",
+        )
     )
-    writes = _Writes(agent, model, source.id)
+    writes = _Writes(agent, model, source.id, engine)
     holder["writes"] = writes
     if enable:
         await _enable(
             writes,
             "shop.items",
             "shop.audited",
-            "shop.skipping",
+            *(("shop.skipping",) if engine == "postgresql" else ()),
             "shop.parents",
             "shop.shifting",
             "shop.stamped",
@@ -373,6 +487,47 @@ async def _agent(tmp_path: Path, admin: Any, *, enable: bool = True) -> _Writes:
             "shop.generated",
         )
     return writes
+
+
+# MySQL shows triggers only to an account holding TRIGGER; the card then warns
+# that it cannot see them.
+_TRIGGERS = {
+    "postgresql": ("audited_write",),
+    "mysql": (),
+    "mariadb": ("audited_insert", "audited_update"),
+}
+# Statements PostgreSQL refuses that MySQL's language accepts or reads otherwise.
+_POSTGRESQL_ONLY_SQL = frozenset(
+    {
+        "INSERT INTO shop.items (id, name) VALUES (70, DEFAULT)",
+        "UPDATE shop.items SET name = $1 WHERE id = 1",
+        r"SELECT regexp_replace('a12', E'\\d+', 'N') AS v",
+    }
+)
+
+
+def _spoken_case(engine: str, case: tuple[object, ...], mysql: object) -> Any:
+    """A case in this server's language: MySQL's own, or a skip if it has none."""
+
+    if engine == "postgresql" or mysql is None:
+        return case
+    if mysql == "postgresql_only":
+        pytest.skip("PostgreSQL-only statement.")
+    return mysql
+
+
+async def _bulk(admin: Any, engine: str, first: int, last: int) -> None:
+    """Rows ``first`` through ``last`` named 'bulk' in shop.items."""
+
+    await admin.execute(
+        "INSERT INTO shop.items (id, name) "
+        + (
+            f"SELECT g, 'bulk' FROM generate_series({first}, {last}) AS g"
+            if engine == "postgresql"
+            else f"WITH RECURSIVE g (n) AS (SELECT {first} UNION ALL "
+            f"SELECT n + 1 FROM g WHERE n < {last}) SELECT n, 'bulk' FROM g"
+        )
+    )
 
 
 def _data(output: Mapping[str, object]) -> Mapping[str, object]:
@@ -399,7 +554,7 @@ async def test_preview_fires_no_trigger_and_takes_no_row_lock(
             )
         )
     assert data["affected_rows"] == 1
-    assert data["triggers"] == ("audited_write",)
+    assert data["triggers"] == _TRIGGERS[writes.engine]
     assert "triggers_not_previewed" in cast(tuple[str, ...], data["warnings"])
     assert await admin.fetchval("SELECT count(*) FROM shop.audit") == 0
     assert await admin.fetchval("SELECT name FROM shop.audited WHERE id = 1") == "a"
@@ -407,7 +562,7 @@ async def test_preview_fires_no_trigger_and_takes_no_row_lock(
 
 
 async def test_planning_a_write_waits_behind_a_table_lock_then_refuses_safely(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     # PostgreSQL takes ROW EXCLUSIVE to plan a write, and EXCLUSIVE blocks that.
     async with admin.transaction():
@@ -422,7 +577,7 @@ async def test_planning_a_write_waits_behind_a_table_lock_then_refuses_safely(
 
 
 async def test_describing_a_write_holds_no_table_lock_past_describe(
-    writes: _Writes, monkeypatch: pytest.MonkeyPatch
+    writes: _Writes, monkeypatch: pytest.MonkeyPatch, postgresql_only: None
 ) -> None:
     held: list[str] = []
     backend = writes.backend()
@@ -454,12 +609,13 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
     assert data["outcome"] == "committed" and data["affected_rows"] == 1
     (approval,) = writes.approvals
     preview = cast(Mapping[str, Any], approval.arguments["preview"])
-    assert preview["triggers"] == ("audited_write",)
+    assert preview["triggers"] == _TRIGGERS[writes.engine]
+    assert "triggers_not_previewed" in preview["warnings"]
     assert await admin.fetchval("SELECT count(*) FROM shop.audit") == 1
 
 
 @pytest.mark.parametrize(
-    ("sql", "parameters", "counts", "check", "expected"),
+    ("sql", "parameters", "counts", "check", "expected", "mysql"),
     (
         (
             "UPDATE shop.items SET qty = qty + $1, name = $2 WHERE id = $3",
@@ -467,6 +623,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"updated_rows": 1},
             "SELECT qty, name FROM shop.items WHERE id = 1",
             (11, "uno"),
+            None,
         ),
         (
             "DELETE FROM shop.items WHERE qty > $1",
@@ -474,6 +631,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"deleted_rows": 2},
             "SELECT count(*), min(id) FROM shop.items",
             (1, 1),
+            None,
         ),
         (
             "INSERT INTO shop.items (id, name) SELECT id, name FROM shop.incoming",
@@ -481,6 +639,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"inserted_rows": 2},
             "SELECT count(*), max(id) FROM shop.items",
             (5, 11),
+            None,
         ),
         (
             "INSERT INTO shop.items (id, name, price, due) VALUES "
@@ -491,6 +650,17 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             "SELECT count(*), (SELECT name FROM shop.items WHERE id = 1), "
             "(SELECT price::text FROM shop.items WHERE id = 1) FROM shop.items",
             (4, "uno", "9.25"),
+            (
+                "INSERT INTO shop.items (id, name, price, due) VALUES "
+                "($1, $2, $3, $4), ($5, $6, $7, $8) ON DUPLICATE KEY UPDATE "
+                "name = VALUES(name), price = VALUES(price)",
+                (1, "uno", "9.25", "2026-01-02", 20, "new", 1.5, None),
+                {"inserted_rows": 1, "updated_rows": 1},
+                "SELECT count(*), (SELECT name FROM shop.items WHERE id = 1), "
+                "(SELECT CAST(price AS CHAR) FROM shop.items WHERE id = 1) "
+                "FROM shop.items",
+                (4, "uno", "9.25"),
+            ),
         ),
         (
             "UPDATE shop.items AS i SET price = p.price FROM shop.prices AS p "
@@ -499,6 +669,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"updated_rows": 1},
             "SELECT price::text FROM shop.items WHERE id = 1",
             ("9.00",),
+            "postgresql_only",
         ),
         (
             "DELETE FROM shop.items AS i USING shop.prices AS p "
@@ -507,6 +678,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"deleted_rows": 1},
             "SELECT count(*) FROM shop.items",
             (2,),
+            "postgresql_only",
         ),
         (
             "UPDATE shop.items SET touched_at = now(), tag = $1 WHERE id = 1",
@@ -514,6 +686,7 @@ async def test_applying_a_trigger_table_fires_the_trigger_after_the_card_warns(
             {"updated_rows": 1},
             "SELECT tag, touched_at IS NOT NULL FROM shop.items WHERE id = 1",
             ("stamped", True),
+            None,
         ),
     ),
 )
@@ -525,7 +698,11 @@ async def test_an_approved_statement_previews_the_rows_it_then_changes(
     counts: Mapping[str, int],
     check: str,
     expected: tuple[object, ...],
+    mysql: object,
 ) -> None:
+    sql, parameters, counts, check, expected = _spoken_case(
+        writes.engine, (sql, parameters, counts, check, expected), mysql
+    )
     before = await admin.fetch("SELECT * FROM shop.items ORDER BY id")
     preview = _data(await writes.call(sql, parameters, mode="preview"))
     assert await admin.fetch("SELECT * FROM shop.items ORDER BY id") == before
@@ -562,7 +739,7 @@ async def test_parameters_written_without_spaces_bind_in_order(
 
 
 async def test_an_upsert_counts_rows_that_do_nothing_as_skipped(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     data = _data(
         await writes.call(
@@ -585,7 +762,7 @@ async def test_an_upsert_counts_rows_that_do_nothing_as_skipped(
 
 
 async def test_update_from_matching_a_row_twice_warns_when_the_value_is_ambiguous(
-    writes: _Writes,
+    writes: _Writes, postgresql_only: None
 ) -> None:
     data = _data(
         await writes.call(
@@ -692,8 +869,14 @@ async def test_apply_refuses_a_same_count_change_after_the_last_recheck(
     ),
 )
 async def test_rows_that_differ_from_the_card_roll_back(
-    writes: _Writes, admin: Any, sql: str, check: str, expected: str
+    writes: _Writes,
+    admin: Any,
+    sql: str,
+    check: str,
+    expected: str,
+    postgresql_only: None,
 ) -> None:
+    # MySQL returns no rows from a write, so it compares only the count.
     assert _code(await writes.call(sql)) == "write_affected_rows_mismatch"
     assert await admin.fetchval(check) == expected
     (receipt,) = await writes.agent.list_effects()
@@ -701,7 +884,7 @@ async def test_rows_that_differ_from_the_card_roll_back(
 
 
 async def test_an_upsert_the_server_says_was_not_an_insert_rolls_back(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     if int(await admin.fetchval("SHOW server_version_num")) < 150000:
         pytest.skip("NULLS NOT DISTINCT needs PostgreSQL 15")
@@ -732,7 +915,7 @@ async def test_a_trigger_that_keeps_the_key_does_not_stop_the_write(
 
 
 @pytest.mark.parametrize(
-    ("sql", "level", "check", "expected"),
+    ("sql", "level", "check", "expected", "mysql"),
     (
         # Each statement names the key it checks, or drops to the count, on the card.
         (
@@ -740,42 +923,69 @@ async def test_a_trigger_that_keeps_the_key_does_not_stop_the_write(
             "rows",
             "SELECT name FROM shop.skus WHERE id = 1",
             "z",
+            None,
         ),
         (
             "UPDATE shop.skus SET id = id + 100 WHERE id = 1",
             "rows",
             "SELECT id::text FROM shop.skus WHERE sku = 's1'",
             "101",
+            (
+                "UPDATE shop.skus SET id = id + 100 WHERE id = 1",
+                "count",
+                "SELECT CAST(id AS CHAR) FROM shop.skus WHERE sku = 's1'",
+                "101",
+            ),
         ),
         (
             "UPDATE shop.skus SET id = id + 100, sku = sku || 'x' WHERE id = 1",
             "count",
             "SELECT sku FROM shop.skus WHERE id = 101",
             "s1x",
+            (
+                "UPDATE shop.skus SET id = id + 100, sku = CONCAT(sku, 'x') WHERE id = 1",
+                "count",
+                "SELECT sku FROM shop.skus WHERE id = 101",
+                "s1x",
+            ),
         ),
         (
             "UPDATE shop.keyless SET name = 'z' WHERE id = 1",
             "count",
             "SELECT name FROM shop.keyless WHERE id = 1",
             "z",
+            None,
         ),
         (
             "DELETE FROM shop.keyless WHERE id <= 2",
             "rows",
             "SELECT count(*)::text FROM shop.keyless",
             "1",
+            (
+                "DELETE FROM shop.keyless WHERE id <= 2",
+                "count",
+                "SELECT CAST(count(*) AS CHAR) FROM shop.keyless",
+                "1",
+            ),
         ),
         (
             "INSERT INTO shop.keyless (id, name) VALUES (9, 'n')",
             "count",
             "SELECT name FROM shop.keyless WHERE id = 9",
             "n",
+            None,
         ),
         (
             "INSERT INTO shop.generated (name) VALUES ('n')",
             "count",
             "SELECT name FROM shop.generated",
             "n",
+            (
+                "INSERT INTO shop.`generated` (name) VALUES ('n')",
+                "count",
+                "SELECT name FROM shop.`generated`",
+                "n",
+            ),
         ),
         (
             "INSERT INTO shop.skus (id, sku, name) VALUES (1, 's1', 'u'), (7, 's7', 'u') "
@@ -783,6 +993,13 @@ async def test_a_trigger_that_keeps_the_key_does_not_stop_the_write(
             "rows",
             "SELECT count(*)::text FROM shop.skus WHERE name = 'u'",
             "2",
+            (
+                "INSERT INTO shop.skus (id, sku, name) VALUES (1, 's1', 'u'), (7, 's7', 'u') "
+                "ON DUPLICATE KEY UPDATE name = VALUES(name)",
+                "count",
+                "SELECT CAST(count(*) AS CHAR) FROM shop.skus WHERE name = 'u'",
+                "2",
+            ),
         ),
     ),
 )
@@ -793,7 +1010,14 @@ async def test_the_card_says_how_far_the_write_is_verified_and_it_commits(
     level: str,
     check: str,
     expected: str,
+    mysql: object,
 ) -> None:
+    # MySQL returns no rows from a write, so its card always says "count".
+    sql, level, check, expected = _spoken_case(
+        writes.engine,
+        (sql, level, check, expected),
+        mysql if mysql is not None else (sql, "count", check, expected),
+    )
     data = _data(await writes.call(sql))
     assert data["outcome"] == "committed"
     (approval,) = writes.approvals
@@ -803,19 +1027,35 @@ async def test_the_card_says_how_far_the_write_is_verified_and_it_commits(
 
 
 @pytest.mark.parametrize(
-    "sql",
+    ("sql", "mysql"),
     (
-        "UPDATE shop.items SET touched_at = now() WHERE id = 1",
-        "UPDATE shop.items SET touched_at = clock_timestamp() WHERE id = 1",
-        "UPDATE shop.items SET qty = (random() * 100)::int WHERE id = 1",
-        "UPDATE shop.items SET touched_at = statement_timestamp() WHERE id = 1",
-        "INSERT INTO shop.items (id, name, tag) VALUES (1, 'x', now()::text) "
-        "ON CONFLICT (id) DO UPDATE SET tag = EXCLUDED.tag",
+        ("UPDATE shop.items SET touched_at = now() WHERE id = 1", None),
+        (
+            "UPDATE shop.items SET touched_at = clock_timestamp() WHERE id = 1",
+            ("UPDATE shop.items SET touched_at = SYSDATE(6) WHERE id = 1",),
+        ),
+        (
+            "UPDATE shop.items SET qty = (random() * 100)::int WHERE id = 1",
+            ("UPDATE shop.items SET qty = FLOOR(RAND() * 100) WHERE id = 1",),
+        ),
+        (
+            "UPDATE shop.items SET touched_at = statement_timestamp() WHERE id = 1",
+            ("UPDATE shop.items SET touched_at = UTC_TIMESTAMP(6) WHERE id = 1",),
+        ),
+        (
+            "INSERT INTO shop.items (id, name, tag) VALUES (1, 'x', now()::text) "
+            "ON CONFLICT (id) DO UPDATE SET tag = EXCLUDED.tag",
+            (
+                "INSERT INTO shop.items (id, name, tag) VALUES "
+                "(1, 'x', CAST(NOW() AS CHAR)) ON DUPLICATE KEY UPDATE tag = VALUES(tag)",
+            ),
+        ),
     ),
 )
 async def test_time_values_and_random_values_warn_and_commit(
-    writes: _Writes, sql: str
+    writes: _Writes, sql: str, mysql: object
 ) -> None:
+    (sql,) = _spoken_case(writes.engine, (sql,), mysql)
     assert _data(await writes.call(sql))["outcome"] == "committed"
     preview = cast(Mapping[str, Any], writes.approvals[0].arguments["preview"])
     assert "values_can_change" in preview["warnings"]
@@ -825,13 +1065,13 @@ async def test_time_values_and_random_values_warn_and_commit(
 async def test_rows_chosen_at_random_cannot_commit_unless_they_are_the_same_rows(
     writes: _Writes, admin: Any
 ) -> None:
-    await admin.execute(
-        "INSERT INTO shop.items (id, name) "
-        "SELECT g, 'bulk' FROM generate_series(100, 180) AS g"
-    )
+    await _bulk(admin, writes.engine, 100, 180)
     write = await writes.checked(
         "DELETE FROM shop.items WHERE id IN "
         "(SELECT id FROM shop.items ORDER BY random() LIMIT 1)"
+        if writes.engine == "postgresql"
+        # MySQL reads no LIMIT in IN, nor the target in its own subquery.
+        else "DELETE FROM shop.items WHERE RAND() < 0.5"
     )
     preview = await writes.previewed(write)
     assert "values_can_change" in preview.warnings
@@ -847,7 +1087,7 @@ async def test_rows_chosen_at_random_cannot_commit_unless_they_are_the_same_rows
 
 
 async def test_a_temp_table_shadowing_the_target_is_not_the_target(
-    writes: _Writes, monkeypatch: pytest.MonkeyPatch
+    writes: _Writes, monkeypatch: pytest.MonkeyPatch, postgresql_only: None
 ) -> None:
     # Only the source can tell: the parser sees the name the scope allows.
     connect = native._connect
@@ -901,10 +1141,7 @@ async def test_a_write_after_unrelated_ddl_succeeds(
 async def test_a_write_above_the_row_limit_refuses_at_preview(
     writes: _Writes, admin: Any
 ) -> None:
-    await admin.execute(
-        "INSERT INTO shop.items (id, name) "
-        "SELECT g, 'bulk' FROM generate_series(100, 250) AS g"
-    )
+    await _bulk(admin, writes.engine, 100, 250)
     output = await writes.call("DELETE FROM shop.items WHERE name = 'bulk'")
     assert _code(output) == "write_row_limit"
     assert not writes.approvals
@@ -970,6 +1207,8 @@ async def test_a_denied_write_changes_nothing_and_leaves_no_receipt(
 async def test_a_refused_write_reaches_no_approval_and_changes_nothing(
     writes: _Writes, admin: Any, sql: str, code: str
 ) -> None:
+    if writes.engine != "postgresql" and sql in _POSTGRESQL_ONLY_SQL:
+        pytest.skip("MySQL accepts or reads this statement otherwise.")
     before = await admin.fetch("SELECT * FROM shop.items ORDER BY id")
     assert _code(await writes.call(sql)) == code
     assert await admin.fetch("SELECT * FROM shop.items ORDER BY id") == before
@@ -1006,14 +1245,16 @@ async def test_results_and_previews_name_tables_never_ids(writes: _Writes) -> No
 
 
 async def test_writes_need_no_catalog_entry_to_enable_or_run(
-    tmp_path: Path, admin: Any
+    tmp_path: Path, admin: Any, engine: str
 ) -> None:
-    writes = await _agent(tmp_path, admin, enable=False)
+    writes = await _agent(tmp_path, admin, enable=False, engine=engine)
     try:
         await admin.execute(
             "CREATE TABLE shop.after_attach (id bigint PRIMARY KEY, name text)"
         )
-        await admin.execute(f"GRANT ALL ON shop.after_attach TO {_ROLE}")
+        if engine == "postgresql":
+            # The MySQL account already holds its grants on every shop table.
+            await admin.execute(f"GRANT ALL ON shop.after_attach TO {_ROLE}")
         await admin.execute("INSERT INTO shop.after_attach VALUES (1, 'a')")
         await _enable(writes, "shop.after_attach", operations=("update",))
         preview = await writes.agent.inspect_source_permissions(writes.source_id)
@@ -1091,7 +1332,7 @@ async def test_concurrent_writes_to_one_row_commit_once(
 
 
 async def test_an_escape_string_stores_exactly_what_was_written(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     for number, literal in enumerate(
         (r"E'a\nb'", r"E'\t'", r"E'it\'s'", "E'plain'", r"'a\b'", r"$$a\b$$")
@@ -1103,7 +1344,7 @@ async def test_an_escape_string_stores_exactly_what_was_written(
 
 
 async def test_a_disguised_escape_string_stays_a_literal_in_the_preview(
-    writes: _Writes,
+    writes: _Writes, postgresql_only: None
 ) -> None:
     # Rendered from a parse tree, the first string closes early and the rest is SQL.
     data = _data(
@@ -1117,7 +1358,7 @@ async def test_a_disguised_escape_string_stays_a_literal_in_the_preview(
 
 
 async def test_an_escape_string_with_a_backslash_applies_as_written(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     sql = r"UPDATE shop.items SET name = E'\\d+' WHERE id = 1"
     assert _data(await writes.call(sql))["sql"] == sql
@@ -1135,13 +1376,15 @@ async def test_an_escape_string_with_a_backslash_applies_as_written(
 async def test_a_read_runs_as_written_inside_its_bounding_wrapper(
     writes: _Writes, sql: str, expected: str
 ) -> None:
+    if writes.engine != "postgresql" and sql in _POSTGRESQL_ONLY_SQL:
+        pytest.skip("PostgreSQL escape string.")
     data = _data(await writes.read(sql))
     (row,) = cast(tuple[Mapping[str, object], ...], data["rows"])
     assert row["v"] == expected
 
 
 async def test_a_renamed_call_still_reaches_the_function_rule(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     await admin.execute(
         "CREATE FUNCTION shop.ceiling(text) RETURNS text LANGUAGE sql "
@@ -1154,7 +1397,7 @@ async def test_a_renamed_call_still_reaches_the_function_rule(
 
 
 async def test_a_plain_backslash_stays_literal_when_the_server_default_is_off(
-    writes: _Writes, admin: Any
+    writes: _Writes, admin: Any, postgresql_only: None
 ) -> None:
     await admin.execute(f"ALTER ROLE {_ROLE} SET standard_conforming_strings = off")
     await writes.call(r"UPDATE shop.items SET tag = 'a\nb' WHERE id = 1")

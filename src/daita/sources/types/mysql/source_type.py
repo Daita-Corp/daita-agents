@@ -20,13 +20,18 @@ from .mysql import MYSQL_CONNECT_FORM, mysql_source_from_registration
 def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceBackend]:
     from ...relational import RelationalReadBackend
     from .mysql_query import MySQLEngine
+    from .mysql_write import MySQLWriteBackend
 
     reads = RelationalReadBackend(MySQLEngine(), context.store, context.secret_provider)
+    writes = MySQLWriteBackend(
+        context.store, context.secret_provider, clock=context.clock
+    )
     return {
         SourceOperation.SQL_READ: reads,
         SourceOperation.TABULAR_EXPORT: reads,
         SourceOperation.LIVE_LOOKUP: reads,
         SourceOperation.CHANGE_PROBE: reads,
+        SourceOperation.RELATIONAL_WRITE: writes,
     }
 
 
@@ -42,6 +47,7 @@ SOURCE_TYPE = SourceType(
             SourceOperation.TABULAR_EXPORT,
             SourceOperation.LIVE_LOOKUP,
             SourceOperation.CHANGE_PROBE,
+            SourceOperation.RELATIONAL_WRITE,
         }
     ),
     create_backends=_backends,

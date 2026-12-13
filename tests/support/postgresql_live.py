@@ -1,4 +1,9 @@
-"""Shared helpers extracted from ``test_write_release.py``."""
+"""Shared helpers extracted from ``test_write_release.py``.
+
+``Fixture.server`` holds what differs between servers: the statement language,
+the administrator's view of grants and locks, and how a server refuses a batch.
+``tests/support/mysql_live.py`` supplies the MySQL and MariaDB kits.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ import asyncio
 import contextlib
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +50,99 @@ async def _reset(admin: Any) -> None:
     )
 
 
+class PostgreSQLServer:
+    """What the release harness asks of the postgres-large fixture."""
+
+    engine = "postgresql"
+    role = _ROLE
+    # The statement itself refuses these batches, so nothing reaches the probe.
+    batch_outcomes: Mapping[str, tuple[str, int]] = {
+        "within_batch": ("write_constraint_violation", 0),
+        "after_preview": ("write_constraint_violation", 0),
+        "duplicate_key": ("", 0),
+    }
+
+    async def reset(self, admin: Any) -> None:
+        await _reset(admin)
+
+    def upsert(
+        self,
+        source_id: str,
+        table: str,
+        columns: list[str],
+        key: str,
+        rows: list[dict[str, object]],
+    ) -> dict[str, object]:
+        return batch_upsert(source_id, table, columns, key, rows)
+
+    def update(self, source_id: str) -> dict[str, object]:
+        return {
+            "source_id": source_id,
+            "sql": f"UPDATE {_TABLE} SET name = $1 WHERE id = $2",
+            "parameters": ["Updated", 1],
+        }
+
+    def insert_identity(self, source_id: str) -> dict[str, object]:
+        return {
+            "source_id": source_id,
+            "sql": f"INSERT INTO {_TABLE} (id, domain) VALUES ($1, $2)",
+            "parameters": [42, "new.test"],
+        }
+
+    async def role_is_restricted(self, admin: Any) -> bool:
+        facts = await admin.fetchrow(
+            "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls "
+            "FROM pg_roles WHERE rolname = $1",
+            _ROLE,
+        )
+        if facts is None or any(facts.values()):
+            return False
+        for privilege in ("DELETE", "TRUNCATE", "TRIGGER", "REFERENCES"):
+            if await admin.fetchval(
+                "SELECT has_table_privilege($1, $2, $3)", _ROLE, _TABLE, privilege
+            ):
+                return False
+        return not await admin.fetchval(
+            "SELECT has_schema_privilege($1, 'write_acceptance', 'CREATE')", _ROLE
+        )
+
+    async def identity_advanced(self, admin: Any) -> bool:
+        # Sequences are intentionally not a rollback guarantee.
+        value = await admin.fetchval(
+            "SELECT last_value FROM write_acceptance.companies_id_seq"
+        )
+        return int(value) >= 2
+
+    async def lock_waiting(self, admin: Any, probe: DriverProbe) -> bool:
+        if probe.write_pid is None:
+            return False
+        await admin.execute("SELECT pg_stat_clear_snapshot()")
+        return bool(
+            await admin.fetchval(
+                "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1",
+                probe.write_pid,
+            )
+        )
+
+    @contextlib.asynccontextmanager
+    async def table_lock(self, admin: Any) -> AsyncIterator[None]:
+        """Block the brief table lock PostgreSQL takes to plan a write."""
+
+        transaction = admin.transaction()
+        await transaction.start()
+        await admin.execute(f"LOCK TABLE {_TABLE} IN SHARE MODE")
+        try:
+            yield
+        finally:
+            await transaction.rollback()
+
+    async def version(self, admin: Any) -> object:
+        return await admin.fetchval("SHOW server_version")
+
+
+POSTGRESQL = PostgreSQLServer()
+
+
 class WriteTesterSecrets:
     async def resolve(self, reference: SecretReference) -> str:
         assert reference == SecretReference.keychain(
@@ -69,6 +167,9 @@ class Fixture:
     approvals: list[ApprovalRequest]
     approval_hook: Callable[[], Awaitable[None]] | None = None
     approval_decision: ApprovalDecision = ApprovalDecision.APPROVE
+    server: Any = POSTGRESQL
+    secrets: Any = field(default_factory=lambda: WriteTesterSecrets())
+    name: str = "postgres-write-release"
 
     async def approve(self, request: ApprovalRequest) -> ApprovalDecision:
         self.approvals.append(request)
@@ -108,17 +209,11 @@ class Fixture:
     def upsert(self, rows: list[dict[str, object]], *, notes: bool = False) -> None:
         columns = ["domain", "name", "evidence_url", *(["notes"] if notes else [])]
         self.model.configure(
-            batch_upsert(self.source_id, _TABLE, columns, "domain", rows)
+            self.server.upsert(self.source_id, _TABLE, columns, "domain", rows)
         )
 
     def update(self) -> None:
-        self.model.configure(
-            {
-                "source_id": self.source_id,
-                "sql": f"UPDATE {_TABLE} SET name = $1 WHERE id = $2",
-                "parameters": ["Updated", 1],
-            }
-        )
+        self.model.configure(self.server.update(self.source_id))
 
     async def run(self) -> None:
         before = len(self.model.requests)
@@ -161,11 +256,11 @@ class Fixture:
     async def reopen(self) -> None:
         await self.agent.close()
         self.agent = await Agent.open(
-            "postgres-write-release",
+            self.name,
             root=self.root,
             model=self.model,
             model_profile=self.model.model_profile,
-            secret_provider=WriteTesterSecrets(),
+            secret_provider=self.secrets,
             workspace=workspace_for(self.root),
             approval_handler=self.approve,
         )
@@ -280,6 +375,16 @@ async def live_write_source(root: Path, agent: str) -> AsyncIterator[LiveWriteSo
 async def database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Fixture]:
+    async with postgresql_database(tmp_path, monkeypatch) as fixture:
+        yield fixture
+
+
+@contextlib.asynccontextmanager
+async def postgresql_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Fixture]:
+    """The release harness on postgres-large, its write tester attached."""
+
     admin = await _admin_connection()
     locked = False
     fixture = None

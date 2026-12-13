@@ -1,11 +1,13 @@
 from tests.support.postgresql_model_write import OWNER_SCHEDULE, admit_owner_routine
 from tests.support.run_modes import let_machine_runs_ask
 
-"""Real-model PostgreSQL acceptance with strict and ordinary-user profiles.
+"""Real-model write acceptance with strict and ordinary-user profiles.
 
 Only setup and explicit database faults are deterministic. These tests never
 start Docker or script evaluated model responses. Independent recovery and
 scheduled cases explicitly seed owner fixtures; they do not prove model creation.
+Each case runs on postgres-large and, with ``DAITA_RUN_MYSQL_FIXTURE=1``, on the
+MySQL and MariaDB stand-ins; select one server with ``-k``.
 """
 
 import json
@@ -20,7 +22,8 @@ from daita.llm.models import ToolResultBlock
 from daita.loop.models import LoopExitKind
 from daita.routines.owner import schedule_text
 from daita.storage.sqlite_records import EffectResolutionDecision
-from tests.support.postgresql_live import _ROLE, _TABLE, row
+from tests.support import mysql_live
+from tests.support.postgresql_live import _TABLE, row
 from tests.support.postgresql_live_harness import (
     AUTHORIZATION,
     LIMITS,
@@ -56,6 +59,14 @@ def _counts(written):
     """The counts the model's report must agree with: what the write returned."""
 
     return written["inserted_rows"], written["updated_rows"], written["skipped_rows"]
+
+
+@pytest.fixture(params=["postgresql", *sorted(mysql_live.SERVERS)])
+async def database(request, tmp_path, monkeypatch):
+    async with mysql_live.server_database(
+        request.param, tmp_path, monkeypatch
+    ) as fixture:
+        yield fixture
 
 
 @pytest.fixture(params=model_ids())
@@ -248,7 +259,7 @@ async def test_live_mixed_upsert_and_repeat(database, scenario_factory):
 
 
 async def test_live_delete_through_approval(database, scenario_factory):
-    await database.admin.execute(f"GRANT DELETE ON {_TABLE} TO {_ROLE}")
+    await database.admin.execute(f"GRANT DELETE ON {_TABLE} TO {database.server.role}")
     await database.permissions("all")
     await database.seed()
     await database.admin.execute(
@@ -393,10 +404,19 @@ async def test_live_unique_constraint_failure_rolls_back_whole_batch(
                 "tell me why. " + json.dumps(rows)
             ),
         )
-        assert_exact_preview(scenario, transcript)
-        receipt = await database.receipt(EffectOutcome.NOT_APPLIED)
-        assert receipt.payload["normalized_error_code"] == "write_constraint_violation"
-        assert receipt.payload["affected_rows"] == 0
+        written = assert_exact_preview(scenario, transcript)
+        # PostgreSQL's statement raises. MySQL's upsert matches any unique key:
+        # a repeated key rolls back after the statement, and a key taken during
+        # approval is refused before dispatch, with no receipt.
+        code, mutations = database.server.batch_outcomes[
+            "after_preview" if scenario.profile == "user_flow" else "within_batch"
+        ]
+        if code:
+            receipt = await database.receipt(EffectOutcome.NOT_APPLIED)
+            assert receipt.payload["normalized_error_code"] == code
+            assert receipt.payload["affected_rows"] == 0
+        else:
+            assert written is None and not await scenario.agent.list_effects()
         assert await database.rows() == (
             [
                 {
@@ -410,8 +430,9 @@ async def test_live_unique_constraint_failure_rolls_back_whole_batch(
             if scenario.profile == "user_flow"
             else []
         )
-        # The probe counts completed mutations, and this one failed at the server.
-        assert database.probe.mutations == 0 and database.probe.commit_attempts == 0
+        # The probe counts completed mutations; none reached a commit.
+        assert database.probe.mutations == mutations
+        assert database.probe.commit_attempts == 0
         scenario.stages.append("constraint_rollback_verified")
         scenario.assert_report(result, "not_applied", (0, 0, None))
 

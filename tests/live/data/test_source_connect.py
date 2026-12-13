@@ -25,6 +25,7 @@ import pytest
 
 from daita import Agent, ApprovalDecision, ApprovalRequest, LoopLimits, SecretApproval
 from daita.loop.models import LoopExitKind
+from tests.support import mysql_live
 from tests.support.live_billing import cost_cap, live_provider
 from tests.support.mcp import MemoryKeychain
 from tests.support.workspace import workspace_for
@@ -251,3 +252,103 @@ async def test_live_model_reaches_a_keyless_api_from_plain_words(
     assert api.keys and all(key is None for key in api.keys)
     assert result.final_text is not None
     assert _TOTAL in result.final_text.replace(",", "")
+
+
+_MYSQL_PASSWORD = "connect_reader_password_77"
+# 125.50 + 74.25 + 300.00: the answer only a read can give.
+_MYSQL_TOTAL = "499.75"
+
+
+@pytest.fixture(params=sorted(mysql_live.SERVERS))
+async def mysql_shop(request: pytest.FixtureRequest) -> Any:
+    """A small database and a read-only account on one MySQL stand-in."""
+
+    if not mysql_live.enabled():
+        pytest.skip("set DAITA_RUN_MYSQL_FIXTURE=1 with the MySQL stand-ins")
+    admin = await mysql_live.admin_connection(request.param)
+    reset = (
+        "DROP DATABASE IF EXISTS daita_connect",
+        "DROP USER IF EXISTS 'daita_connect_reader'@'%'",
+    )
+    try:
+        for statement in (
+            *reset,
+            "CREATE DATABASE daita_connect",
+            "CREATE TABLE daita_connect.orders (id INT PRIMARY KEY, "
+            "customer VARCHAR(64) NOT NULL, amount DECIMAL(10, 2) NOT NULL)",
+            "INSERT INTO daita_connect.orders VALUES (1, 'Ada', 125.50), "
+            "(2, 'Grace', 74.25), (3, 'Edsger', 300.00)",
+            "CREATE USER 'daita_connect_reader'@'%' IDENTIFIED BY "
+            f"'{_MYSQL_PASSWORD}'",
+            "GRANT SELECT ON daita_connect.* TO 'daita_connect_reader'@'%'",
+        ):
+            await admin.execute(statement)
+        yield mysql_live.server_port(request.param)
+    finally:
+        try:
+            for statement in reset:
+                await admin.execute(statement)
+        finally:
+            await admin.close()
+
+
+async def test_live_model_connects_mysql_and_answers_from_a_read(
+    tmp_path: Path, mysql_shop: int
+) -> None:
+    """The password goes on the card, never to the model; the answer is read."""
+
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision | SecretApproval:
+        asked.append(request)
+        if request.secret_label is not None:
+            return SecretApproval(_MYSQL_PASSWORD)
+        return ApprovalDecision.APPROVE
+
+    profile, provider = live_provider(
+        os.environ.get(_MODEL_ID, _DEFAULT_MODEL_ID),
+        api_key=_api_key,
+        max_output_tokens=1_536,
+    )
+    keychain = MemoryKeychain()
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "live-source-connect-mysql",
+        root=state,
+        workspace=workspace_for(state),
+        model=provider,
+        model_profile=profile,
+        keychain=keychain,
+        approval_handler=approve,
+        limits=LoopLimits(max_estimated_cost_usd=cost_cap(_cost_limit())),
+    )
+    try:
+        result = await agent.run(
+            f"Connect my MySQL database daita_connect on 127.0.0.1 port "
+            f"{mysql_shop} as daita_connect_reader, without SSL; I'll give you "
+            "the password when asked. What is the total amount of all orders?"
+        )
+        runs = await agent.conversation_runs(result.conversation_id)
+        sources = [item for item in await agent.list_sources() if item.active]
+    finally:
+        try:
+            await agent.close()
+        finally:
+            await provider.close()
+
+    assert result.kind is LoopExitKind.COMPLETED, result.reason
+    connect_cards = [item for item in asked if item.tool_name == "source_connect"]
+    assert len(connect_cards) == 1, [item.tool_name for item in asked]
+    card: Any = connect_cards[0]
+    assert card.secret_label is not None
+    assert _MYSQL_PASSWORD not in repr(card)
+    assert card.arguments.to_dict()["connect"] == "MySQL"
+    (source,) = sources
+    assert source.adapter_id == "mysql"
+    assert keychain.values[str(source.configuration["credential_ref"])] == (
+        _MYSQL_PASSWORD
+    )
+    for run in runs:
+        assert _MYSQL_PASSWORD not in repr(run.transcript)
+    assert result.final_text is not None
+    assert _MYSQL_TOTAL in result.final_text.replace(",", "")
