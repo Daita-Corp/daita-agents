@@ -328,6 +328,19 @@ Discovery and live lookup read statistics times through the `pg_stat_get_*`
 functions, which managed roles keep when the `pg_stat_*` views are revoked.
 `docs/POSTGRESQL_SOURCES.md` is the user contract for hosted services.
 
+MySQL and MariaDB share the `mysql` type (`sources/types/mysql/`), driven by
+aiomysql over PyMySQL from the `mysql` extra. Its reads go through the shared
+`RelationalReadBackend` and its discovery through `InformationSchemaReconciler`
+(`sources/relational.py`); the engine supplies sessions and error classes. Every
+connection sets `sql_mode` and `utf8mb4` itself, drops the multi-statement
+flag, and refuses before authenticating when TLS is required and the server
+offers none. A read is `START TRANSACTION READ ONLY` with
+`max_execution_time` (MySQL) or `max_statement_time` (MariaDB, errno 1193 on
+the first) and a client deadline. Names are not folded: the configured
+database comes first in `schemas`, and an unqualified name means it. The
+dialect binds `?` in order and turns it into the driver's `%s`, only when
+there are values. `docs/MYSQL_SOURCES.md` is the user contract.
+
 PostgreSQL reads run in a read-only transaction with `search_path` pinned to the
 source's configured schemas; `pg_catalog` stays implicitly first. With one schema
 an unqualified name means that schema, and with several it is refused with
@@ -481,7 +494,7 @@ PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 the shared `READABLE_*` SQL in `sources/types/postgresql/postgresql.py`. A name the role cannot use only
 misleads the model; the role remains the boundary either way.
 
-Data capabilities are reads except for `data_write`, backed by PostgreSQL: one
+Data capabilities are reads except for `data_write`, backed by PostgreSQL and MySQL: one
 `INSERT`, `UPDATE` or `DELETE` on one table with a write scope. Four rules hold for every
 source type: run what was checked, ask the source, verify the effect, and refuse by
 principle. The refusals are the fixed list in `docs/RELATIONAL_WRITES.md`; when a
@@ -497,7 +510,8 @@ SQL. A source implements `RelationalWriteBackend`:
 | `preview` | `WritePreview`: count, identity digest, sample, warnings and `verification` |
 | `apply` | `VerifiedEffect`: what happened, with commit certainty |
 
-PostgreSQL is the one implementation. `sources/types/postgresql/postgresql_write_sql.py` owns its
+PostgreSQL and MySQL implement it, and the flow names no engine.
+`sources/types/postgresql/postgresql_write_sql.py` owns PostgreSQL's
 language: early refusals, the `RETURNING` Daita adds, and the `SELECT` derived from the
 statement. A write is one call: `mode` defaults to `apply`, whose side-effect preflight
 previews and builds what the approval card shows. After approval the runtime runs the
@@ -535,6 +549,29 @@ expands views to their base tables.
 operations, insert and update columns and a row limit, and reads no catalog.
 Receipts from the removed tools (`data.update_rows`, `data.upsert_rows`) still decode, list
 and resolve.
+
+MySQL's backend (`sources/types/mysql/mysql_write.py`, language in
+`mysql_write_sql.py`) keeps the same four rules without `RETURNING`, `ctid` or
+`EXPLAIN` of a write. Preview runs the derived `SELECT` in
+`START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT` (REPEATABLE READ), so
+nothing locks or fires; whole rows are the identity. Apply connects with the
+`FOUND_ROWS` flag, sets `innodb_lock_wait_timeout` and `lock_wait_timeout`,
+reruns the derived `SELECT` with `FOR UPDATE` on the target and
+`LOCK IN SHARE MODE` on every other query block, compares the fingerprint and
+runs the statement once. `ROW_COUNT()` must equal the count the locked rows
+predict (`server_affected_rows`: 1 per insert, 2 per changed upsert row, 1 or
+0 per unchanged one). An upsert is also reread under share locks: each
+incoming row must find exactly one row and no row two incoming rows.
+Verification is always `count`. `REPLACE`, `IGNORE`, `RETURNING`, multi-table
+writes, `ORDER BY`/`LIMIT` writes, an assignment reading a column assigned
+before it, and an upsert with no fully listed unique key are refused, since
+the preview could not be exact. When the account cannot see triggers or every
+foreign key, the card warns without names (`triggers_not_previewed`,
+`cascades_not_previewed`). A server-rejected commit (errno below 2000) is
+`not_applied`; a lost connection during commit is uncertain. Persisted names
+stay as they are: the admission shape `preview_bound_postgresql_write` and the
+remediation `attach_active_postgresql_source` are stored values, not engine
+claims.
 A native write in a scheduled run or job sub-run is refused at once
 (`approval_unavailable`): nobody can approve while it runs. A job's main run
 asks, as a chat does. Full request

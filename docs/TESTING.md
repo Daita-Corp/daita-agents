@@ -274,6 +274,29 @@ Real-server write behaviour with a scripted model is in
 `DAITA_RUN_POSTGRES_WRITES=1`, `DAITA_WRITES_POSTGRES_PORT` and
 `DAITA_WRITES_POSTGRES_ADMIN` on a disposable server.
 
+MySQL and MariaDB run against two local stand-ins, MySQL 8.4 and MariaDB 11.4,
+from `tests/fixtures/mysql/compose.yaml`
+(`docker compose -f tests/fixtures/mysql/compose.yaml up -d --wait`, and
+`down -v` afterwards). With `DAITA_RUN_MYSQL_FIXTURE=1` (ports
+`DAITA_MYSQL_PORT`, default 53306, and `DAITA_MARIADB_PORT`, default 53307),
+each server runs `tests/live/data/test_mysql_source.py`
+(`assert_source_type`, read-only and time limits), and the `mysql` and
+`mariadb` cases of `test_source_first_writes.py` and
+`test_write_release.py`. Those two suites take the server as a parameter.
+PostgreSQL keeps its own gates, and each server's cases skip unless their gate
+is set. What differs per server lives in `tests/support/postgresql_live.py`
+(`PostgreSQLServer`) and `tests/support/mysql_live.py` (`MySQLServer` and an
+aiomysql driver probe). A stand-in shows neither a hosted service's proxies
+nor its failover behaviour.
+
+Real-model checks on the stand-ins stay out of CI and need the same gate:
+`tests/live/data/test_source_connect.py` connects a MySQL database through
+`source_connect`, with the password on the approval card, and checks an answer
+only a read can give (`DAITA_RUN_LIVE_SOURCE_CONNECT=1`), and
+`tests/live/data/test_model_write_acceptance.py` runs its profiles on each
+server (`DAITA_RUN_POSTGRES_LIVE_LLM=1`; select a server with `-k mysql`,
+`-k mariadb` or `-k postgresql`).
+
 `tests/live/data/test_readable_metadata.py` checks on a real server that metadata
 SQL and the connection check show only what the connecting role can read. Enable it
 with `DAITA_RUN_POSTGRES_LARGE_FIXTURE=1` and

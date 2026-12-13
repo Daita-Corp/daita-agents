@@ -641,10 +641,12 @@ what protects the user in its place.
 | `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
 | `src/daita/sources/backends.py`, `discovery.py` | backend protocol per operation; discovery adapter base and helpers |
 | `src/daita/sources/testing.py` | shipped conformance kit: `assert_source_type`, standard dataset, in-memory type |
-| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL is the only writable type) |
+| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL and MySQL are the writable types) |
+| `src/daita/sources/types/mysql/` | MySQL and MariaDB source type: reads through `sources/relational.py`, writes in `mysql_write.py` |
+| `src/daita/sources/relational.py` | shared read backend and `information_schema` discovery for SQL servers; only MySQL uses it so far |
 | `src/daita/sources/types/folder/` | folder source type: attached and session folders |
 | `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |
-| `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL and DuckDB rules |
+| `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL, MySQL and DuckDB rules |
 | `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis; it reads every engine rule from the dialect |
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |

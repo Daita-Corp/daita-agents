@@ -1,10 +1,12 @@
 # Relational writes
 
 Daita starts with read access. You can separately allow it to insert, update or
-delete rows in named PostgreSQL tables. The agent writes one SQL statement with
-`data_write`; Daita previews it, a person approves it, and Daita applies it once
-with a receipt. PostgreSQL is the only source type that can be written: SQLite,
-files and folders cannot.
+delete rows in named PostgreSQL or MySQL tables. The agent writes one SQL
+statement with `data_write`; Daita previews it, a person approves it, and Daita
+applies it once with a receipt. PostgreSQL and MySQL (including MariaDB) are the
+source types that can be written: SQLite, files and folders cannot. Most of this
+page describes PostgreSQL; [MySQL and MariaDB](#mysql-and-mariadb) lists how
+they differ.
 
 For release evaluation with real model generation and a disposable PostgreSQL
 database, see the [live model acceptance suite](../tests/live/data/test_model_write_acceptance.py).
@@ -216,6 +218,34 @@ When an outcome is unknown:
 5. Review PostgreSQL logs through the authorized DBA process.
 6. Use the [recovery controls](EFFECT_RECEIPTS.md) to record a human decision. Recovery
    performs no action; a corrective write needs its own preview and approval.
+
+## MySQL and MariaDB
+
+The same rules, approval and receipts apply. MySQL has no `RETURNING` and no
+row versions to compare, so Daita works from what MySQL does report:
+
+| Difference | How Daita handles it |
+| --- | --- |
+| No `RETURNING` | The locked read before the statement predicts the count, and `ROW_COUNT()` must equal it. Verification is always `count` |
+| `ON DUPLICATE KEY UPDATE` counts 1 per insert, 2 per changed row, and 0 (or 1 with `FOUND_ROWS`) per unchanged row | Daita connects with `FOUND_ROWS` and predicts each row's share from the locked read. Rows that change nothing count as skipped |
+| `ON DUPLICATE KEY UPDATE` matches any unique key, not the columns you name | Every unique key must be listed in full, or never collide (`AUTO_INCREMENT`, or nullable with a `NULL` default). An incoming row matching two different rows is refused at preview. After the statement, the rows are read again: each incoming row must land on exactly one row |
+| `autocommit` | Off for writes: one explicit `START TRANSACTION READ WRITE`, one statement, then `COMMIT` or rollback |
+| Gap and next-key locks under REPEATABLE READ | Apply locks the target rows with `FOR UPDATE` and every other row it reads with `LOCK IN SHARE MODE`, so nothing it read can change before commit. The wait is bounded by `innodb_lock_wait_timeout`; a timeout refuses with `write_lock_timeout` |
+| An implicit commit (DDL, `LOCK TABLES` and others) | Refused: only `INSERT`, `UPDATE` and `DELETE` are writes |
+| Preview without locks or triggers | The derived `SELECT` runs in a read-only consistent snapshot |
+| Triggers and foreign keys the account cannot see | The card warns that unseen triggers may fire and unseen cascades may follow |
+
+These forms are refused because the preview could not be exact: `REPLACE`,
+`INSERT IGNORE`, `RETURNING` (MariaDB has it), multi-table `UPDATE` and
+`DELETE`, `ORDER BY` or `LIMIT` on a write, `WITH` before an `UPDATE` or
+`DELETE`, assigning a column twice or reading a column assigned earlier in the
+same `SET` (MySQL assigns left to right), an upsert from a `SELECT`, and tables
+that are not InnoDB (`write_relation_not_transactional`). Parameters are `?`,
+bound in the order they appear. A server that rejects the commit means nothing
+was applied; a connection lost during commit leaves the outcome unknown.
+
+Count verification cannot see a trigger that moves a row to a different key
+while keeping the count, which PostgreSQL's row comparison catches.
 
 ## Disable write access
 
