@@ -510,9 +510,20 @@ Default production dependencies are `openai`, `anthropic`, `botocore`, `google-g
 `httpx2`, exact `mcp==2.2.0`, exact `duckdb==1.5.5`, and `openpyxl`, `pypdf` and
 `defusedxml` for reading workbooks and PDFs; `pyproject.toml` is the
 authoritative list. `dev` supplies test and quality tools; `analysis` supplies
-the pinned scientific runtime for native macOS ARM64 computation. Managed
-installation includes `analysis`; a source checkout uses
-`pip install -e '.[dev,analysis]'` to qualify that runtime.
+the pinned scientific runtime for native macOS ARM64 computation.
+
+Source drivers other than PostgreSQL's `asyncpg` and the folder and HTTP types'
+`duckdb` are extras, never core: each type has its own extra (`mysql`), and
+`sources` installs every one of them. A type declares its driver modules and
+extra in `SourceRequirements`. When the extra's driver is not installed, found
+with `importlib.util.find_spec` and nothing imported, the type stays known but
+unavailable: it offers no tools and takes no read capacity, the agent is not
+offered it in `source_connect`, and its stored sources are listed with the reason
+and the install command for this installation (installer repair, `pipx runpip`,
+or `pip install`).
+
+Managed installation includes `analysis` and `sources`; a source checkout uses
+`pip install -e '.[dev,analysis,sources]'` to qualify that runtime.
 
 All of these are imported lazily at the boundary that first needs them
 (invariant 11): provider SDKs at client construction, the MCP SDK and `httpx2`

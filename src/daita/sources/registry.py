@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Protocol, cast
 
-from .._installation import repair_guidance
+from .._installation import extra_install_guidance, repair_guidance
 from ..config import HostCapacityLimits
 from ..security import SecretProvider, SecretReference
 from .models import SourceRegistration
@@ -529,7 +530,14 @@ class SourceRequirements:
     def install_hint(self) -> str:
         if self.extra is None:
             return repair_guidance()
-        return f"Install it with: pip install '{self.extra}'"
+        return extra_install_guidance(self.extra)
+
+    def missing(self) -> tuple[str, ...]:
+        """Declared driver modules that are not installed, found without importing."""
+
+        return tuple(
+            module for module in self.modules if find_spec(module.split(".")[0]) is None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -667,6 +675,8 @@ class SourceTypeRegistry:
         """
 
         self._types: dict[str, SourceType] = {}
+        # Types whose optional driver extra is not installed, with what is missing.
+        self._unavailable: dict[str, tuple[SourceType, tuple[str, ...]]] = {}
         self._local_files = local_files
         for source_type in (*_builtin_source_types(), *types):
             self.register(source_type)
@@ -676,7 +686,10 @@ class SourceTypeRegistry:
             raise TypeError("source type registration requires SourceType")
         if source_type.local_files and not self._local_files:
             return
-        if source_type.adapter_id in self._types:
+        if (
+            source_type.adapter_id in self._types
+            or source_type.adapter_id in self._unavailable
+        ):
             raise ValueError(
                 f"source type {source_type.adapter_id} is already registered"
             )
@@ -686,7 +699,32 @@ class SourceTypeRegistry:
                 f"source type {source_type.adapter_id} uses unsupported SQL "
                 f"dialect {source_type.sql_dialect}"
             )
+        # A type whose driver extra is not installed stays known but unavailable:
+        # its stored sources get no tools and no read capacity, and say why.
+        missing = (
+            () if source_type.requires.extra is None else source_type.requires.missing()
+        )
+        if missing:
+            self._unavailable[source_type.adapter_id] = (source_type, missing)
+            return
         self._types[source_type.adapter_id] = source_type
+
+    def unavailable(self) -> tuple[str, ...]:
+        """Adapter ids of known types whose driver extra is not installed."""
+
+        return tuple(self._unavailable)
+
+    def unavailable_reason(self, adapter_id: str) -> str | None:
+        """Why a known type cannot be used here and the exact fix, or None."""
+
+        entry = self._unavailable.get(adapter_id)
+        if entry is None:
+            return None
+        source_type, missing = entry
+        return (
+            f"{source_type.label} needs {', '.join(missing)}, which is not "
+            f"installed. {source_type.requires.install_hint()}"
+        )
 
     def get(self, adapter_id: str) -> SourceType | None:
         return self._types.get(adapter_id)
@@ -695,7 +733,8 @@ class SourceTypeRegistry:
         source_type = self._types.get(adapter_id)
         if source_type is None:
             raise UnknownSourceTypeError(
-                f"source type {adapter_id} is not registered in this agent"
+                self.unavailable_reason(adapter_id)
+                or f"source type {adapter_id} is not registered in this agent"
             )
         return source_type
 

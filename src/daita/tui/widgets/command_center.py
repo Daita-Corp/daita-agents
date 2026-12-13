@@ -14,7 +14,7 @@ from textual.widget import Widget
 from textual.widgets import Button, ContentSwitcher, OptionList, Static
 from textual.widgets.option_list import Option
 
-from daita import WorkBoard, WorkCard, WorkColumn, WorkKind
+from daita import SourceTypeRegistry, WorkBoard, WorkCard, WorkColumn, WorkKind
 from daita.artifacts import ArtifactRef
 
 from ..models import HOST_GUIDANCE, source_type_label
@@ -133,11 +133,12 @@ def _detail(title: str, rows: tuple[tuple[str, str], ...], hint: str) -> Text:
     return text
 
 
-def source_detail(source: Any, type_label: str) -> Text:
+def source_detail(source: Any, type_label: str, unavailable: str = "") -> Text:
     return _detail(
         source.display_name,
         (
             ("Type", type_label),
+            ("Unavailable", unavailable),
             ("Connected", source.attached_at.astimezone().strftime("%Y-%m-%d %H:%M")),
             ("About", getattr(source, "summary", "")),
             ("Use when", getattr(source, "when_to_use", "")),
@@ -355,6 +356,7 @@ class CommandSections(ContentSwitcher):
         self, sources: tuple[Any, ...], source_types: tuple[Any, ...] = ()
     ) -> None:
         active = tuple(item for item in sources if item.active)
+        registry = SourceTypeRegistry()
         self._update_list(
             "sources",
             tuple(
@@ -363,7 +365,9 @@ class CommandSections(ContentSwitcher):
             ),
             {
                 item.id: source_detail(
-                    item, source_type_label(source_types, item.adapter_id)
+                    item,
+                    source_type_label(source_types, item.adapter_id),
+                    registry.unavailable_reason(item.adapter_id) or "",
                 )
                 for item in active
             },

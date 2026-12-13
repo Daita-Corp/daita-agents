@@ -211,6 +211,21 @@ async def test_the_kit_fails_a_type_whose_driver_is_missing() -> None:
     assert "daita-agents[missing]" in str(raised.value)
 
 
+def test_a_missing_extra_names_the_install_command_for_this_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from daita import _installation
+
+    requirements = SourceRequirements(("daita_missing_driver",), "daita-agents[mysql]")
+    assert requirements.missing() == ("daita_missing_driver",)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    assert "pip install 'daita-agents[mysql]'" in requirements.install_hint()
+    (tmp_path / "pipx_metadata.json").write_text("{}", encoding="utf-8")
+    assert "pipx runpip daita-agents install" in requirements.install_hint()
+    monkeypatch.setattr(_installation, "_is_trusted_managed_runtime", lambda: True)
+    assert requirements.install_hint() == _installation.MANAGED_REPAIR_GUIDANCE
+
+
 async def test_a_backend_without_its_operations_methods_is_refused_at_composition(
     tmp_path: Path,
 ) -> None:

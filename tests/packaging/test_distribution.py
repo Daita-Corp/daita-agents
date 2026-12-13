@@ -118,7 +118,14 @@ def test_default_distribution_contains_every_supported_production_dependency():
         "pypdf>=6.14.2,<7.0.0",
         "defusedxml>=0.7.1,<1.0.0",
     }
-    assert set(project["optional-dependencies"]) == {"dev", "analysis"}
+    assert set(project["optional-dependencies"]) == {
+        "dev",
+        "analysis",
+        "mysql",
+        "sources",
+    }
+    # Source drivers are extras; "sources" installs every one of them.
+    assert project["optional-dependencies"]["sources"] == ["daita-agents[mysql]"]
     assert set(project["optional-dependencies"]["analysis"]) == {
         "numpy==2.4.6",
         "pandas==3.0.3",

@@ -1246,7 +1246,7 @@ install_generation() {
     publish_bootstrap
     test_failpoint "after-bootstrap"
 
-    scoped_uv "$UV_BIN" tool install --python "$PYTHON_BIN" --force "${wheel}[analysis]"
+    scoped_uv "$UV_BIN" tool install --python "$PYTHON_BIN" --force "${wheel}[analysis,sources]"
     local tool_entrypoint="$GENERATION_STAGE/tool/daita-agents/bin/daita"
     [[ -x "$tool_entrypoint" ]] || fail "uv did not install the expected Daita tool entry point"
     cp -- "$tool_entrypoint" "$GENERATION_STAGE/bin/.daita.tmp"
