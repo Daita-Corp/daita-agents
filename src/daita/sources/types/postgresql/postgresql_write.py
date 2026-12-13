@@ -49,6 +49,7 @@ from .postgresql import (
     _configuration_schemas,
     _connect,
     _rollback_postgresql_transaction,
+    prepare_for_cursor,
 )
 from .postgresql_query import (
     PostgreSQLQueryError,
@@ -818,8 +819,8 @@ class PostgreSQLWriteBackend:
         Row values join the digest only when another evaluation would repeat them.
         """
 
-        statement = await connection.prepare(
-            scan_sql, timeout=self._statement_timeout_seconds
+        statement = await prepare_for_cursor(
+            connection, scan_sql, timeout=self._statement_timeout_seconds
         )
         arguments = _bound_parameters(
             statement, PostgreSQLStatement.of(facts).parameters
@@ -986,8 +987,8 @@ class PostgreSQLWriteBackend:
                 raise RelationalWriteError(
                     "write_state_changed", "Write permission changed before mutation."
                 )
-            statement = await connection.prepare(
-                text, timeout=self._statement_timeout_seconds
+            statement = await prepare_for_cursor(
+                connection, text, timeout=self._statement_timeout_seconds
             )
             arguments = _bound_parameters(statement, written.parameters)
             mutation_attempted = True

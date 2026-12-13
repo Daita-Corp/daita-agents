@@ -241,9 +241,9 @@ class _Counting:
         self._count(sql)
         return await self.inner.execute(sql, *args, **kwargs)
 
-    def cursor(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+    async def prepare(self, sql: str, **kwargs: Any) -> Any:
         self._count(sql)
-        return self.inner.cursor(sql, *args, **kwargs)
+        return await self.inner.prepare(sql, **kwargs)
 
     def transaction(self, *args: Any, **kwargs: Any) -> Any:
         return self.inner.transaction(*args, **kwargs)
@@ -534,7 +534,8 @@ async def test_a_structure_read_takes_a_handful_of_statements(
     structure = await _structure(counting, _registration(_WIDE))
 
     assert len(structure.tables) == count
-    assert len(counting.tags) <= 6, counting.tags
+    # Each streamed bulk read is prepared twice (see prepare_for_cursor).
+    assert len(counting.tags) <= 8, counting.tags
 
 
 # --- latency ---------------------------------------------------------------------
@@ -603,7 +604,7 @@ async def test_attaching_a_thousand_tables_at_50ms_takes_a_few_statements(
     assert result.truncated is False
     assert len(result.resources) == 1_000
     assert {len(facet.columns) for facet in tables.values()} == {30}
-    assert len([t for t in counting.tags if t != "daita:postgresql.health"]) <= 6
+    assert len([t for t in counting.tags if t != "daita:postgresql.health"]) <= 8
 
 
 async def test_a_larger_source_is_cut_by_the_table_budget_not_by_time(
