@@ -162,16 +162,16 @@ def test_a_host_without_local_files_omits_every_type_that_reads_them() -> None:
 
 
 def test_registry_rejects_a_type_with_an_unsupported_sql_dialect() -> None:
-    mysql = SourceType(
-        adapter_id="mysql",
-        label="MySQL",
+    oracle = SourceType(
+        adapter_id="oracle",
+        label="Oracle",
         from_registration=memory_from_registration,
-        sql_dialect="mysql",
+        sql_dialect="oracle",
         operations=frozenset({SourceOperation.SQL_READ}),
         create_backends=lambda context: {},
     )
-    with pytest.raises(ValueError, match="unsupported SQL dialect mysql"):
-        SourceTypeRegistry((mysql,))
+    with pytest.raises(ValueError, match="unsupported SQL dialect oracle"):
+        SourceTypeRegistry((oracle,))
 
 
 def test_a_dialect_name_and_its_object_name_the_same_rules() -> None:

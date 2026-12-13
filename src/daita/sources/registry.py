@@ -771,11 +771,12 @@ class SourceTypeRegistry:
 def _builtin_source_types() -> tuple[SourceType, ...]:
     from .types.folder.source_type import SOURCE_TYPE as FOLDER
     from .types.http.source_type import SOURCE_TYPE as HTTP
+    from .types.mysql.source_type import SOURCE_TYPE as MYSQL
     from .types.postgresql.source_type import SOURCE_TYPE as POSTGRESQL
     from .types.sqlite.source_type import SOURCE_TYPE as SQLITE
 
     # Registration order fixes declared enums such as the export adapter list.
-    return (SQLITE, POSTGRESQL, FOLDER, HTTP)
+    return (SQLITE, POSTGRESQL, FOLDER, HTTP, MYSQL)
 
 
 __all__ = [

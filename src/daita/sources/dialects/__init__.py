@@ -11,11 +11,12 @@ from types import MappingProxyType
 
 from .base import DOLLAR_NUMERIC, NO_PARAMETERS, QMARK, ParameterStyle, SqlDialect
 from .duckdb import DUCKDB
+from .mysql import MYSQL
 from .postgresql import POSTGRESQL
 from .sqlite import SQLITE
 
 SQL_DIALECTS: Mapping[str, SqlDialect] = MappingProxyType(
-    {dialect.name: dialect for dialect in (SQLITE, POSTGRESQL, DUCKDB)}
+    {dialect.name: dialect for dialect in (SQLITE, POSTGRESQL, DUCKDB, MYSQL)}
 )
 
 
@@ -43,6 +44,7 @@ def parameter_hints() -> str:
 __all__ = [
     "DOLLAR_NUMERIC",
     "DUCKDB",
+    "MYSQL",
     "NO_PARAMETERS",
     "POSTGRESQL",
     "QMARK",

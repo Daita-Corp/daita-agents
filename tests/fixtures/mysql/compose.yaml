@@ -1,0 +1,36 @@
+name: daita-mysql-fixture
+
+# Disposable MySQL 8.4 and MariaDB 11 stand-ins. Tests create and drop their own
+# databases and users as the admin; init.sql adds the write acceptance tables.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: fixture_admin_password
+    command: ["--local-infile=0"]
+    ports:
+      - "127.0.0.1:${DAITA_MYSQL_PORT:-53306}:3306"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/001-daita-mysql-fixture.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -uroot -pfixture_admin_password -e 'SELECT ready FROM write_acceptance.fixture_status' | grep -q 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    tmpfs:
+      - /var/lib/mysql
+  mariadb:
+    image: mariadb:11.4
+    environment:
+      MARIADB_ROOT_PASSWORD: fixture_admin_password
+    ports:
+      - "127.0.0.1:${DAITA_MARIADB_PORT:-53307}:3306"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/001-daita-mysql-fixture.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb -uroot -pfixture_admin_password -e 'SELECT ready FROM write_acceptance.fixture_status' | grep -q 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    tmpfs:
+      - /var/lib/mysql
