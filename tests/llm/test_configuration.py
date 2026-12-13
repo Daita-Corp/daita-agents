@@ -1194,6 +1194,26 @@ async def test_credential_session_reuses_and_invalidates_native_secrets():
         await session.resolve(reference)
 
 
+async def test_credential_session_reads_env_references_afresh_without_caching(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    keychain = _FakeKeychain()
+    session = CredentialSession(keychain)
+    reference = SecretReference.environment("DAITA_TEST_SESSION_SECRET")
+
+    monkeypatch.setenv(reference.name, "first-value")
+    assert await session.resolve(reference) == "first-value"
+    monkeypatch.setenv(reference.name, "rotated-value")
+    assert await session.resolve(reference) == "rotated-value"
+    monkeypatch.delenv(reference.name)
+    with pytest.raises(SecretResolutionError):
+        await session.resolve(reference)
+    with pytest.raises(SecretResolutionError):
+        await session.set(reference, "value")
+    assert keychain.events == []
+    await session.close()
+
+
 async def test_credential_session_coalesces_concurrent_native_reads():
     entered = asyncio.Event()
     release = asyncio.Event()

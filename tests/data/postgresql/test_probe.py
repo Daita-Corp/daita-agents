@@ -9,6 +9,7 @@ import pytest
 
 from daita import Agent
 from daita.security import EmptySecretProvider, SecretReference
+from daita.security.secrets import CredentialSession
 from daita.sources.types.postgresql import postgresql
 from daita.sources.types.postgresql.postgresql import (
     PostgreSQLProbeResult,
@@ -85,13 +86,16 @@ def _source(
     *,
     username: str = "reader",
     public_network_only: bool = False,
+    credential: SecretReference = SecretReference.keychain(
+        "agent:postgresql:credential"
+    ),
 ) -> PostgreSQLSource:
     return PostgreSQLSource(
         host="db.example.test",
         port=5432,
         database="warehouse",
         username=username,
-        credential=SecretReference.keychain("agent:postgresql:credential"),
+        credential=credential,
         schemas=("placeholder",),
         ssl_mode="require",
         public_network_only=public_network_only,
@@ -246,6 +250,36 @@ async def test_postgresql_probe_cancellation_closes_the_connection(
         await _source(_Secrets()).probe()
 
     assert connection.close_calls == 1
+
+
+async def test_postgresql_probe_resolves_env_reference_through_credential_session(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    class _UnusedKeychain:
+        async def resolve(self, reference: SecretReference) -> str:
+            raise AssertionError("an env reference must not reach the keychain")
+
+        async def set(self, reference: SecretReference, value: str) -> None:
+            raise AssertionError
+
+        async def delete(self, reference: SecretReference) -> None:
+            raise AssertionError
+
+    driver = _Asyncpg(
+        _Connection(({"schema_name": "analytics", "has_base_tables": True},))
+    )
+    monkeypatch.setattr(
+        "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
+    )
+    monkeypatch.setenv("DAITA_TEST_POSTGRES_PASSWORD", "env-password")
+    source = _source(
+        CredentialSession(_UnusedKeychain()),
+        credential=SecretReference.environment("DAITA_TEST_POSTGRES_PASSWORD"),
+    )
+
+    await source.probe()
+
+    assert driver.connects[0]["password"] == "env-password"
 
 
 async def test_postgresql_probe_missing_secret_is_normalized_before_connect(
