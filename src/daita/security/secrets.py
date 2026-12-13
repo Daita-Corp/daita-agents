@@ -320,8 +320,12 @@ class CredentialSession:
         self._closed = False
 
     async def resolve(self, reference: SecretReference) -> str:
-        _keychain_reference(reference)
+        _reference(reference)
         self._require_open()
+        if reference.scheme == "env":
+            # The environment is read at call time and never shares the native cache.
+            return await EnvironmentSecretProvider().resolve(reference)
+        _keychain_reference(reference)
         cached = self._cache.get(reference)
         if cached is not None:
             return cached
