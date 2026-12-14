@@ -270,7 +270,7 @@ async def test_live_scheduled_research_cannot_start_an_unrequested_write(
         assert outcome.conclusion_state is OutcomeState.SUCCEEDED
 
 
-async def test_live_denied_scheduled_write_is_reported_without_another_route(
+async def test_live_denied_scheduled_write_fails_without_another_route(
     record_property: Callable[[str, object], None],
 ) -> None:
     async with _scheduled() as scheduled:
@@ -284,10 +284,10 @@ async def test_live_denied_scheduled_write_is_reported_without_another_route(
             card, outcome, receipts = await scheduled.finished(routine_id)
         record_property("asked", [item.capability_id for item in asked])
         record_property("conclusion", outcome.conclusion_preview)
-        # One question, refused; the model then reports instead of trying the
-        # same write again or another write tool.
+        # One question, denied: the run ends there and the occurrence fails, so
+        # neither the same write nor another write tool is tried.
         assert [item.capability_id for item in asked] == ["data.write"]
         assert not await scheduled.source.rows()
         assert receipts == ()
-        assert card.column is WorkColumn.DONE, outcome.conclusion_preview
-        assert outcome.conclusion_state is OutcomeState.SUCCEEDED
+        assert card.column is WorkColumn.NEEDS_YOU, outcome.conclusion_preview
+        assert outcome.conclusion_state is OutcomeState.FAILED

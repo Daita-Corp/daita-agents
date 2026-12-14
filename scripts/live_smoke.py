@@ -188,7 +188,7 @@ CASES: tuple[SmokeCase, ...] = (
     SmokeCase(
         "routines/denial",
         "tests/live/routines/test_scheduled_write.py::"
-        "test_live_denied_scheduled_write_is_reported_without_another_route",
+        "test_live_denied_scheduled_write_fails_without_another_route",
         {"DAITA_RUN_LIVE_SCHEDULED_WRITE": "1"},
         resource="postgres-large",
     ),
