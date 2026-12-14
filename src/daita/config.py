@@ -92,6 +92,26 @@ class PostgreSQLReadLimits:
 
 
 @dataclass(frozen=True, slots=True)
+class MySQLReadLimits:
+    """Runtime-only bounds for MySQL and MariaDB source reads."""
+
+    # The default for a read that sets no time of its own.
+    statement_timeout_seconds: float = 5.0
+
+    def __post_init__(self) -> None:
+        value = self.statement_timeout_seconds
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 < value <= 60
+        ):
+            raise ValueError(
+                "statement_timeout_seconds must be finite, positive and at most 60"
+            )
+
+
+@dataclass(frozen=True, slots=True)
 class AnalysisLimits:
     cell_seconds: float = 30.0
     cpu_seconds: float = 120.0
@@ -196,6 +216,7 @@ class AgentConfig:
     analysis_limits: AnalysisLimits = field(default_factory=AnalysisLimits)
     host_capacity: HostCapacityLimits = field(default_factory=HostCapacityLimits)
     postgresql_reads: PostgreSQLReadLimits = field(default_factory=PostgreSQLReadLimits)
+    mysql_reads: MySQLReadLimits = field(default_factory=MySQLReadLimits)
     admission_observations: bool = False
     # Additional source types; the built-in types are always registered.
     source_types: tuple[SourceType, ...] = ()
@@ -217,9 +238,12 @@ class AgentConfig:
             raise TypeError("host_capacity must be HostCapacityLimits")
         if not isinstance(self.postgresql_reads, PostgreSQLReadLimits):
             raise TypeError("postgresql_reads must be PostgreSQLReadLimits")
+        if not isinstance(self.mysql_reads, MySQLReadLimits):
+            raise TypeError("mysql_reads must be MySQLReadLimits")
         # Recheck nested limits too, so revalidating a config covers them.
         self.host_capacity.__post_init__()
         self.postgresql_reads.__post_init__()
+        self.mysql_reads.__post_init__()
         if type(self.admission_observations) is not bool:
             raise TypeError("admission_observations must be bool")
         if not isinstance(self.source_types, tuple) or any(
@@ -232,5 +256,6 @@ __all__ = [
     "AgentConfig",
     "AnalysisLimits",
     "HostCapacityLimits",
+    "MySQLReadLimits",
     "PostgreSQLReadLimits",
 ]

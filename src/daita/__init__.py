@@ -39,7 +39,12 @@ from .capabilities import (
     ToolTextTrust,
 )
 from .catalog import CatalogSummary
-from .config import AgentConfig, HostCapacityLimits, PostgreSQLReadLimits
+from .config import (
+    AgentConfig,
+    HostCapacityLimits,
+    MySQLReadLimits,
+    PostgreSQLReadLimits,
+)
 from .distribution import (
     ArtifactRequirement,
     ConversationInboxTarget,
@@ -141,6 +146,7 @@ __all__ = [
     "SourceType",
     "SourceTypeRegistry",
     "HostCapacityLimits",
+    "MySQLReadLimits",
     "PostgreSQLReadLimits",
     "AgentEvent",
     "AgentEventKind",

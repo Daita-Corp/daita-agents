@@ -255,7 +255,7 @@ Each type owns its settings, and shared code reads them without naming a type:
   admission capacity (PostgreSQL's comes from `postgresql_read_capacity`).
 - `limits(AgentConfig)`: the type's read limits; the composition hands the result
   to that type's backends as `SourceBackendContext.read_limits` (PostgreSQL's are
-  `AgentConfig.postgresql_reads`). Without a config the backends get `None` and
+  `AgentConfig.postgresql_reads`, MySQL's `AgentConfig.mysql_reads`). Without a config the backends get `None` and
   use their defaults.
 - `errors` (`SourceErrors`): person-facing guidance per error code (the TUI's
   refresh and check messages, `SOURCE_REFRESH_ERRORS`), short titles for failed

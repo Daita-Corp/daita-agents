@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import cast
 
+from ....config import AgentConfig, MySQLReadLimits
 from ...backends import SourceBackend
 from ...dialects import MYSQL
 from ...registry import (
@@ -17,15 +19,21 @@ from ...registry import (
 from .mysql import MYSQL_CONNECT_FORM, mysql_source_from_registration
 
 
+def _read_limits(config: AgentConfig) -> MySQLReadLimits:
+    return config.mysql_reads
+
+
 def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceBackend]:
     from ...relational import RelationalReadBackend
     from .mysql_query import MySQLEngine
     from .mysql_write import MySQLWriteBackend
 
+    limits = cast(MySQLReadLimits | None, context.read_limits) or MySQLReadLimits()
     reads = RelationalReadBackend(
         MySQLEngine(),
         context.store,
         context.secret_provider,
+        statement_timeout_seconds=limits.statement_timeout_seconds,
         deadline_reader=context.deadline_reader,
     )
     writes = MySQLWriteBackend(
@@ -58,6 +66,7 @@ SOURCE_TYPE = SourceType(
     create_backends=_backends,
     freshness=SourceFreshness(20.0, 900.0, 86_400.0),
     connect=MYSQL_CONNECT_FORM,
+    limits=_read_limits,
     errors=SourceErrors(
         guidance={
             "mysql_connect_failed": (

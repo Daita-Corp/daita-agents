@@ -639,6 +639,7 @@ def test_public_surface_is_focused():
         "SourceType",
         "SourceTypeRegistry",
         "HostCapacityLimits",
+        "MySQLReadLimits",
         "PostgreSQLReadLimits",
         "AgentEvent",
         "AgentEventKind",

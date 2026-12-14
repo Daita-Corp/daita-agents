@@ -45,6 +45,11 @@ def _codes(sql: str, *parameters: object) -> list[str]:
             "ON DUPLICATE KEY UPDATE name = VALUES(name)",
             "insert",
         ),
+        (
+            "INSERT INTO items (id, name) VALUES (1, 'a') AS incoming "
+            "ON DUPLICATE KEY UPDATE name = incoming.name",
+            "insert",
+        ),
         ("INSERT INTO items (id, name) SELECT id, name FROM other.items", "insert"),
     ),
 )

@@ -441,3 +441,49 @@ async def test_a_read_stops_at_the_run_deadline() -> None:
                 max_bytes=65_536,
             )
     assert raised.value.code == "mysql_query_timeout"
+
+
+async def test_a_read_with_no_time_of_its_own_uses_the_configured_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daita import AgentConfig, HostCapacityLimits, MySQLReadLimits
+    from daita.sources.registry import SourceBackendContext, SourceOperation
+
+    used: list[float] = []
+
+    @asynccontextmanager
+    async def session(self: Any, registration: Any, secrets: Any, timeout: float):
+        used.append(timeout)
+        async with _Engine(rows=1).session() as opened:
+            yield opened
+
+    monkeypatch.setattr(MySQLEngine, "session", session)
+    source_type = SourceTypeRegistry().require("mysql")
+    config = AgentConfig(mysql_reads=MySQLReadLimits(statement_timeout_seconds=30))
+    assert source_type.limits is not None
+    registration, scoped = _backend(_Engine(rows=1))
+    reads = source_type.create_backends(
+        SourceBackendContext(
+            store=scoped._sources,
+            catalog=None,  # type: ignore[arg-type]
+            secret_provider=EnvironmentSecretProvider(),
+            clock=lambda: datetime.now(UTC),
+            host_capacity=HostCapacityLimits(),
+            read_limits=source_type.limits(config),
+            deadline_reader=lambda: None,
+            observer=None,
+        )
+    )[SourceOperation.SQL_READ]
+    assert isinstance(reads, RelationalReadBackend)
+    await reads.execute_read(
+        agent_id="agent",
+        source_id=registration.id,
+        read=_read(registration),
+        max_rows=10,
+        max_bytes=65_536,
+    )
+    assert used == [30.0]
+    with pytest.raises(ValueError):
+        MySQLReadLimits(statement_timeout_seconds=0)
+    with pytest.raises(ValueError):
+        MySQLReadLimits(statement_timeout_seconds=61)

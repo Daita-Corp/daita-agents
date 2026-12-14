@@ -102,7 +102,11 @@ there and leaves the `ON DELETE` rule unknown.
 Every read runs on its own connection inside `START TRANSACTION READ ONLY`,
 with the session's `sql_mode` set explicitly, so quoting and backslashes never
 depend on the server's defaults. Its time limit is `max_execution_time` on
-MySQL and `max_statement_time` on MariaDB, plus a client deadline. One
+MySQL and `max_statement_time` on MariaDB, plus a client deadline, and no
+read outlasts its run. `data_query` sets the time from its run mode (5 seconds
+in a chat, 120 in a job or routine). A read that sets no time of its own, such
+as one from Python, uses `AgentConfig(mysql_reads=MySQLReadLimits(
+statement_timeout_seconds=...))`, 5 seconds by default and at most 60. One
 statement runs per call, and the driver refuses to send a second.
 
 ## Write access

@@ -1026,6 +1026,27 @@ async def test_the_card_says_how_far_the_write_is_verified_and_it_commits(
     assert await admin.fetchval(check) == expected
 
 
+async def test_a_mysql_upsert_may_name_its_incoming_rows(
+    writes: _Writes, admin: Any
+) -> None:
+    # MySQL 8 deprecates VALUES(col) for a row alias; MariaDB has no row alias.
+    if writes.engine != "mysql":
+        pytest.skip("Only MySQL names an upsert's incoming rows.")
+    data = _data(
+        await writes.call(
+            "INSERT INTO shop.items (id, name) VALUES (1, 'aliased'), (30, 'new') "
+            "AS incoming ON DUPLICATE KEY UPDATE name = incoming.name"
+        )
+    )
+    assert data["outcome"] == "committed"
+    assert (
+        await admin.fetchval(
+            "SELECT count(*) FROM shop.items WHERE name IN ('aliased', 'new')"
+        )
+        == 2
+    )
+
+
 @pytest.mark.parametrize(
     ("sql", "mysql"),
     (
