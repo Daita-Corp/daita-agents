@@ -644,6 +644,7 @@ what protects the user in its place.
 | `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL and MySQL are the writable types) |
 | `src/daita/sources/types/mysql/` | MySQL and MariaDB source type: reads through `sources/relational.py`, writes in `mysql_write.py` |
 | `src/daita/sources/relational.py` | shared read backend and `information_schema` discovery for SQL servers; only MySQL uses it so far |
+| `src/daita/sources/network.py` | the public-network-only check PostgreSQL and MySQL run before each connection |
 | `src/daita/sources/types/folder/` | folder source type: attached and session folders |
 | `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |
 | `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL, MySQL and DuckDB rules |

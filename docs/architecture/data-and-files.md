@@ -655,13 +655,13 @@ it:
   `required`. `build` turns settings, a display name and a credential reference
   into the type's source; `credential_label` names its one secret and
   `needs_credential` says when the settings need it.
-- `agent`: whether `source_connect` offers the type. HTTP and PostgreSQL do;
+- `agent`: whether `source_connect` offers the type. HTTP, PostgreSQL and MySQL do;
   folders and SQLite do not, because a person picks local paths.
 - `fields`: what a person sees for every setting (`SourceFormField`: title,
   help, placeholder, default, kind, `visible_when`, `editable_after_create`).
   The kinds are `text`, `path`, `secret`, `enum`, `list`, `number` and
   `boolean`. A field may be person-only: HTTP's `requests_per_minute` and
-  PostgreSQL's `public_network_only` are not in `settings`, so the model never
+  `public_network_only` (PostgreSQL and MySQL) are not in `settings`, so the model never
   sees them. One `secret` field describes the credential; it is never a
   setting, and settings that name it are refused (invariant 8). An `enum`
   field takes its options from its JSON schema.

@@ -295,7 +295,12 @@ Real-model checks on the stand-ins stay out of CI and need the same gate:
 only a read can give (`DAITA_RUN_LIVE_SOURCE_CONNECT=1`), and
 `tests/live/data/test_model_write_acceptance.py` runs its profiles on each
 server (`DAITA_RUN_POSTGRES_LIVE_LLM=1`; select a server with `-k mysql`,
-`-k mariadb` or `-k postgresql`).
+`-k mariadb` or `-k postgresql`). `tests/live/data/test_model_mysql_reads.py`
+asks read questions of each MySQL server: a join across two databases, a
+month grouping, a case-insensitive name match, a top three, a CSV export, a
+kept set that outlives a change and a join with files
+(`DAITA_RUN_LIVE_MYSQL_READS=1`). Each answer is checked against numbers the
+test computes; refused reads are recorded as properties, not failures.
 
 `tests/live/data/test_readable_metadata.py` checks on a real server that metadata
 SQL and the connection check show only what the connecting role can read. Enable it

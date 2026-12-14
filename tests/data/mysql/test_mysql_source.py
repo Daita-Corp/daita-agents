@@ -348,3 +348,96 @@ async def test_a_driver_failure_reaches_the_caller_as_its_category() -> None:
         )
     assert raised.value.code == "not_permitted"
     assert raised.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("addresses", "code"),
+    [
+        (
+            [(2, 1, 6, "", ("93.184.216.34", 3306)), (2, 1, 6, "", ("10.0.0.5", 3306))],
+            "mysql_network_disallowed",
+        ),
+        ([], "mysql_host_resolution_failed"),
+        ([(2, 1, 6, "", ("93.184.216.34", 3306))], "mysql_connect_failed"),
+    ],
+)
+async def test_a_public_only_source_connects_only_to_a_public_host(
+    monkeypatch: pytest.MonkeyPatch, addresses: list[Any], code: str
+) -> None:
+    from daita.sources.types.mysql import mysql
+
+    opened: list[str] = []
+
+    class _Connection:
+        def __init__(self, **kwargs: Any) -> None:
+            self.host = kwargs["host"]
+
+        async def _connect(self) -> None:
+            opened.append(self.host)
+            raise OSError("refused")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(mysql, "_connection_class", lambda: _Connection)
+    monkeypatch.setattr(
+        "daita.sources.network.socket.getaddrinfo", lambda *_a, **_k: addresses
+    )
+    source = MySQLSource(
+        host="db.example.test",
+        database="shop",
+        username="reader",
+        public_network_only=True,
+    )
+    registration = SourceRegistration.build(
+        agent_id="agent",
+        adapter_id="mysql",
+        native_identity="mysql:test",
+        display_name="Shop",
+        configuration=source.configuration(),
+        attached_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    rebuilt = mysql_source_from_registration(
+        registration, secret_provider=EnvironmentSecretProvider()
+    )
+    assert rebuilt.public_network_only
+    with pytest.raises(mysql.MySQLSourceError) as raised:
+        await mysql.connect(
+            rebuilt.configuration(), EnvironmentSecretProvider(), source_id="s"
+        )
+    assert raised.value.code == code
+    # Only a host resolving wholly to public addresses is dialled, by its name.
+    assert opened == (["db.example.test"] if code == "mysql_connect_failed" else [])
+
+
+async def test_a_read_stops_at_the_run_deadline() -> None:
+    import asyncio
+
+    class _Hanging(_Engine):
+        @asynccontextmanager
+        async def session(self, *args: Any) -> AsyncIterator[Any]:
+            class _Session:
+                async def read(self, sql: str, parameters: Any) -> Any:
+                    await asyncio.Event().wait()
+
+            yield _Session()
+
+    registration, backend = _backend(_Hanging(rows=0))
+    backend = RelationalReadBackend(
+        _Hanging(rows=0),
+        backend._sources,
+        EnvironmentSecretProvider(),
+        statement_timeout_seconds=120.0,
+        deadline_reader=lambda: asyncio.get_running_loop().time(),
+    )
+    # A generous guard: the read's own limit is 120 s, the run's has passed.
+    async with asyncio.timeout(60):
+        with pytest.raises(RelationalQueryError) as raised:
+            await backend.execute_read(
+                agent_id="agent",
+                source_id=registration.id,
+                read=_read(registration),
+                max_rows=10,
+                max_bytes=65_536,
+            )
+    assert raised.value.code == "mysql_query_timeout"

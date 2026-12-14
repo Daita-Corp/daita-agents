@@ -22,7 +22,12 @@ def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceB
     from .mysql_query import MySQLEngine
     from .mysql_write import MySQLWriteBackend
 
-    reads = RelationalReadBackend(MySQLEngine(), context.store, context.secret_provider)
+    reads = RelationalReadBackend(
+        MySQLEngine(),
+        context.store,
+        context.secret_provider,
+        deadline_reader=context.deadline_reader,
+    )
     writes = MySQLWriteBackend(
         context.store, context.secret_provider, clock=context.clock
     )

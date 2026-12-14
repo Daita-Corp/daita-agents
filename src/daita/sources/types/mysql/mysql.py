@@ -17,6 +17,7 @@ from ....security import SecretProvider, SecretReference, default_secret_provide
 from ...dialects.mysql import SYSTEM_SCHEMAS
 from ...discovery import DiscoveryAdapter
 from ...models import DiscoveryRequest, SourceHealth, SourceRegistration
+from ...network import private_destination
 from ...protocols import ResourceAdapterError
 from ...registry import (
     SourceChoice,
@@ -146,9 +147,11 @@ async def connect(
 
     password = await _password(configuration, secrets, source_id)
     context, tls_required = _ssl_context(_text(configuration, "ssl_mode"))
+    host, port = _text(configuration, "host"), _port(configuration)
+    public_only = _public_network_only(configuration)
     connection = _connection_class()(
-        host=_text(configuration, "host"),
-        port=_port(configuration),
+        host=host,
+        port=port,
         user=_text(configuration, "username"),
         password=password,
         db=_text(configuration, "database"),
@@ -165,8 +168,12 @@ async def connect(
     code = ""
     try:
         async with asyncio.timeout(_CONNECT_SECONDS):
-            await connection._connect()
-            await execute(connection, f"SET SESSION sql_mode = '{SQL_MODE}'")
+            refusal = await private_destination(host, port) if public_only else None
+            if refusal is not None:
+                code = f"mysql_{refusal}"
+            else:
+                await connection._connect()
+                await execute(connection, f"SET SESSION sql_mode = '{SQL_MODE}'")
     except asyncio.CancelledError:
         connection.close()
         raise
@@ -177,16 +184,29 @@ async def connect(
         code = "mysql_connect_failed"
     if code:
         connection.close()
-        raise MySQLSourceError(
-            code,
-            (
-                "The MySQL server offered no TLS, which the SSL mode requires."
-                if code == "mysql_tls_unavailable"
-                else "MySQL source could not be opened."
-            ),
-            source_id=source_id,
-        )
+        raise MySQLSourceError(code, _CONNECT_FAILURES[code], source_id=source_id)
     return connection
+
+
+_CONNECT_FAILURES = {
+    "mysql_tls_unavailable": (
+        "The MySQL server offered no TLS, which the SSL mode requires."
+    ),
+    "mysql_host_resolution_failed": "MySQL host could not be resolved.",
+    "mysql_network_disallowed": (
+        "MySQL host must resolve only to public network addresses."
+    ),
+    "mysql_connect_failed": "MySQL source could not be opened.",
+}
+
+
+def _public_network_only(configuration: Mapping[str, object]) -> bool:
+    value = configuration.get("public_network_only", False)
+    if not isinstance(value, bool):
+        raise MySQLSourceError(
+            "mysql_configuration_invalid", "MySQL source network policy is invalid."
+        )
+    return value
 
 
 async def execute(
@@ -576,6 +596,7 @@ class MySQLSource:
     port: int = 3306
     schemas: tuple[str, ...] = ()
     ssl_mode: str = "require"
+    public_network_only: bool = False
     name: str | None = None
     secret_provider: SecretProvider = field(
         default_factory=default_secret_provider, repr=False, compare=False
@@ -597,6 +618,8 @@ class MySQLSource:
             raise ValueError("port must be from 1 through 65535")
         if self.ssl_mode not in SSL_MODES:
             raise ValueError("ssl_mode is not supported")
+        if not isinstance(self.public_network_only, bool):
+            raise TypeError("public_network_only must be a boolean")
         if self.credential is not None and not isinstance(
             self.credential, SecretReference
         ):
@@ -625,6 +648,8 @@ class MySQLSource:
             "ssl_mode": self.ssl_mode,
             "username": self.username,
         }
+        if self.public_network_only:
+            configuration["public_network_only"] = True
         if self.credential is not None:
             configuration["credential_ref"] = self.credential.to_uri()
         return configuration
@@ -712,7 +737,8 @@ def mysql_source_from_registration(
 
     configuration = registration.configuration
     required = {"database", "host", "port", "schemas", "ssl_mode", "username"}
-    if not required <= set(configuration) <= required | {"credential_ref"}:
+    optional = {"credential_ref", "public_network_only"}
+    if not required <= set(configuration) <= required | optional:
         raise ValueError("MySQL source configuration is invalid")
     reference = configuration.get("credential_ref")
     try:
@@ -729,6 +755,7 @@ def mysql_source_from_registration(
             credential=None if reference is None else SecretReference.parse(reference),
             schemas=schemas,
             ssl_mode=_text(configuration, "ssl_mode"),
+            public_network_only=_public_network_only(configuration),
             name=registration.display_name,
             secret_provider=secret_provider,
         )
@@ -780,6 +807,7 @@ def _connect_mysql(
         credential=credential,
         schemas=tuple(cast(list[str], settings.get("schemas", ()))),
         ssl_mode=cast(str, settings.get("ssl_mode", "require")),
+        public_network_only=cast(bool, settings.get("public_network_only", False)),
         name=name,
         secret_provider=secrets,
     )
@@ -794,7 +822,7 @@ async def _test_mysql(
 
 
 def _mysql_settings(configuration: Mapping[str, object]) -> dict[str, object]:
-    return {
+    settings: dict[str, object] = {
         "host": _text(configuration, "host"),
         "port": _port(configuration),
         "database": _text(configuration, "database"),
@@ -802,6 +830,9 @@ def _mysql_settings(configuration: Mapping[str, object]) -> dict[str, object]:
         "schemas": list(_configuration_schemas(configuration)),
         "ssl_mode": _text(configuration, "ssl_mode"),
     }
+    if _public_network_only(configuration):
+        settings["public_network_only"] = True
+    return settings
 
 
 MAX_MYSQL_CONNECTION_URL_BYTES = 64 * 1_024
@@ -912,6 +943,12 @@ MYSQL_CONNECT_FORM = SourceConnectForm(
         ),
         "ssl_mode": SourceFormField(
             "SSL mode", SourceFieldKind.ENUM, default="require"
+        ),
+        "public_network_only": SourceFormField(
+            "Public network only",
+            SourceFieldKind.BOOLEAN,
+            help="Refuse a host that resolves to a private address.",
+            default=False,
         ),
     },
     shortcut=parse_mysql_url,

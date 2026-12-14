@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import math
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -465,6 +465,7 @@ class RelationalReadBackend:
         secret_provider: SecretProvider | None = None,
         *,
         statement_timeout_seconds: float = 5.0,
+        deadline_reader: Callable[[], float | None] | None = None,
     ) -> None:
         if not isinstance(sources, SourceReadScopeStore):
             raise TypeError("sources must implement SourceReadScopeStore")
@@ -474,6 +475,14 @@ class RelationalReadBackend:
         self._sources = sources
         self._secrets = default_secret_provider(secret_provider)
         self._statement_timeout = float(statement_timeout_seconds)
+        self._deadline_reader = deadline_reader
+
+    def _until(self, seconds: float) -> float:
+        """The loop time a step must end by: its own limit or the run's, sooner."""
+
+        deadline = asyncio.get_running_loop().time() + seconds
+        run = None if self._deadline_reader is None else self._deadline_reader()
+        return deadline if run is None else min(deadline, run)
 
     async def retire_source(self, agent_id: str, source_id: str) -> None:
         """Nothing is pooled, so nothing outlives a read."""
@@ -555,7 +564,7 @@ class RelationalReadBackend:
         rows: list[Mapping[str, object]] = []
         columns: tuple[str, ...] = ()
         try:
-            async with asyncio.timeout(timeout + 1.0):
+            async with asyncio.timeout_at(self._until(timeout + 1.0)):
                 async with self._engine.session(
                     registration, self._secrets, timeout
                 ) as session:
@@ -621,7 +630,7 @@ class RelationalReadBackend:
         columns: tuple[str, ...] = ()
         row_count = 0
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with asyncio.timeout_at(self._until(timeout_seconds)):
                 async with self._engine.session(
                     registration, self._secrets, timeout_seconds
                 ) as session:
@@ -705,7 +714,7 @@ class RelationalReadBackend:
             )
         failed = False
         try:
-            async with asyncio.timeout(LOOKUP_SECONDS + 1.0):
+            async with asyncio.timeout_at(self._until(LOOKUP_SECONDS + 1.0)):
                 async with self._engine.session(
                     registration, self._secrets, LOOKUP_SECONDS
                 ) as session:
@@ -766,7 +775,7 @@ class RelationalReadBackend:
         code = f"{self._engine.adapter_id}_probe_failed"
         try:
             registration, _ = await self._current_source(agent_id, source_id)
-            async with asyncio.timeout(LOOKUP_SECONDS + 1.0):
+            async with asyncio.timeout_at(self._until(LOOKUP_SECONDS + 1.0)):
                 async with self._engine.session(
                     registration, self._secrets, LOOKUP_SECONDS
                 ) as session:

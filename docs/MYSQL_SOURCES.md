@@ -154,3 +154,12 @@ PlanetScale, works as is. For a private CA, set `SSL_CERT_FILE` for the
 process that connects (for the background host, its own environment). With
 `require` or a verify mode, a server that offers no TLS is refused before
 any password or key is exchanged.
+
+## Public network only
+
+`public_network_only`, off by default, refuses a host that resolves to any
+private, loopback, link-local or other non-public address, as PostgreSQL's
+setting of the same name does. The host is resolved again before every
+connection, so a name that later points inside the network is refused then.
+Only a person sets it, in the form or with `daita attach … --set
+public_network_only=true`; the agent never sees it.
