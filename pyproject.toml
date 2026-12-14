@@ -54,7 +54,17 @@ analysis = [
     "matplotlib==3.11.2",
     "networkx==3.6.1",
 ]
+# Source drivers: each type's own extra, and "sources" for every one of them.
+mysql = [
+    "aiomysql[rsa]>=0.3.2,<0.4",
+    "PyMySQL>=1.1.1,<2",
+]
+sources = [
+    "daita-agents[mysql]",
+]
 dev = [
+    # Every source driver, so tests and type checks see each built-in type.
+    "daita-agents[sources]",
     "black>=26.1.0",
     "build>=1.2.2",
     "mypy>=1.15.0",

@@ -214,7 +214,7 @@ def test_every_built_in_type_declares_a_form_and_the_agent_offer_is_unchanged() 
     assert all(item.connect is not None for item in types)
     assert {
         item.adapter_id for item in types if item.connect and item.connect.agent
-    } == {"postgresql", "http"}
+    } == {"postgresql", "http", "mysql"}
 
 
 def test_a_pasted_postgresql_url_fills_the_form_and_keeps_the_password_apart() -> None:

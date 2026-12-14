@@ -510,9 +510,20 @@ Default production dependencies are `openai`, `anthropic`, `botocore`, `google-g
 `httpx2`, exact `mcp==2.2.0`, exact `duckdb==1.5.5`, and `openpyxl`, `pypdf` and
 `defusedxml` for reading workbooks and PDFs; `pyproject.toml` is the
 authoritative list. `dev` supplies test and quality tools; `analysis` supplies
-the pinned scientific runtime for native macOS ARM64 computation. Managed
-installation includes `analysis`; a source checkout uses
-`pip install -e '.[dev,analysis]'` to qualify that runtime.
+the pinned scientific runtime for native macOS ARM64 computation.
+
+Source drivers other than PostgreSQL's `asyncpg` and the folder and HTTP types'
+`duckdb` are extras, never core: each type has its own extra (`mysql`), and
+`sources` installs every one of them. A type declares its driver modules and
+extra in `SourceRequirements`. When the extra's driver is not installed, found
+with `importlib.util.find_spec` and nothing imported, the type stays known but
+unavailable: it offers no tools and takes no read capacity, the agent is not
+offered it in `source_connect`, and its stored sources are listed with the reason
+and the install command for this installation (installer repair, `pipx runpip`,
+or `pip install`).
+
+Managed installation includes `analysis` and `sources`; a source checkout uses
+`pip install -e '.[dev,analysis,sources]'` to qualify that runtime.
 
 All of these are imported lazily at the boundary that first needs them
 (invariant 11): provider SDKs at client construction, the MCP SDK and `httpx2`
@@ -630,10 +641,13 @@ what protects the user in its place.
 | `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
 | `src/daita/sources/backends.py`, `discovery.py` | backend protocol per operation; discovery adapter base and helpers |
 | `src/daita/sources/testing.py` | shipped conformance kit: `assert_source_type`, standard dataset, in-memory type |
-| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL is the only writable type) |
+| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL and MySQL are the writable types) |
+| `src/daita/sources/types/mysql/` | MySQL and MariaDB source type: reads through `sources/relational.py`, writes in `mysql_write.py` |
+| `src/daita/sources/relational.py` | shared read backend and `information_schema` discovery for SQL servers; only MySQL uses it so far |
+| `src/daita/sources/network.py` | the public-network-only check PostgreSQL and MySQL run before each connection |
 | `src/daita/sources/types/folder/` | folder source type: attached and session folders |
 | `src/daita/sources/types/http/` | HTTP API source type: declared endpoints fetched into a folder |
-| `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL and DuckDB rules |
+| `src/daita/sources/dialects/` | `SqlDialect` and the built-in SQLite, PostgreSQL, MySQL and DuckDB rules |
 | `src/daita/domains/data/sql/` | the read policy (`read_validation.py`) and SQL analysis; it reads every engine rule from the dialect |
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |

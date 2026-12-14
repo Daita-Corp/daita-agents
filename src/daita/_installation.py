@@ -28,6 +28,18 @@ def repair_guidance() -> str:
     )
 
 
+def extra_install_guidance(requirement: str) -> str:
+    """Say how this installation adds an optional extra, e.g. ``daita-agents[mysql]``."""
+
+    if _is_trusted_managed_runtime():
+        # The installer always installs every source driver; a missing one is damage.
+        return MANAGED_REPAIR_GUIDANCE
+    if (Path(sys.prefix) / "pipx_metadata.json").is_file():
+        # runpip keeps the installed version and every other extra.
+        return f"Install it with: pipx runpip daita-agents install '{requirement}'"
+    return f"Install it with: pip install '{requirement}'"
+
+
 def _is_trusted_managed_runtime(
     *,
     environ: Mapping[str, str] | None = None,

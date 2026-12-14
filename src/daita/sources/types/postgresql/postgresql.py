@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import math
 import re
-import socket
 from collections.abc import (
     Awaitable,
     Callable,
@@ -52,6 +50,7 @@ from ...models import (
     SourceHealth,
     SourceRegistration,
 )
+from ...network import private_destination
 from ...protocols import (
     ResourceAdapterError,
 )
@@ -1648,44 +1647,19 @@ async def _require_public_network_destination(
     source_id: str,
     error_type: type[PostgreSQLSourceError],
 ) -> None:
-    resolution_failed = False
-    try:
-        addresses = await asyncio.to_thread(
-            socket.getaddrinfo,
-            host,
-            port,
-            family=socket.AF_UNSPEC,
-            type=socket.SOCK_STREAM,
-            proto=socket.IPPROTO_TCP,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        resolution_failed = True
-        addresses = []
-    if resolution_failed or not addresses:
+    refusal = await private_destination(host, port)
+    if refusal == "host_resolution_failed":
         raise error_type(
             "postgresql_host_resolution_failed",
             "PostgreSQL host could not be resolved.",
             source_id=source_id,
         )
-    if any(not _is_public_ip(str(item[4][0])) for item in addresses):
+    if refusal is not None:
         raise error_type(
             "postgresql_network_disallowed",
             "PostgreSQL host must resolve only to public network addresses.",
             source_id=source_id,
         )
-
-
-def _is_public_ip(value: str) -> bool:
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    mapped = getattr(address, "ipv4_mapped", None)
-    if mapped is not None:
-        address = mapped
-    return address.is_global and not address.is_multicast
 
 
 async def prepare_for_cursor(connection: Any, sql: str, *, timeout: float) -> Any:

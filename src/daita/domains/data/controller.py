@@ -1349,8 +1349,8 @@ class DataCapabilityDomain:
         if adapter_id is None or adapter_id not in self._write_backends:
             raise CapabilityInputError(
                 "write_source_not_available",
-                "data_write works on PostgreSQL sources; this source cannot be "
-                "written.",
+                "data_write works on sources whose type supports writes; this "
+                "source cannot be written.",
                 {"source_id": source_id},
             )
         target = await self._catalog.admitted_model_sensitivity(

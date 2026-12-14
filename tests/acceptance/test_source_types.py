@@ -31,6 +31,7 @@ from daita.sources.backends import SourceBackend
 from daita.sources.registry import (
     SourceBackendContext,
     SourceOperation,
+    SourceRequirements,
     SourceType,
     SourceTypeRegistry,
 )
@@ -161,16 +162,16 @@ def test_a_host_without_local_files_omits_every_type_that_reads_them() -> None:
 
 
 def test_registry_rejects_a_type_with_an_unsupported_sql_dialect() -> None:
-    mysql = SourceType(
-        adapter_id="mysql",
-        label="MySQL",
+    oracle = SourceType(
+        adapter_id="oracle",
+        label="Oracle",
         from_registration=memory_from_registration,
-        sql_dialect="mysql",
+        sql_dialect="oracle",
         operations=frozenset({SourceOperation.SQL_READ}),
         create_backends=lambda context: {},
     )
-    with pytest.raises(ValueError, match="unsupported SQL dialect mysql"):
-        SourceTypeRegistry((mysql,))
+    with pytest.raises(ValueError, match="unsupported SQL dialect oracle"):
+        SourceTypeRegistry((oracle,))
 
 
 def test_a_dialect_name_and_its_object_name_the_same_rules() -> None:
@@ -482,5 +483,46 @@ async def test_unregistered_type_in_a_stored_home_degrades_without_breaking_sqli
         assert results["regions"].is_error
         error = results["regions"].output["error"]
         assert isinstance(error, Mapping) and error["code"] == "source_scope_violation"
+    finally:
+        await agent.close()
+
+
+@pytest.mark.acceptance
+async def test_a_type_whose_driver_extra_is_missing_lists_its_sources_with_the_fix(
+    tmp_path: Path,
+) -> None:
+    agent = await Agent.create(
+        "missing-driver",
+        root=tmp_path,
+        config=AgentConfig(source_types=(MEMORY_TYPE,)),
+        clock=lambda: NOW,
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        memory = await agent.attach(MemorySource("Regions"))
+    finally:
+        await agent.close()
+
+    missing = replace(
+        MEMORY_TYPE,
+        requires=SourceRequirements(("daita_missing_driver",), "daita-agents[missing]"),
+    )
+    registry = SourceTypeRegistry((missing,))
+    assert registry.get(MEMORY_TYPE.adapter_id) is None
+    assert MEMORY_TYPE.adapter_id in registry.unavailable()
+    reason = registry.unavailable_reason(MEMORY_TYPE.adapter_id)
+    assert reason is not None and "daita-agents[missing]" in reason
+
+    agent = await Agent.open(
+        "missing-driver",
+        root=tmp_path,
+        config=AgentConfig(source_types=(missing,)),
+        clock=lambda: NOW,
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        assert await agent.unavailable_sources() == (memory,)
+        with pytest.raises(AgentHomeError, match=r"daita-agents\[missing\]"):
+            await agent.refresh_source(memory.id)
     finally:
         await agent.close()

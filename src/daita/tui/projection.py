@@ -1066,6 +1066,17 @@ def approval_summary(arguments_text: str, capability_id: str) -> str:
                 "WARNING: foreign keys cascade from this table and are not previewed: "
                 + json.dumps(preview.get("cascades"), ensure_ascii=True)
             )
+        # A source that cannot see every trigger or cascade says so without names.
+        if "triggers_not_previewed" in warnings and not preview.get("triggers"):
+            lines.append(
+                "WARNING: this account cannot see this table's triggers; any that "
+                "exist will fire and are not previewed."
+            )
+        if "cascades_not_previewed" in warnings and not preview.get("cascades"):
+            lines.append(
+                "WARNING: foreign keys in tables this account cannot see may cascade "
+                "from this change and are not previewed."
+            )
         lines.append(
             "Check that these are the intended entities and values. Samples are not a complete inventory or proof of business meaning. Approval permits this exact operation once; changed state is rechecked before execution."
         )

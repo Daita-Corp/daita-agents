@@ -201,14 +201,14 @@ CASES: tuple[SmokeCase, ...] = (
     SmokeCase(
         "data/write_release",
         "tests/live/data/test_model_write_acceptance.py::"
-        f"test_live_mixed_upsert_and_repeat[{_MODEL}-0]",
+        f"test_live_mixed_upsert_and_repeat[postgresql-{_MODEL}-0]",
         _POSTGRES,
         resource="postgres-large",
     ),
     SmokeCase(
         "data/drift_during_approval",
         "tests/live/data/test_model_write_acceptance.py::"
-        f"test_live_drift_during_approval_does_not_reapply[{_MODEL}-0]",
+        f"test_live_drift_during_approval_does_not_reapply[postgresql-{_MODEL}-0]",
         {**_POSTGRES, "DAITA_POSTGRES_LIVE_PROFILE": "user_flow"},
         resource="postgres-large",
     ),

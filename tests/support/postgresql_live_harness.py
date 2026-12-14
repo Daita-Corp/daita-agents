@@ -98,12 +98,12 @@ def evaluation_profile():
     return profile
 
 
-def live_secret_provider():
+def live_secret_provider(fixture_secrets=None):
     """Resolve fixture secrets, adding the test keychain only for subscriptions."""
 
     providers: list[SecretProvider] = [
         EnvironmentSecretProvider(),
-        WriteTesterSecrets(),
+        fixture_secrets or WriteTesterSecrets(),
     ]
     if subscription_billing():
         providers.insert(0, live_keychain())
@@ -283,7 +283,7 @@ class Evaluation:
             root=self.db.root,
             config=self.config,
             workspace=workspace_for(self.db.root),
-            secret_provider=live_secret_provider(),
+            secret_provider=live_secret_provider(self.db.secrets),
             approval_handler=self.approve,
             clock=lambda: self.clock,
         )

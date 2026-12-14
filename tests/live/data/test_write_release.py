@@ -1,14 +1,17 @@
-"""Opt-in release checks against the existing disposable postgres-large fixture.
+"""Opt-in release checks against disposable servers: postgres-large, MySQL, MariaDB.
 
-Real Agent, catalog discovery, permissions, runtime, SQL, asyncpg, PostgreSQL
+Real Agent, catalog discovery, permissions, runtime, SQL, drivers, server
 transactions and SQLite receipts; scripted model only. Never starts Docker.
+PostgreSQL runs with ``DAITA_RUN_POSTGRES_WRITE_RELEASE=1``; MySQL and MariaDB
+with ``DAITA_RUN_MYSQL_FIXTURE=1`` and ``tests/fixtures/mysql/compose.yaml``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from pathlib import Path
 from time import monotonic
 from typing import Any, cast
 
@@ -17,11 +20,10 @@ import pytest
 from daita import ApprovalDecision
 from daita.capabilities import EffectOutcome
 from daita.storage.sqlite_records import EffectResolutionDecision
+from tests.support import mysql_live
 from tests.support.postgresql_live import (
-    _ROLE,
     _TABLE,
     Fixture,
-    batch_upsert,
     row,
 )
 
@@ -29,11 +31,27 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.acceptance,
     pytest.mark.requires_db,
-    pytest.mark.skipif(
-        os.environ.get("DAITA_RUN_POSTGRES_WRITE_RELEASE") != "1",
-        reason="set DAITA_RUN_POSTGRES_WRITE_RELEASE=1 for the disposable postgres-large fixture",
-    ),
 ]
+
+
+@pytest.fixture(params=["postgresql", *sorted(mysql_live.SERVERS)])
+async def database(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Fixture]:
+    """Each server runs only when its disposable fixture is enabled."""
+
+    if (
+        request.param == "postgresql"
+        and os.environ.get("DAITA_RUN_POSTGRES_WRITE_RELEASE") != "1"
+    ):
+        pytest.skip(
+            "set DAITA_RUN_POSTGRES_WRITE_RELEASE=1 for the disposable "
+            "postgres-large fixture"
+        )
+    async with mysql_live.server_database(
+        request.param, tmp_path, monkeypatch
+    ) as fixture:
+        yield fixture
 
 
 def _counts(database: Fixture) -> tuple[object, object, object]:
@@ -45,19 +63,7 @@ def _counts(database: Fixture) -> tuple[object, object, object]:
 async def test_fixture_role_is_restricted_and_cannot_delete_or_create(
     database: Fixture,
 ) -> None:
-    facts = await database.admin.fetchrow(
-        "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls "
-        "FROM pg_roles WHERE rolname = $1",
-        _ROLE,
-    )
-    assert facts is not None and not any(facts.values())
-    for privilege in ("DELETE", "TRUNCATE", "TRIGGER", "REFERENCES"):
-        assert not await database.admin.fetchval(
-            "SELECT has_table_privilege($1, $2, $3)", _ROLE, _TABLE, privilege
-        )
-    assert not await database.admin.fetchval(
-        "SELECT has_schema_privilege($1, 'write_acceptance', 'CREATE')", _ROLE
-    )
+    assert await database.server.role_is_restricted(database.admin)
 
 
 async def test_mixed_upsert_has_an_exact_receipt_and_a_repeat_updates_again(
@@ -182,7 +188,9 @@ async def test_change_during_exact_approval_prevents_mutation(
                 f"ALTER TABLE {_TABLE} ADD COLUMN release_drift text"
             )
         elif change == "database_permission":
-            await database.admin.execute(f"REVOKE UPDATE ON {_TABLE} FROM {_ROLE}")
+            await database.admin.execute(
+                f"REVOKE UPDATE ON {_TABLE} FROM {database.server.role}"
+            )
 
     database.approval_hook = change_after_preview
     await database.run()
@@ -232,20 +240,23 @@ async def test_second_insert_unique_violation_rolls_back_entire_batch(
         ]
     database.upsert(rows)
     await database.run()
-    receipt = await database.receipt(EffectOutcome.NOT_APPLIED)
-    assert receipt.payload is not None
-    assert receipt.payload["normalized_error_code"] == "write_constraint_violation"
-    assert receipt.payload["affected_rows"] == 0
-    # The one statement raised, so nothing was reported as written.
-    assert database.probe.mutations == 0 and database.probe.commit_attempts == 0
+    # PostgreSQL's statement raises. MySQL's upsert matches any unique key: a
+    # repeated key comes out unlike the preview and Daita rolls back, and a key
+    # taken during approval changes the previewed rows, refused before dispatch.
+    code, mutations = database.server.batch_outcomes[collision]
+    if code:
+        receipt = await database.receipt(EffectOutcome.NOT_APPLIED)
+        assert receipt.payload is not None
+        assert receipt.payload["normalized_error_code"] == code
+        assert receipt.payload["affected_rows"] == 0
+    else:
+        error = database.model.results["write"].output["error"]
+        assert isinstance(error, Mapping) and error["code"] == "state_changed"
+        assert not await database.agent.list_effects()
+    assert database.probe.mutations == mutations
+    assert database.probe.commit_attempts == 0
     assert await database.rows() == expected_rows
-    # Sequences are intentionally not a rollback guarantee.
-    assert (
-        await database.admin.fetchval(
-            "SELECT last_value FROM write_acceptance.companies_id_seq"
-        )
-        >= 2
-    )
+    assert await database.server.identity_advanced(database.admin)
 
 
 @pytest.mark.parametrize("operation", ["update", "upsert"])
@@ -289,13 +300,7 @@ async def test_invalid_batch_is_rejected_before_native_dispatch(
     if invalid == "row_limit":
         database.upsert([row(f"row-{i}.test") for i in range(3)])
     elif invalid == "identity":
-        database.model.configure(
-            {
-                "source_id": database.source_id,
-                "sql": f"INSERT INTO {_TABLE} (id, domain) VALUES ($1, $2)",
-                "parameters": [42, "new.test"],
-            }
-        )
+        database.model.configure(database.server.insert_identity(database.source_id))
     else:
         database.upsert([row()])
     # Some invalid scopes reject toolbox load; still submit the exact preview
@@ -325,7 +330,12 @@ async def test_a_batch_only_the_server_can_refuse_rolls_back_whole(
     assert database.model.results["write"].is_error
     receipt = await database.receipt(EffectOutcome.NOT_APPLIED)
     assert receipt.payload is not None and receipt.payload["affected_rows"] == 0
-    assert database.probe.mutations == 0 and not await database.rows()
+    # A NULL key fails on every server; a repeated key fails only PostgreSQL's
+    # statement, while MySQL's upsert updates its own new row and Daita rolls back.
+    mutations = (
+        database.server.batch_outcomes[invalid][1] if invalid == "duplicate_key" else 0
+    )
+    assert database.probe.mutations == mutations and not await database.rows()
 
 
 @pytest.mark.parametrize("operation", ["update", "upsert"])
@@ -355,15 +365,7 @@ async def test_revoked_daita_permission_stays_revoked_after_reopen(
 
 async def _wait_for_lock(database: Fixture) -> None:
     async with asyncio.timeout(10):
-        while True:
-            if database.probe.write_pid is not None:
-                await database.admin.execute("SELECT pg_stat_clear_snapshot()")
-                waiting = await database.admin.fetchval(
-                    "SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1",
-                    database.probe.write_pid,
-                )
-                if waiting:
-                    return
+        while not await database.server.lock_waiting(database.admin, database.probe):
             await asyncio.sleep(0.01)
 
 
@@ -375,15 +377,9 @@ async def test_real_lock_timeout_is_bounded_and_does_not_mutate(
     await database.seed()
     before = await database.rows()
     database.update() if operation == "update" else database.upsert([row()])
-    transaction = database.admin.transaction()
-    await transaction.start()
-    # Blocks the brief table lock PostgreSQL takes to plan a write.
-    await database.admin.execute(f"LOCK TABLE {_TABLE} IN SHARE MODE")
     started = monotonic()
-    try:
+    async with database.server.table_lock(database.admin):
         await database.run()
-    finally:
-        await transaction.rollback()
     preview = database.model.results["preview"]
     assert preview.is_error
     assert cast(Mapping[str, Any], preview.output["error"])["code"] == (
@@ -550,7 +546,7 @@ async def test_bounded_batch_size_records_real_transaction_duration(
         confirmation_fingerprint=preview.confirmation_fingerprint,
     )
     database.model.configure(
-        batch_upsert(
+        database.server.upsert(
             database.source_id,
             "write_acceptance.cells",
             ["k", "v"],
@@ -573,7 +569,8 @@ async def test_bounded_batch_size_records_real_transaction_duration(
     record_property("batch_rows", count)
     record_property("scripted_agent_wall_seconds", round(elapsed, 6))
     record_property(
-        "postgresql_version", await database.admin.fetchval("SHOW server_version")
+        f"{database.server.engine}_version",
+        await database.server.version(database.admin),
     )
 
 

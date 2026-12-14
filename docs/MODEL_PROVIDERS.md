@@ -188,6 +188,10 @@ in a job or routine, from `run_modes.MODE_POLICIES`). These settings are
 runtime-only and apply through create, open and from-storage. Drain and reopen to
 change them. They grant no source, resource, effect or scheduled authority.
 
+MySQL and MariaDB reads take the same default from
+`AgentConfig(mysql_reads=MySQLReadLimits(statement_timeout_seconds=5))`, at most
+60 seconds and runtime-only like PostgreSQL's; they have no pool.
+
 The default backend owns lazy asyncpg pools and closes them after host work drains,
 before credentials and state close. Every operation has a fresh read-only
 repeatable-read transaction, transaction-local search path/timeout and full live

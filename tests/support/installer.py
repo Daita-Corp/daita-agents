@@ -342,8 +342,9 @@ def _fake_uv_source() -> str:
             raise SystemExit(0)
 
         if args[:2] == ["tool", "install"]:
-            install_analysis = args[-1].endswith("[analysis]")
-            wheel = Path(args[-1].removesuffix("[analysis]"))
+            wheel_argument, _, extras = args[-1].partition("[")
+            install_analysis = "analysis" in extras.rstrip("]").split(",")
+            wheel = Path(wheel_argument)
             tool = Path(os.environ["UV_TOOL_DIR"]) / "daita-agents"
             venv.EnvBuilder(with_pip=True, system_site_packages=True).create(tool)
             python = tool / "bin" / "python"

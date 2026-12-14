@@ -10,6 +10,7 @@ import pytest
 from daita import Agent
 from daita.security import EmptySecretProvider, SecretReference
 from daita.security.secrets import CredentialSession
+from daita.sources.network import is_public_ip
 from daita.sources.types.postgresql import postgresql
 from daita.sources.types.postgresql.postgresql import (
     PostgreSQLProbeResult,
@@ -306,7 +307,7 @@ async def test_public_only_postgresql_probe_rejects_private_or_mixed_dns(
         "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
     )
     monkeypatch.setattr(
-        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
+        "daita.sources.network.socket.getaddrinfo",
         lambda *_args, **_kwargs: [
             (2, 1, 6, "", ("93.184.216.34", 5432)),
             (2, 1, 6, "", ("127.0.0.1", 5432)),
@@ -328,7 +329,7 @@ async def test_public_only_postgresql_probe_connects_after_public_dns_validation
         "daita.sources.types.postgresql.postgresql._load_asyncpg", lambda: driver
     )
     monkeypatch.setattr(
-        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
+        "daita.sources.network.socket.getaddrinfo",
         lambda *_args, **_kwargs: [
             (2, 1, 6, "", ("93.184.216.34", 5432)),
             (10, 1, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", 5432, 0, 0)),
@@ -361,7 +362,7 @@ async def test_public_only_postgresql_probe_connects_after_public_dns_validation
     ],
 )
 def test_public_network_policy_rejects_non_global_ipv4_and_ipv6(address: str):
-    assert postgresql._is_public_ip(address) is False
+    assert is_public_ip(address) is False
 
 
 @pytest.mark.parametrize(
@@ -369,7 +370,7 @@ def test_public_network_policy_rejects_non_global_ipv4_and_ipv6(address: str):
     ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"],
 )
 def test_public_network_policy_accepts_global_unicast_addresses(address: str):
-    assert postgresql._is_public_ip(address) is True
+    assert is_public_ip(address) is True
 
 
 async def test_postgresql_dns_and_connect_share_one_eight_second_budget(
@@ -388,7 +389,7 @@ async def test_postgresql_dns_and_connect_share_one_eight_second_budget(
         "daita.sources.types.postgresql.postgresql._CONNECT_TIMEOUT_SECONDS", 0.01
     )
     monkeypatch.setattr(
-        "daita.sources.types.postgresql.postgresql.socket.getaddrinfo",
+        "daita.sources.network.socket.getaddrinfo",
         lambda *_args, **_kwargs: [(2, 1, 6, "", ("93.184.216.34", 5432))],
     )
 

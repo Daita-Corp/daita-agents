@@ -224,7 +224,10 @@ def build_parser() -> argparse.ArgumentParser:
     attach.add_argument("name")
     attach.add_argument(
         "kind",
-        choices=tuple(item.adapter_id for item in SourceTypeRegistry().types()),
+        choices=(
+            *(item.adapter_id for item in SourceTypeRegistry().types()),
+            *SourceTypeRegistry().unavailable(),
+        ),
     )
     attach.add_argument(
         "path", type=Path, nargs="?", help="fills the type's one path setting"
@@ -1717,7 +1720,9 @@ async def _execute(args: argparse.Namespace) -> object:
                 )
             )
         listing = []
+        registry = SourceTypeRegistry()
         for item in await agent.list_sources():
+            unavailable = registry.unavailable_reason(item.adapter_id)
             catalog = await agent.catalog_status(item.id) if item.active else None
             listing.append(
                 {
@@ -1733,6 +1738,7 @@ async def _execute(args: argparse.Namespace) -> object:
                     ),
                     "described": None if catalog is None else catalog.described,
                     "total": None if catalog is None else catalog.resources,
+                    "unavailable": unavailable,
                 }
             )
         return listing
@@ -1812,7 +1818,10 @@ def _source_from_attach_args(
 ) -> tuple[str, dict[str, object], SecretReference | None]:
     """The source type, its form settings and credential, from attach flags."""
 
-    source_type = SourceTypeRegistry().get(args.kind)
+    registry = SourceTypeRegistry()
+    if (unavailable := registry.unavailable_reason(args.kind)) is not None:
+        raise ValueError(unavailable)
+    source_type = registry.get(args.kind)
     form = None if source_type is None else source_type.connect
     if form is None:
         raise ValueError(f"attach {args.kind} has no command-line form")

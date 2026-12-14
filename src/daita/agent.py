@@ -94,7 +94,7 @@ from .sources.types.postgresql.postgresql import (
     postgresql_probe_result,
 )
 from .sources.types.postgresql.postgresql_query import PostgreSQLReadDiagnostics
-from .sources.types.postgresql.postgresql_write import RelationalWriteReadiness
+from .sources.write_readiness import RelationalWriteReadiness
 from .storage.advisory import AdvisoryStorage
 from .storage.protocols import StateStore
 from .storage.sqlite_records import (
