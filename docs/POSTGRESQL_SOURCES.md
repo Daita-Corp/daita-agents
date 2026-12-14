@@ -63,9 +63,11 @@ read, usually `public`.
 Both work. The pooled endpoint is PgBouncer in transaction mode with
 prepared-statement tracking; Daita does not rely on that tracking either way.
 
-Neon's connection strings often end in `&channel_binding=require`. The
-connect form refuses URL parameters other than `sslmode`, so delete
-`&channel_binding=require` before pasting, or give the settings one by one.
+Neon's connection strings often end in `&channel_binding=require`, and they
+paste as they are. Daita's PostgreSQL driver does not support channel binding,
+so the connection uses the URL's SSL mode without it, and the notice after
+attaching says so. For protection against an impostor server, use
+`verify-full` with a CA file holding the CA that signs Neon's certificates (see [SSL modes](#ssl-modes)).
 
 ## Attach a database
 
