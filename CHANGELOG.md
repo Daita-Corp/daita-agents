@@ -1,5 +1,73 @@
 # Changelog
 
+## 1.3.8 (unreleased)
+
+Home revision unchanged (4). No home is migrated, and stored records keep
+their format. A home with a MySQL source still opens in 1.3.7: it runs
+normally, but its agent doesn't see the MySQL source until the home is opened
+with 1.3.8 again.
+
+- **MySQL and MariaDB sources.** A new `mysql` source type reads MySQL 8 and
+  MariaDB databases, including other databases on the same server listed
+  under `schemas`, and hosted MySQL services use it too. With permissions you
+  grant it writes through `data_write`, with the same preview, approval,
+  locked apply and verified counts as PostgreSQL. Attach it from
+  `/source add`, `daita attach … mysql`, `Agent.attach(MySQLSource(…))`, or
+  by asking the agent: `source_connect` now offers MySQL. `data_write` and
+  its preview no longer name an engine. `ssl_mode` defaults to `require`, and a
+  server that offers no TLS is refused before the password is sent. The
+  person-only setting
+  `public_network_only` refuses a host that resolves to a private address,
+  as it does for PostgreSQL. Agent reads use the run mode's time limit and
+  stop at the run's deadline; `AgentConfig.mysql_reads`
+  (`MySQLReadLimits`) sets the default for other reads. The driver
+  (aiomysql and PyMySQL) is the optional `daita-agents[mysql]` extra, and
+  `daita-agents[sources]` installs every source driver. The managed
+  installer installs them all; with pip or pipx, a MySQL source without the
+  driver says so and gives the install command. See
+  [MySQL sources](docs/MYSQL_SOURCES.md).
+- **Hosted PostgreSQL behind transaction poolers.** PostgreSQL sources now
+  work through transaction poolers that don't track prepared statements
+  (Supabase's shared pooler, PgBouncer with `max_prepared_statements = 0`).
+  Before, discovery could fail with `prepared statement "__asyncpg_stmt_N__"
+  already exists`, and concurrent clients could bind each other's
+  statements. Discovery also works for roles whose service revoked the
+  `pg_stat_*` views. The schema picker skips a schema whose name Daita
+  can't attach instead of failing. Neon connection strings ending in
+  `&channel_binding=require` now paste as they are; the driver can't do
+  channel binding, so the connection uses the URL's SSL mode and the notice
+  after attaching says so. [PostgreSQL sources](docs/POSTGRESQL_SOURCES.md)
+  now covers Supabase, Neon, RDS/Aurora, Cloud SQL, AlloyDB and Timescale,
+  which have not been tested live.
+- **One connect form per source type.** The terminal app's add and edit
+  screens and `daita attach` are now built from each type's connect form,
+  so every type gets the same fields, checks and paste-a-connection-string
+  box where it has one. `daita attach --help` lists every setting, given as
+  `--set KEY=VALUE`; the existing flags still work. `Agent` and the host
+  client gain one generic API: `connect_source`, `test_source`,
+  `edit_source_settings` and `replace_source_credential`.
+- **`env:` credential references work for sources.** A source attached with
+  `--password-env`, `--credential-env` or an `env:` reference failed with
+  "credential resolution failed", with or without the host. The variable is
+  now read each time the source connects.
+- **Fixes.**
+  - Editing a folder or HTTP source in the terminal app closed the app; it
+    now explains that the source can't be edited there.
+  - `daita attach <agent> sqlite <path> --source-name X` ignored the name.
+  - Detaching an HTTP source could leave its API key in the keychain when
+    deleting its folder failed.
+  - Failed tool cards in the terminal app showed only "Tool execution
+    failed" instead of the error and its message, and table previews showed
+    no rows.
+  - An ended job's or routine occurrence's scratchpad could be left behind
+    when the agent closed during its removal.
+- **For library users.** Source types move to `daita.sources`
+  (`daita.sources.types.<name>`); every `daita.*` export and the names
+  `daita.adapters` exported still import. `SourceOperation.PROFILE`, which
+  nothing used, is removed. `daita.sources.testing` ships a conformance kit,
+  `assert_source_type`, for checking a source type against the contract of
+  every operation it declares.
+
 ## 1.3.7 (2026-12-08)
 
 Home revision unchanged (4). No home is migrated by this release. A home where
