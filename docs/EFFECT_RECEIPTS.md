@@ -14,16 +14,17 @@ where the file went, its hash, and whether its outcome is uncertain. An
 uncertain save is reported to the run and does not hold a job, pause a routine
 or block other actions; open the folder to see what happened.
 
-Every effect is approved by a person at the time, in a chat or a job's main
-run. Approve, and the receipt is reserved and the action dispatched once; deny,
-and the run continues with the refusal and nothing is written. A job card
-nobody answers within 10 minutes ends the run, and the job shows as *Needs
-you*. A run nobody can answer for refuses the effect at once with
-`approval_unavailable` and opens no card: a one-shot run (`daita run`, or
-`Agent.run` without an approval handler) or a job sub-run continues with the
+Every effect is approved by a person at the time, in a chat, a job's main run
+or a routine's run. Approve, and the receipt is reserved and the action
+dispatched once; deny, and nothing is written: a chat or job run continues with
+the refusal, and a routine run ends and its occurrence fails. A card nobody
+answers within 10 minutes ends the run: the job shows as *Needs you*, and the
+routine occurrence fails. A run nobody can answer for refuses the effect at once
+with `approval_unavailable` and opens no card: a one-shot run (`daita run`, or
+`Agent.run` without an approval handler) or a sub-run continues with the
 refusal; a job run with no approval handler ends and the job shows as *Needs
-you*; a routine occurrence ends as failed, and repeated refusals pause the
-routine.
+you*; a routine run with no approval handler ends as failed. Repeated failed
+occurrences pause the routine.
 
 `SUCCEEDED / ADAPTER_VERIFIED` records native transaction evidence.
 `SUCCEEDED / SERVER_REPORTED` means the remote tool invocation returned normally;

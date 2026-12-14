@@ -210,22 +210,31 @@ time slot is due. Fixed code defaults, with no options:
   wait does not count against its time. A routine has no sensitivity ceiling of
   its own; its prompt counts as internal;
 - a recurring routine runs until paused or disabled, and pauses as Needs you
-  after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, refused approvals
-  included; resuming clears the count;
+  after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, denied, unanswered
+  and refused approvals included; resuming clears the count;
 - a one-time routine ends after it runs.
 
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
 computer files, and creating, changing or running routines and jobs). Reads
-just run; a write or external action is refused at once (`approval_unavailable`)
-and the occurrence fails, because nobody can answer while it runs and grants
-at creation (invariant 5) are stored only from home revision 5. An uncertain receipt from an earlier
-version pauses the routine until a person resolves it.
+just run; a write or external action asks a person at the time, as a job's main
+run does: the card names the routine, a desktop notification goes out when no
+client watches, and the run's clock stops while it is open. Denied, or
+unanswered within 10 minutes, nothing is written and the run ends
+(`approval_denied`, `approval_unanswered`), failing the occurrence. With no
+approval handler (library mode without one) the write is refused at once
+(`approval_unavailable`) and the occurrence fails. The occurrence's claim lease
+only guards claim to bind: once its run is bound, recovery never rebinds or
+reruns it, so a long card cannot cause a second run, and the routine stays
+active, so its next slot skips rather than overlapping. Grants at creation
+(invariant 5) are stored only from home revision 5. An uncertain receipt
+pauses the routine until a person resolves it.
 
 A scheduled run may `delegate`. Its sub-runs are `SCHEDULED_ROUTINE` runs with a
 code-owned sub-run instruction, inside the occurrence's deadline and scratchpad
-area, refusing approvals like the main run. Their delegation lives only in the
+area, refusing approvals at once as a job's sub-runs do (the routine's sub-run
+rule in `run_modes.MODE_POLICIES`); the main run can ask instead. Their delegation lives only in the
 supervisor's memory; each sub-run's conversation id is
 `routine_subrun_conversation(occurrence_id, delegation_id)`, and settlement
 charges the occurrence every run in that conversation prefix (measured usage,

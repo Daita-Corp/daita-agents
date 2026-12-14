@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -35,7 +36,14 @@ from daita.llm.models import (
     ToolCall,
 )
 from daita.llm.pricing import CostEstimate
-from daita.loop import AgentLoop, LoopLimits
+from daita.loop import (
+    AgentLoop,
+    LoopLimits,
+    RunCancellationToken,
+    RunSession,
+    RunSessionOptions,
+    RunSessionWriter,
+)
 from daita.routines.models import (
     IntervalSchedule,
     RoutineIntent,
@@ -44,6 +52,7 @@ from daita.routines.models import (
 )
 from daita.routines.owner import RoutineOwner
 from daita.routines.supervisor import RoutineSupervisor
+from daita.run_modes import MODE_POLICIES, RunMode
 from tests.capabilities._effect_contract_support import _capability
 from tests.capabilities._effect_receipt_support import STARTED_AT, _store
 from tests.capabilities._effect_runtime_support import _EffectExecutor
@@ -53,14 +62,7 @@ from tests.support.capability_runtime import (
     machine_scope_builder,
     presentation_metadata,
 )
-from tests.support.run_modes import let_machine_runs_ask
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
-
-
-@pytest.fixture(autouse=True)
-def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Machine-run effects through an approval; see let_machine_runs_ask.
-    let_machine_runs_ask(monkeypatch)
 
 
 class _Context:
@@ -131,6 +133,7 @@ async def _assignment(
     read_only=False,
     through_tool=False,
     approvals=None,
+    approval_seconds=0.0,
     document=False,
     after_run=None,
     clock=None,
@@ -326,6 +329,7 @@ async def _assignment(
     async def approve(request):
         if approvals is not None:
             approvals.append(request)
+        await asyncio.sleep(approval_seconds)  # a person reading the card
         return ApprovalDecision.APPROVE
 
     runtime = CapabilityRuntime(
@@ -393,7 +397,16 @@ async def _assignment(
     )
 
     async def execute_run(occurrence, run):
-        prepared = await loop.prepare(run)
+        # As the host runs a routine: in a session, so a card stops its clock.
+        session = RunSession(
+            run=run,
+            writer=RunSessionWriter(store, run, bind_predecessor=False),
+            absolute_deadline=asyncio.get_running_loop().time()
+            + MODE_POLICIES[run.mode].wall_seconds(limits.max_wall_time_seconds),
+            cancellation=RunCancellationToken(),
+            options=RunSessionOptions(requester=intent.title),
+        )
+        prepared = await loop.prepare(session)
         assert run.execution_scope is not None
         bound = await store.bind_routine_occurrence_run(
             "agent-effect",
@@ -404,7 +417,7 @@ async def _assignment(
             bound_at=clock(),
         )
         assert bound is not None
-        result = await loop.run(run, prepared=prepared)
+        result = await loop.run(session.with_prepared(prepared))
         if after_run is not None:
             await after_run(store, run, result)
         return result
@@ -442,13 +455,20 @@ async def _assignment(
     "basis", (EffectEvidenceBasis.ADAPTER_VERIFIED, EffectEvidenceBasis.SERVER_REPORTED)
 )
 async def test_routine_effect_asks_at_the_time_and_records_one_authenticated_receipt(
-    tmp_path, basis
+    tmp_path, basis, monkeypatch
 ):
     from daita.capabilities import ApprovalRequest
 
+    # The card stays open past the run's whole time limit, which it never uses.
+    routine = MODE_POLICIES[RunMode.ROUTINE]
+    monkeypatch.setitem(
+        MODE_POLICIES, RunMode.ROUTINE, replace(routine, run_seconds=0.5)
+    )
     approvals: list[ApprovalRequest] = []
     store, owner, runtime, executor, model, inspection, proposal, supervisor = (
-        await _assignment(tmp_path, basis=basis, approvals=approvals)
+        await _assignment(
+            tmp_path, basis=basis, approvals=approvals, approval_seconds=0.7
+        )
     )
     try:
         assert [item.capability_id for item in approvals] == ["test.action"]

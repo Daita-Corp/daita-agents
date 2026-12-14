@@ -572,9 +572,9 @@ foreign key, the card warns without names (`triggers_not_previewed`,
 stay as they are: the admission shape `preview_bound_postgresql_write` and the
 remediation `attach_active_postgresql_source` are stored values, not engine
 claims.
-A native write in a scheduled run or job sub-run is refused at once
-(`approval_unavailable`): nobody can approve while it runs. A job's main run
-asks, as a chat does. Full request
+A native write in a sub-run is refused at once (`approval_unavailable`): its
+card would hold the run that delegated it. A job's main run and a routine's run
+ask, as a chat does. Full request
 sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
 a statement's own `RETURNING`, chunking, automatic retry and replay are not supported.
 

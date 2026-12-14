@@ -81,11 +81,12 @@ Runs come from two places:
   `Agent.run` without an approval handler, an `unattended` host run) is
   one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts. A job's main run asks the person
-  for approval and its clock stops while the card is open; a card nobody
-  answers within 10 minutes holds the job as Needs you. Routine
-  occurrences and sub-runs refuse effects at once, since nobody can approve
-  while they run.
+  its `ExecutionScope` when the run starts. A job's main run and a routine
+  occurrence ask the person for approval and their clock stops while the card
+  is open. A card nobody answers within 10 minutes holds the job as Needs
+  you; a routine write denied or left unanswered fails the occurrence.
+  Sub-runs refuse effects at once, since a card would hold the run that
+  delegated them.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
@@ -589,9 +590,9 @@ what protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run. A job's main run asks a person
-  for approval; routine occurrences and sub-runs refuse effects because nobody
-  can approve while they run.
+  run: a routine occurrence, job run or sub-run. A job's main run and a
+  routine occurrence ask a person for approval; sub-runs refuse effects at
+  once.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

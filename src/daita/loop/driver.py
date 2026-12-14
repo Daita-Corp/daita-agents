@@ -66,6 +66,7 @@ from ..llm.protocols import (
 )
 from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 from ..run_modes import (
+    APPROVAL_DENIED,
     APPROVAL_UNANSWERED,
     APPROVAL_UNAVAILABLE,
     IDLE_TIMEOUT,
@@ -1437,6 +1438,10 @@ class AgentLoop:
             # Nobody can approve in this mode; the refusal is the run's end.
             kind = LoopExitKind.FAILED
             reason = APPROVAL_UNAVAILABLE
+        elif session.evidence.approval_denied:
+            # The person declined, and in this mode that is the run's end.
+            kind = LoopExitKind.FAILED
+            reason = APPROVAL_DENIED
         elif outcome.machine_run_directive is not None:
             kind = LoopExitKind.MACHINE_TERMINATED
             reason = outcome.machine_run_directive.kind.value

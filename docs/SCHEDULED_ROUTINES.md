@@ -3,9 +3,9 @@
 A routine is a title, a prompt and a schedule. Optionally it names the sources
 to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
-conversation's Inbox. Reads just run. A routine cannot ask for approval while it
-runs, so a write or external action is refused; do those in a chat. The
-background host must be running for routines to progress (see
+conversation's Inbox. Reads just run. A write or external action asks you
+first, as it would in a chat; a write you deny or leave unanswered fails that
+run. The background host must be running for routines to progress (see
 [The background host](#the-background-host)).
 
 ## What a routine holds
@@ -41,8 +41,8 @@ Everything else is a fixed default, with no option to change it:
   run each statement for 120 seconds and 300 seconds in all, and name at most
   16 tables; rows and bytes returned are the same as in a chat.
 - **Failures:** a recurring routine pauses as **Needs you** after 3
-  consecutive failed runs, refused approvals included. Resuming it clears the
-  count.
+  consecutive failed runs, including writes you denied or left unanswered.
+  Resuming it clears the count.
 - **Lifetime:** a one-time routine ends (`completed`) after it runs; a
   recurring routine runs until you pause or disable it.
 
@@ -91,22 +91,31 @@ pauses, resumes, runs now, or disables one routine.
 A foreground run that stops after a routine was saved does not undo the save;
 the terminal shows the saved receipt beside the stopped-run notice.
 
-## Writes are refused
+## Writes ask first
 
 A scheduled run can read the routine's sources and use every capability except
 local computer files and creating, changing or running routines and jobs. Its
 scope is fixed when the run starts: a source added later is seen by the next
 run, not the current one.
 
-Nobody is there to approve while a routine runs, so a write (a PostgreSQL
-insert, update or delete, an admitted MCP action) is refused at once with
-`approval_unavailable`: no card opens and nothing is written. The run ends and
-the occurrence counts as failed, so a routine that keeps trying to write pauses
-as Needs you after 3 occurrences. Permissions granted when a routine is created
-are planned for a later home revision. Receipts from earlier routine writes
-keep their recovery rules; an uncertain outcome pauses the routine until you
-resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)), and resume
-and run-now are refused while such a receipt is unresolved.
+A write (a database insert, update or delete, an admitted MCP action) asks you
+at the time, as a job does. The card names the routine that asked and shows in
+the terminal; when no client is open, the host sends a desktop notification.
+The run's clock stops while the card is open. Approve, and the write runs once
+with a receipt. Deny it, or leave it unanswered for 10 minutes, and nothing is
+written: the run ends and the occurrence counts as failed, so a routine whose
+writes keep being denied or missed pauses as Needs you after 3 occurrences. A
+card still open at the routine's next scheduled time skips that time, as any
+run still going does. Cards live in the host's memory: if the host stops while
+one is open, that run ends as failed and is never replayed. A delegated sub-run
+cannot ask; its summary names what was refused, and the routine's run can ask
+for it. Library mode without an approval handler refuses the write at once with
+`approval_unavailable`. Permissions granted when a routine is created, so a
+matching write needs no card, are planned for a later home revision.
+
+Receipts keep their recovery rules: an uncertain outcome pauses the routine
+until you resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)),
+and resume and run-now are refused while such a receipt is unresolved.
 
 A provider quota rejection fails that occurrence without counting toward the 3
 failures, and the host leaves due slots unclaimed for a hold that starts at

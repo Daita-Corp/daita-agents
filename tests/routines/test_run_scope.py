@@ -288,6 +288,9 @@ async def test_a_routine_delegates_and_its_occurrence_is_charged_the_subrun(
         # The sub-run works in the occurrence: its deadline, area and refusals.
         assert child_scope.occurrence_id == scope.occurrence_id
         assert child.transcript.run.mode.value == "routine"
+        # The main run asks for approval; its sub-run refuses, as a job's does.
+        assert scheduled.run.approval_rule.asks_person
+        assert not child.transcript.run.approval_rule.asks_person
         inspection = await agent.inspect_routine(routine_id)
         assert inspection is not None
         (occurrence,) = inspection.recent_occurrences

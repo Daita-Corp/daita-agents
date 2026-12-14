@@ -1,8 +1,8 @@
-"""Scheduled writes: refused at once today, receipted once when allowed.
+"""Scheduled writes: asked for at the time, receipted once when approved.
 
-A routine cannot ask while it runs, so its writes are refused at once (D6).
-Grants at creation (home revision 5) will let them through the same receipt
-path, which the ``machine_runs_ask`` tests cover by letting the routine ask.
+A routine run asks a person before a write, as a job's main run does. Denied
+or unanswered, nothing is written and the occurrence fails; with no approval
+handler the write is refused at once.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from daita.routines.models import (
     RoutineSchedule,
     RoutineState,
 )
+from daita.run_modes import MODE_POLICIES, RunMode
 from tests.support.host import (
     StartHost,
     bounded,
@@ -55,16 +57,10 @@ from tests.support.native_writes import (
     response,
     scheduled_write_script,
 )
-from tests.support.run_modes import let_machine_runs_ask
 from tests.support.workspace import workspace_for
 from tests.support.write_database import Database
 
 pytestmark = [pytest.mark.acceptance, pytest.mark.integration]
-
-
-@pytest.fixture
-def machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
-    let_machine_runs_ask(monkeypatch)
 
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -162,7 +158,6 @@ async def _result(harness: Any, routine_id: str) -> tuple[Any, Any, Any]:
         raise
 
 
-@pytest.mark.usefixtures("machine_runs_ask")
 async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -202,7 +197,6 @@ async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
         await remote.close()
 
 
-@pytest.mark.usefixtures("machine_runs_ask")
 async def test_waiting_for_an_approval_fails_at_once_when_the_run_ends_without_asking(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,32 +212,45 @@ async def test_waiting_for_an_approval_fails_at_once_when_the_run_ends_without_a
     assert time.monotonic() - started < 30
 
 
-@pytest.mark.usefixtures("machine_runs_ask")
-async def test_a_denied_scheduled_write_finishes_with_the_refusal_and_writes_nothing(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("answer", ("deny", None))
+async def test_a_denied_or_unanswered_scheduled_write_fails_and_writes_nothing(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch, answer: str | None
 ) -> None:
-    harness, provider, db, _sent, routine_id = await _scheduled_write(
+    if answer is None:
+        # A short card window stands in for ten unanswered minutes.
+        routine = MODE_POLICIES[RunMode.ROUTINE]
+        monkeypatch.setitem(
+            MODE_POLICIES,
+            RunMode.ROUTINE,
+            replace(routine, approval=replace(routine.approval, card_seconds=0.5)),
+        )
+    harness, _provider, db, _sent, routine_id = await _scheduled_write(
         start_host, monkeypatch
     )
-    interaction = await pending_interaction(harness.http, NAME, timeout=30)
-    value(
-        await harness.http.post(
-            f"/v1/agents/{NAME}/interactions/{interaction['id']}",
-            json={"decision": "deny"},
+    if answer is not None:
+        interaction = await pending_interaction(harness.http, NAME, timeout=30)
+        value(
+            await harness.http.post(
+                f"/v1/agents/{NAME}/interactions/{interaction['id']}",
+                json={"decision": answer},
+            )
         )
-    )
     remote, card, outcome = await _result(harness, routine_id)
     try:
-        assert outcome.conclusion_state is OutcomeState.SUCCEEDED
-        assert "refused (approval_denied)" in outcome.conclusion_preview
+        assert card.column is WorkColumn.NEEDS_YOU
+        assert outcome.conclusion_state is OutcomeState.FAILED
+        inspection = await remote.inspect_routine(routine_id)
+        assert inspection is not None
+        expected = "approval_denied" if answer else "approval_unanswered"
+        assert inspection.recent_occurrences[0].failure_code == (
+            f"routine_run_{expected}"
+        )
         assert not db.rows and _inserts(db) == 0
         assert await remote.list_effects() == ()
-        assert not provider.steps
     finally:
         await remote.close()
 
 
-@pytest.mark.usefixtures("machine_runs_ask")
 async def test_a_host_killed_after_a_scheduled_write_dispatches_never_replays_it(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,24 +342,6 @@ async def test_a_host_killed_after_a_scheduled_write_dispatches_never_replays_it
         assert value(await restarted.http.get(f"/v1/agents/{NAME}/interactions")) == ()
         assert _inserts(replay) == 0 and not replay.rows
         assert model.requests == []
-    finally:
-        await remote.close()
-
-
-async def test_a_scheduled_write_is_refused_at_once_with_no_card_or_notification(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    harness, provider, db, sent, routine_id = await _scheduled_write(
-        start_host, monkeypatch
-    )
-    remote, card, outcome = await _result(harness, routine_id)
-    try:
-        assert card.column is WorkColumn.NEEDS_YOU
-        assert outcome.conclusion_state is OutcomeState.FAILED
-        assert value(await harness.http.get(f"/v1/agents/{NAME}/interactions")) == ()
-        assert sent.texts() == []
-        assert not db.rows and _inserts(db) == 0
-        assert await remote.list_effects() == ()
     finally:
         await remote.close()
 

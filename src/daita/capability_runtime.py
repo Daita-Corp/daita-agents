@@ -3004,6 +3004,8 @@ class CapabilityRuntime:
                     "denied",
                     catalog_entry=catalog_entry,
                 )
+                if session is not None and rule.denial_ends_run:
+                    session.evidence.approval_denied = True
                 return (
                     _error(
                         call,
@@ -3311,7 +3313,7 @@ class CapabilityRuntime:
             )
         # Every effect is approved by a person (invariant 5). Grants arrive
         # with home revision 5, so today that approval is at the time, and
-        # runs whose mode cannot ask refuse before this point.
+        # runs that cannot ask (no rule or no handler) refuse before this point.
         if not plan.approval_required:
             raise ValueError("external effects require exact per-call approval")
 

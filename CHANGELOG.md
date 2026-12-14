@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.9 (unreleased)
+
+Home revision unchanged (4). No home is migrated, and stored records keep
+their format.
+
+- **Routine runs ask before writes.** A routine's write or MCP action now asks
+  a person at the time, as a job's main run does, instead of being refused at
+  once. The card names the routine and shows in the terminal, or a desktop
+  notification goes out when no client is open, and the run's clock stops
+  while it is open. Approve, and the write runs once with a receipt. Deny it,
+  or leave it unanswered for 10 minutes, and nothing is written: the run ends
+  and the occurrence fails, counting toward the 3 failures that pause a
+  routine. A routine's sub-runs still refuse at once and name what they were
+  refused, as a job's do, and library mode without an approval handler still
+  refuses at once. The routine confirm card, tool description, CLI help and
+  README already said each run asks before writes; that is now true (#212).
+
 ## 1.3.8 (2026-12-14)
 
 Home revision unchanged (4). No home is migrated, and stored records keep

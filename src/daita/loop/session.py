@@ -82,6 +82,7 @@ class RunSessionEvidence:
         "tool_budget_exhausted",
         "analysis_budget_exhausted",
         "approval_refused",
+        "approval_denied",
         "approval_unanswered",
         "run_started_monotonic",
         "programmatic_tool_calls_attempted",
@@ -99,6 +100,8 @@ class RunSessionEvidence:
         # Set when a refusal at once ends the run (ApprovalRule.refusal_ends_run);
         # the loop ends it after the batch's results are retained.
         self.approval_refused = False
+        # Set when a person denied a card and the rule says that ends the run.
+        self.approval_denied = False
         # Set when a card was still open when its bound or the run's ended.
         self.approval_unanswered = False
         self.run_started_monotonic: float | None = None
