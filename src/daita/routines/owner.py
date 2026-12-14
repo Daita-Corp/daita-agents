@@ -202,6 +202,7 @@ class RoutineSupervisorStore(Protocol):
         *,
         recovered_at: datetime,
         claim_token_factory: Callable[[str], str],
+        skip_routine_ids: frozenset[str] = frozenset(),
     ) -> tuple[RoutineOccurrence, ...]: ...
 
     async def result(self, run_id: str) -> LoopExit | None: ...

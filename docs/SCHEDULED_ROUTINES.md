@@ -106,7 +106,7 @@ with a receipt. Deny it, or leave it unanswered for 10 minutes, and nothing is
 written: the run ends and the occurrence counts as failed, so a routine whose
 writes keep being denied or missed pauses as Needs you after 3 occurrences. A
 card still open at the routine's next scheduled time skips that time, as any
-run still going does. Cards live in the host's memory: if the host stops while
+run still going does; the agent's other routines keep running meanwhile. Cards live in the host's memory: if the host stops while
 one is open, that run ends as failed and is never replayed. A delegated sub-run
 cannot ask; its summary names what was refused, and the routine's run can ask
 for it. Library mode without an approval handler refuses the write at once with

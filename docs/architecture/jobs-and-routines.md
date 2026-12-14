@@ -190,7 +190,9 @@ names to ids and relative timing to instants) and owns list, inspect, update,
 pause, resume, run-now and disable. `RoutineSupervisor` computes due slots,
 conditionally claims occurrences, fences stale work, fixes each run's scope at
 start, invokes `AgentLoop`, and atomically finalizes the occurrence and its
-delivery. Mutation tools return a compact identity, revision, state and
+delivery. It runs one occurrence per routine at a time and different routines
+side by side, within the host's background execution slots, so a run waiting
+on a card holds up no other routine. Mutation tools return a compact identity, revision, state and
 schedule receipt; inspection shows the full record.
 
 Routines support exact one-time, anchored interval, and IANA-timezone calendar
@@ -226,8 +228,9 @@ unanswered within 10 minutes, nothing is written and the run ends
 approval handler (library mode without one) the write is refused at once
 (`approval_unavailable`) and the occurrence fails. The occurrence's claim lease
 only guards claim to bind: once its run is bound, recovery never rebinds or
-reruns it, so a long card cannot cause a second run, and the routine stays
-active, so its next slot skips rather than overlapping. Grants at creation
+reruns it, and recovery skips routines whose run is going in this host, so a
+long card cannot cause a second run; the routine stays active, so its next slot
+skips rather than overlapping. Grants at creation
 (invariant 5) are stored only from home revision 5. An uncertain receipt
 pauses the routine until a person resolves it.
 

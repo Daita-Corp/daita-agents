@@ -1308,6 +1308,7 @@ def recover_stale_occurrences(
     recovered_at: datetime,
     recovered_us: int | None,
     claim_token_factory: Callable[[str], str],
+    skip_routine_ids: frozenset[str] = frozenset(),
 ) -> tuple[RoutineOccurrence, ...]:
     rows = tuple(
         connection.execute(
@@ -1334,6 +1335,8 @@ def recover_stale_occurrences(
             agent_id=agent_id,
             occurrence_id=occurrence_id_value,
         )
+        if current.routine_id in skip_routine_ids:
+            continue
         if (
             current.disposition
             is RoutineOccurrenceDisposition.RUN_TERMINAL_PENDING_FINALIZATION

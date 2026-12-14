@@ -851,8 +851,12 @@ class SQLStateStore:
         *,
         recovered_at: datetime,
         claim_token_factory: Callable[[str], str],
+        skip_routine_ids: frozenset[str] = frozenset(),
     ) -> tuple[RoutineOccurrence, ...]:
-        """Fence stale claims and converge already-terminal reserved runs."""
+        """Fence stale claims and converge already-terminal reserved runs.
+
+        Occurrences of ``skip_routine_ids`` are left alone: their run is going.
+        """
 
         recovered_us = _datetime_us(recovered_at)
         return await run_sql_transaction(
@@ -863,6 +867,7 @@ class SQLStateStore:
                 recovered_at=recovered_at,
                 recovered_us=recovered_us,
                 claim_token_factory=claim_token_factory,
+                skip_routine_ids=skip_routine_ids,
             ),
         )
 

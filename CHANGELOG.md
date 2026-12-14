@@ -14,8 +14,9 @@ their format.
   and the occurrence fails, counting toward the 3 failures that pause a
   routine. A routine's sub-runs still refuse at once and name what they were
   refused, as a job's do, and library mode without an approval handler still
-  refuses at once. The routine confirm card, tool description, CLI help and
-  README already said each run asks before writes; that is now true (#212).
+  refuses at once. An agent's routines now run side by side, one run per
+  routine, so a card left open in one holds up no other. The routine confirm
+  card, tool description, CLI help and README already said each run asks before writes; that is now true (#212).
 
 ## 1.3.8 (2026-12-14)
 

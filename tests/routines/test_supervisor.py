@@ -561,10 +561,10 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
     )
     driver_ready_to_wait = asyncio.Event()
     release_driver = asyncio.Event()
-    claim_one_due = supervisor._claim_one_due
+    claim_due = supervisor._claim_due
 
-    async def claim_one_due_with_wait_barrier() -> None:
-        await claim_one_due()
+    async def claim_due_with_wait_barrier() -> None:
+        await claim_due()
         current = await store.load_scheduled_routine(
             "agent-1",
             waiting_routine.routine_id,
@@ -586,8 +586,8 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
 
     monkeypatch.setattr(
         supervisor,
-        "_claim_one_due",
-        claim_one_due_with_wait_barrier,
+        "_claim_due",
+        claim_due_with_wait_barrier,
     )
     try:
         await supervisor.start()
@@ -861,3 +861,87 @@ async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_logged(
     assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
     assert persisted.next_due_at is not None and persisted.next_due_at > finished_at
     assert "skipped them" in caplog.text
+
+
+async def test_a_run_waiting_on_a_card_holds_up_no_other_routine(tmp_path) -> None:
+    store = await SQLiteStateStore.open(tmp_path / "state.db")
+    await _seed_conversation(store)
+    # Both are due now; the waiting one sorts first, so it is claimed first.
+    waiting = await store.admit_scheduled_routine(
+        replace(_routine(), routine_id="routine-a-waiting")
+    )
+    other = await store.admit_scheduled_routine(
+        replace(_routine(), routine_id="routine-b-other")
+    )
+    distribution = DistributionOwner(agent_id="agent-1", store=store)
+    artifacts = await AgentHomeArtifactStore.open(
+        agent_id="agent-1", agent_home=tmp_path, registry=store
+    )
+    clock = [NOW]
+    card_open, answered = asyncio.Event(), asyncio.Event()
+    executed: list[str] = []
+
+    async def execute(occurrence: RoutineOccurrence, run: RunInput) -> LoopExit:
+        executed.append(occurrence.routine_id)
+        assert run.execution_scope is not None
+        bound = await store.bind_routine_occurrence_run(
+            "agent-1",
+            occurrence.occurrence_id,
+            claim_token=cast(str, occurrence.claim_token),
+            run_id=run.id,
+            execution_scope=run.execution_scope,
+            bound_at=clock[0],
+        )
+        assert bound is not None
+        await store.start(run)
+        await store.append(run.id, run.start_message())
+        if occurrence.routine_id == waiting.routine_id:
+            card_open.set()
+            await answered.wait()  # nobody has answered the card yet
+        result = _exit(run, LoopExitKind.COMPLETED, "assistant_text", clock[0])
+        await store.complete(
+            result,
+            CanonicalMessage(
+                role=MessageRole.ASSISTANT,
+                content=(TextBlock(cast(str, result.final_text)),),
+            ),
+        )
+        return result
+
+    supervisor = RoutineSupervisor(
+        agent_id="agent-1",
+        store=store,
+        owner=cast(RoutineOwner, _Owner()),
+        runtime=cast(CapabilityRuntime, _UnusedRuntime()),
+        distribution=distribution,
+        artifacts=artifacts,
+        execute_run=execute,
+        machine_scope=_SCOPE,
+        model_routes=("mock",),
+        per_run_max_tokens=1_000,
+        per_run_max_cost_usd=Decimal("0.10"),
+        clock=lambda: clock[0],
+        id_factory=_ids(),
+        poll_seconds=0.02,
+    )
+    try:
+        await supervisor.start()
+        await asyncio.wait_for(card_open.wait(), timeout=10)
+        other_id = await _wait_for_occurrence_id(store, other.routine_id)
+        assert (await _wait_for_terminal(store, other_id)).disposition is (
+            RoutineOccurrenceDisposition.COMPLETED
+        )
+        # The card outlasts the claim lease; recovery leaves the run alone.
+        clock[0] = NOW + timedelta(minutes=1)
+        supervisor.wake()
+        await asyncio.sleep(0.1)
+        waiting_id = await _wait_for_occurrence_id(store, waiting.routine_id)
+        answered.set()
+        assert (await _wait_for_terminal(store, waiting_id)).disposition is (
+            RoutineOccurrenceDisposition.COMPLETED
+        )
+        assert sorted(executed) == sorted((waiting.routine_id, other.routine_id))
+    finally:
+        answered.set()
+        await supervisor.close()
+        await store.close()
