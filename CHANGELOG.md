@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.8 (unreleased)
+## 1.3.8 (2026-12-14)
 
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format. A home with a MySQL source still opens in 1.3.7: it runs
