@@ -63,6 +63,8 @@ sources = [
     "daita-agents[mysql]",
 ]
 dev = [
+    # Every source driver, so tests and type checks see each built-in type.
+    "daita-agents[sources]",
     "black>=26.1.0",
     "build>=1.2.2",
     "mypy>=1.15.0",

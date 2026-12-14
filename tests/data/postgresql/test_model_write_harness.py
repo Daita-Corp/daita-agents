@@ -456,6 +456,7 @@ async def test_owned_route_evidence_and_cleanup_offline(
         model=SimpleNamespace(requests=[]),
         probe=DriverProbe(),
         rows=rows,
+        secrets=None,
     )
     path = tmp_path / "offline-evidence.json"
     caught = None
