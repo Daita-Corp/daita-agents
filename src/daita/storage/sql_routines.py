@@ -285,13 +285,21 @@ def _require_effects_unblocked(
 ) -> None:
     _effect_receipt_text(agent_id, "effect agent")
     rows = connection.execute(
-        "SELECT id, COUNT(*) OVER() FROM effect_receipts WHERE agent_id = ? AND unresolved = 1 AND (CAST(? AS TEXT) IS NULL OR routine_id = ? OR run_id = ?) ORDER BY id LIMIT 20",
+        "SELECT id, run_id, data, EXISTS (SELECT 1 FROM runs WHERE runs.agent_id = effect_receipts.agent_id AND runs.id = effect_receipts.run_id AND runs.result IS NULL) FROM effect_receipts WHERE agent_id = ? AND unresolved = 1 AND (CAST(? AS TEXT) IS NULL OR routine_id = ? OR run_id = ?) ORDER BY id",
         (agent_id, routine_id, routine_id, run_id),
     ).fetchall()
-    if rows:
-        raise EffectUnresolvedError(
-            tuple(row[0] for row in rows), int(rows[0][1]) - len(rows)
-        )
+    # Another run's write still under way is not uncertain. A started receipt
+    # whose run has ended is: nothing is left to record its outcome.
+    blocking = tuple(
+        str(receipt_id)
+        for receipt_id, owner_run_id, data, run_open in rows
+        if not run_open
+        or owner_run_id == run_id
+        or routine_id is not None
+        or decode_receipt(data).outcome is not EffectOutcome.STARTED
+    )
+    if blocking:
+        raise EffectUnresolvedError(blocking[:20], len(blocking[20:]))
 
 
 def admit_routine(

@@ -2856,18 +2856,8 @@ class CapabilityRuntime:
                 ToolBatchCertainty.DEFINITE,
             )
         if capability.effect_receipt_policy is not None:
-            if self._effect_receipts is None or self._effect_receipts_unavailable:
-                raise CapabilityInputError(
-                    "effect_receipt_unavailable",
-                    "Durable external-effect evidence is unavailable; no action was dispatched.",
-                )
-            scope = run.start.execution_scope if run.start is not None else None
-            await self._effect_receipts.require_effects_unblocked(
-                run.agent_id,
-                run_id=run.id,
-                routine_id=None if scope is None else scope.routine_id,
-            )
-            existing = await self._effect_receipts.load_effect_receipt_for_call(
+            effect_receipts = await self._require_effects_unblocked(run)
+            existing = await effect_receipts.load_effect_receipt_for_call(
                 run.agent_id, run.id, call.id
             )
             if existing is not None:
@@ -3335,6 +3325,21 @@ class CapabilityRuntime:
         if not plan.approval_required:
             raise ValueError("external effects require exact per-call approval")
 
+    async def _require_effects_unblocked(self, run: RunInput) -> EffectReceiptStore:
+        store = self._effect_receipts
+        if store is None or self._effect_receipts_unavailable:
+            raise CapabilityInputError(
+                "effect_receipt_unavailable",
+                "Durable external-effect evidence is unavailable; no action was dispatched.",
+            )
+        scope = run.start.execution_scope if run.start is not None else None
+        await store.require_effects_unblocked(
+            run.agent_id,
+            run_id=run.id,
+            routine_id=None if scope is None else scope.routine_id,
+        )
+        return store
+
     async def _execute_reserved_effect(
         self,
         run: RunInput,
@@ -3352,15 +3357,13 @@ class CapabilityRuntime:
         from .storage.errors import StorageError
         from .storage.sqlite_records import EffectReceipt, effect_receipt_id
 
-        store = self._effect_receipts
         policy = capability.effect_receipt_policy
-        assert store is not None and policy is not None
+        assert policy is not None
         self._validate_effect_plan(run, capability, domain, plan)
         scope = run.start.execution_scope if run.start is not None else None
         routine_id = None if scope is None else scope.routine_id
-        await store.require_effects_unblocked(
-            run.agent_id, run_id=run.id, routine_id=routine_id
-        )
+        # Again: another run's effect may have gone wrong while this one waited.
+        store = await self._require_effects_unblocked(run)
         operation_key = _sha256_digest(
             {
                 "agent_id": run.agent_id,

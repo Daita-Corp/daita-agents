@@ -38,6 +38,7 @@ from tests.support.jobs import (
 from tests.support.mcp import mock_transport
 from tests.support.native_writes import create_fixture
 from tests.support.workspace import workspace_for
+from tests.support.write_database import Connection
 
 pytestmark = pytest.mark.integration
 
@@ -120,6 +121,56 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
         # Resuming never replays the write, and asks nothing more.
         assert db.inserts() == 1 and len(asked) == 1
     finally:
+        await agent.close()
+
+
+async def test_a_chat_write_waits_its_turn_while_a_job_write_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committing, release = asyncio.Event(), asyncio.Event()
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        if committing.is_set():
+            # The chat's write was let through to its card, not refused.
+            release.set()
+        return ApprovalDecision.APPROVE
+
+    commit = Connection.commit
+
+    async def held_commit(connection: Connection) -> None:
+        # Only the first write, the job's, is held.
+        if not connection.readonly and not committing.is_set():
+            committing.set()
+            await release.wait()
+        await commit(connection)
+
+    monkeypatch.setattr(Connection, "commit", held_commit)
+
+    def report(request: ModelRequest) -> ModelResponse:
+        write = tool_result(request, "write")
+        assert not write.is_error, write.output
+        return reply(text="Recorded.")
+
+    model = JobModel()
+    agent, _db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    second = {
+        **batch,
+        "parameters": ("second.test", "Second Co", "https://source.test/2"),
+    }
+    model.script(
+        main=[*write_steps(batch), report], user=[*write_steps(second), report]
+    )
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await asyncio.wait_for(committing.wait(), timeout=30)
+        chat = await agent.run("Record Second Co in the companies table.")
+        assert chat.final_text == "Recorded.", model.errors
+
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        receipts = await agent.list_effects()
+        assert [item.outcome for item in receipts] == [EffectOutcome.SUCCEEDED] * 2
+    finally:
+        release.set()
         await agent.close()
 
 

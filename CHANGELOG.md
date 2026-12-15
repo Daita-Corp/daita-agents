@@ -36,6 +36,11 @@ their format.
   for the person. A routine or job run waiting on a card holds a slot without
   calling the model; model calls stay at 3, and source reads and store writes
   keep their own limits.
+- **Writes no longer refuse each other.** While one run's write was being
+  committed, another chat's or job's write in the same agent was refused with
+  `effect_unresolved`, as if the first had gone wrong. It now asks for approval
+  and waits its turn. A write whose outcome is really unknown still blocks
+  until a person resolves it.
 - **Fewer routine failures under load.** Routines that fail together on a
   provider quota no longer stretch the hold to an hour, and a closing host
   claims no more routines.

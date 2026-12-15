@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 
@@ -225,6 +226,34 @@ async def test_terminal_persistence_failure_keeps_started_receipt_and_blocks_dis
         assert receipt is not None and receipt.outcome is EffectOutcome.UNCERTAIN
     finally:
         await reopened.close()
+
+
+async def test_a_queued_effect_is_refused_when_the_one_before_it_loses_its_receipt(
+    tmp_path, monkeypatch
+):
+    store, runtime, executor, run, approvals = await _runtime_fixture(tmp_path)
+    second = replace(run, id="run-second", conversation_id="conversation-second")
+    await store.start(second)
+    finishing = asyncio.Event()
+
+    async def failed_finish(receipt: EffectReceipt):
+        finishing.set()
+        # The second run is approved, so it already passed its first check.
+        while len(approvals) < 2:
+            await asyncio.sleep(0.01)
+        raise OSError("disk unavailable after the action")
+
+    monkeypatch.setattr(store, "finish_effect_receipt", failed_finish)
+    try:
+        async with asyncio.timeout(30), asyncio.TaskGroup() as runs:
+            runs.create_task(execute_projected(runtime, run, (_call(),)))
+            await finishing.wait()
+            queued = runs.create_task(execute_projected(runtime, second, (_call(),)))
+        result = queued.result().ordered_results[0]
+        assert result.is_error and executor.calls == 1
+        assert result.output["error"]["code"] == "effect_receipt_unavailable"
+    finally:
+        await store.close()
 
 
 async def test_cancellation_during_committed_reservation_does_not_dispatch(

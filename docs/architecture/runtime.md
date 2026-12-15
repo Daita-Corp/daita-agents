@@ -304,7 +304,9 @@ persists terminal evidence before returning an authenticated receipt reference.
 Reservations are never automatically refunded or replayed. Native commit evidence
 is adapter-verified; server invocation evidence is server-reported. Unusable
 server output, missing evidence, and ambiguous failures become uncertain. Startup
-recovers leftover started receipts before effects are admitted.
+recovers leftover started receipts before effects are admitted. A started receipt
+whose run is still open is work under way and blocks only that run and its routine;
+other runs queue for the effect lane and repeat the blocking check inside it.
 
 Unresolved receipts block new foreground external effects and their originating
 routine. `Agent.inspect_effect`, bounded `Agent.list_effects`, and the human-only

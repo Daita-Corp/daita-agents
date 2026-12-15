@@ -39,6 +39,11 @@ foreground external effects. Read-only investigation and receipt inspection
 remain available. If terminal evidence cannot be persisted, the current host
 blocks further effects; reopen the agent to recover the reserved receipt.
 
+An agent's effects are dispatched one at a time. One that is still under way
+blocks only its own run and routine: another run's effect can be approved
+meanwhile, then waits its turn and checks again before it is dispatched, so it
+is refused if the one before it turned out uncertain.
+
 An uncertain routine effect pauses the routine. An uncertain job effect holds
 the job as Needs you; resolving its last uncertain receipt lets it continue.
 Neither path replays the action.
