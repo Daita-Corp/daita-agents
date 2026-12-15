@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:c6dded88902b5a7843f34b57b166c9f323c3dedaa1fbb828031fa650dd8491cd",
-  "recorded_on": "2026-12-14",
+  "surface_digest": "sha256:2a2fa1299ec0d6cad0b8a2ee1d49d1e665d183b1d97a063516e461772d4609ce",
+  "recorded_on": "2026-12-15",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -12,8 +12,8 @@
     "tests/live/data/test_model_documents.py::test_live_model_joins_two_sheets_of_a_workbook": "passed",
     "tests/live/data/test_model_scratchpad.py::test_live_model_exports_the_set_it_kept[0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_drift_during_approval_does_not_reapply[postgresql-openai:gpt-6.1-terra-0]": "passed",
-    "tests/live/data/test_model_write_acceptance.py::test_live_mixed_upsert_and_repeat[postgresql-openai:gpt-6.1-terra-0]": "passed_on_rerun",
-    "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed_on_rerun",
+    "tests/live/data/test_model_write_acceptance.py::test_live_mixed_upsert_and_repeat[postgresql-openai:gpt-6.1-terra-0]": "passed",
+    "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed",
     "tests/live/data/test_source_connect.py::test_live_model_reaches_a_keyless_api_from_plain_words": "passed",
     "tests/live/data_operations/test_workflows.py::test_live_analytical_correctness[openai:gpt-6.1-terra-0-join_grain-00]": "passed",
     "tests/live/jobs/test_jobs.py::test_live_chat_fan_out_request_starts_a_job_that_answers": "passed",
