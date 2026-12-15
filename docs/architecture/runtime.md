@@ -99,7 +99,7 @@ The session owns its cancellation/deadline state, immutable run options and exac
 one `RunSessionWriter`; the writer alone starts, appends to and terminates that run's
 transcript with exact ordering and conversation-predecessor binding. The coordinator
 owns bounded execution admission, keyed conversation ordering, provider admission
-and shutdown drain. Compatibility defaults are five executions, two provider
+and shutdown drain. Defaults are eight executions, three provider
 requests, strict foreground reserves of one, two job sub-runs per agent, two
 PostgreSQL reads per source and four SQLite-pressure permits. Job main runs take
 a `WorkloadClass.JOB` lease; their sub-runs run inside it. Host capacity is runtime configuration,
@@ -279,14 +279,16 @@ External native data effects and admitted external actions declare an
 `EffectReceiptPolicy`. Effect-free and local management capabilities cannot use
 it. Every effect asks a person at the time through the agent's
 `ApprovalHandler`, as the run's `ApprovalRule` in `run_modes.MODE_POLICIES`
-says (`RunInput.approval_rule`; job sub-runs have their own). Chat and job
-runs ask, and the run's clock stops while a card is open. A job's rule bounds
-an open card to 10 minutes from when it opens; unanswered by then, the run
-ends as `approval_unanswered`, holding the job as Needs you. One-shot and
-routine runs, job sub-runs, and any run with no handler refuse the effect at
-once with `approval_unavailable` and the rule's refusal text, and open no card;
-where the rule says a refusal ends the run (job main runs and routines), the
-job waits as Needs you and the occurrence fails.
+says (`RunInput.approval_rule`; job and routine sub-runs have their own).
+Chat, job and routine runs ask, and the run's clock stops while a card is open.
+Job and routine rules bound an open card to 10 minutes from when it opens;
+unanswered by then, the run ends as `approval_unanswered`, holding the job as
+Needs you or failing the occurrence. A routine's rule also ends the run when
+the person denies the card (`approval_denied`), so the occurrence fails; other
+runs continue with the denial. One-shot runs, sub-runs, and any run with no
+handler refuse the effect at once with `approval_unavailable` and the rule's
+refusal text, and open no card; where the rule says a refusal ends the run (job
+main runs and routines), the job waits as Needs you and the occurrence fails.
 Invariant 5 allows narrow grants given when a routine or job is created; they
 are stored from home revision 5, and until then there are none: a capability
 declares
@@ -302,7 +304,9 @@ persists terminal evidence before returning an authenticated receipt reference.
 Reservations are never automatically refunded or replayed. Native commit evidence
 is adapter-verified; server invocation evidence is server-reported. Unusable
 server output, missing evidence, and ambiguous failures become uncertain. Startup
-recovers leftover started receipts before effects are admitted.
+recovers leftover started receipts before effects are admitted. A started receipt
+whose run is still open is work under way and blocks only that run and its routine;
+other runs queue for the effect lane and repeat the blocking check inside it.
 
 Unresolved receipts block new foreground external effects and their originating
 routine. `Agent.inspect_effect`, bounded `Agent.list_effects`, and the human-only

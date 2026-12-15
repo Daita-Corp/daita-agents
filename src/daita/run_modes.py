@@ -67,6 +67,13 @@ class ApprovalRule:
     refusal_ends_run: bool
     # The factual reason the model is given for a refusal at once.
     refusal: str
+    # Whether a person denying the card ends the run as approval_denied, so its
+    # outcome reflects the denial. Otherwise the model is told and goes on.
+    denial_ends_run: bool = False
+    # When set, only external writes (actions with an effect receipt) ask; a
+    # local save or note that needs approval is refused with this text and
+    # the run goes on, since a local save never holds the run (invariant 5).
+    local_refusal: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +143,18 @@ _MIB = 1_024 * 1_024
 _SCRATCH_FOREGROUND = (50_000, 32 * _MIB, 256 * _MIB)
 _SCRATCH_BACKGROUND = (100_000, 64 * _MIB, 1_024 * _MIB)
 
+# A sub-run's card would hold its main run's delegate call; the main run can
+# ask for the action instead.
+_SUBRUN_APPROVAL = ApprovalRule(
+    asks_person=False,
+    card_seconds=None,
+    refusal_ends_run=False,
+    refusal=(
+        "A delegated sub-run cannot ask for approval; this action was not "
+        "performed. Its main run can ask for it."
+    ),
+)
+
 
 # Jobs and routines share one call lane, so their query limits must be equal.
 MODE_POLICIES: dict[RunMode, ModePolicy] = {
@@ -180,17 +199,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
                 "was not performed and the job now waits for you."
             ),
         ),
-        # A sub-run's card would hold its main run's delegate call; the main
-        # run can ask for the action instead.
-        subrun_approval=ApprovalRule(
-            asks_person=False,
-            card_seconds=None,
-            refusal_ends_run=False,
-            refusal=(
-                "A delegated sub-run cannot ask for approval; this action was "
-                "not performed. The job's main run can ask for it."
-            ),
-        ),
+        subrun_approval=_SUBRUN_APPROVAL,
         run_seconds=30 * 60.0,
         idle_seconds=600.0,
         tables_per_call=16,
@@ -199,16 +208,23 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         scratch=_SCRATCH_BACKGROUND,
     ),
     RunMode.ROUTINE: _policy(
-        # Until grants at creation are stored (home revision 5).
+        # Asks at the time, as a job's main run does; grants at creation
+        # (home revision 5) will let a matching write go without a card.
         ApprovalRule(
-            asks_person=False,
-            card_seconds=None,
+            asks_person=True,
+            card_seconds=600.0,
             refusal_ends_run=True,
             refusal=(
-                "A routine cannot ask for approval while it runs; this action "
-                "was not performed and the occurrence counts as failed."
+                "No approval handler is available to this routine run, so this "
+                "action was not performed and the occurrence counts as failed."
+            ),
+            denial_ends_run=True,
+            local_refusal=(
+                "A routine run asks only before external writes; this save "
+                "needs approval, so it was not made."
             ),
         ),
+        subrun_approval=_SUBRUN_APPROVAL,
         run_seconds=15 * 60.0,
         idle_seconds=600.0,
         tables_per_call=16,
@@ -223,7 +239,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
 JOB_RUN_LIMIT = 20
 JOB_TOKEN_LIMIT_RUNS = 10
 # A routine goes to Needs you after this many consecutive failed occurrences,
-# refused approvals included.
+# denied, unanswered and refused approvals included.
 ROUTINE_FAILURE_LIMIT = 3
 
 # Scratchpad areas of all work units together, per agent home; past it the
@@ -259,6 +275,7 @@ def scratch_sizes(mode: RunMode) -> str:
     )
 
 
+APPROVAL_DENIED = "approval_denied"
 APPROVAL_UNAVAILABLE = "approval_unavailable"
 APPROVAL_UNANSWERED = "approval_unanswered"
 IDLE_TIMEOUT = "idle_timeout"
@@ -273,6 +290,7 @@ def time_warning(seconds_left: float) -> str:
 
 __all__ = [
     "ApprovalRule",
+    "APPROVAL_DENIED",
     "APPROVAL_UNANSWERED",
     "APPROVAL_UNAVAILABLE",
     "IDLE_TIMEOUT",

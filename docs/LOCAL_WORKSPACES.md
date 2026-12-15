@@ -183,9 +183,9 @@ a folder saved with `daita export-location`: it is written without a card, so a
 routine can drop a file there (by absolute path, in every access mode; the
 model is shown both folders), unless the content is restricted, which is
 refused. An overwrite always asks, rechecks the file after approval, and keeps
-its mode; a new file gets the usual permissions (the umask). Runs that cannot
-ask a person (routines, sub-runs, one-shot runs) refuse any write that needs a
-card. Hosted homes have no disk route.
+its mode; a new file gets the usual permissions (the umask). A routine's run
+asks for any other write as a chat does; runs that cannot ask a person
+(sub-runs, one-shot runs) refuse any write that needs a card. Hosted homes have no disk route.
 
 There is no raw byte mutation, terminal execution, binary or rich document
 editor, or generic filesystem API. Hosted runs receive no local file authority.

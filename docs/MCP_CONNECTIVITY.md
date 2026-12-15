@@ -397,9 +397,9 @@ status = await agent.attach_mcp_server(
 ```
 
 Admitting an action grants no standing authority. Every invocation requires
-exact approval at the time through the ordinary runtime, so only a chat run or a
-job's main run can invoke one; a scheduled, sub-run or one-shot run is refused at
-once with `approval_unavailable`. The public typed
+exact approval at the time through the ordinary runtime, so only a chat run, a
+job's main run or a routine's run can invoke one; a sub-run or one-shot run is
+refused at once with `approval_unavailable`. The public typed
 admission API is a local operator control and must not be delegated to
 model-written content.
 

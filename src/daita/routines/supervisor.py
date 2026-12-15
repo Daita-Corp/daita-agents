@@ -63,6 +63,11 @@ _IDLE_WAIT_SECONDS = 300.0
 # Loop exits do not carry the provider's retry-after, so the window is bounded here.
 _QUOTA_HOLD_INITIAL = timedelta(minutes=5)
 _QUOTA_HOLD_MAXIMUM = timedelta(hours=1)
+# Different routines of one agent that run at once, those waiting on a card
+# included. One of the agent's default background slots stays free for its jobs.
+# shortcut: this many unanswered cards hold up the other routines until one is
+# answered or expires; stop counting waiting runs if that shows up.
+_PARALLEL_RUNS = 6
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 
 RoutineRunExecutor = Callable[
@@ -121,7 +126,9 @@ class RoutineSupervisor:
         self._poll_seconds = float(poll_seconds)
         self._wake = asyncio.Event()
         self._driver: asyncio.Task[None] | None = None
-        self._worker: asyncio.Task[None] | None = None
+        # One run per routine at a time; different routines run side by side,
+        # so a card open in one never holds up another.
+        self._workers: dict[str, asyncio.Task[None]] = {}
         self._closing = False
         self._host_closed = False
         self._failed = False
@@ -236,7 +243,7 @@ class RoutineSupervisor:
         current_loop = asyncio.get_running_loop()
         tasks = tuple(
             item
-            for item in (self._driver, self._worker)
+            for item in (self._driver, *self._workers.values())
             if item is not None and item.get_loop() is current_loop
         )
         if tasks:
@@ -246,7 +253,7 @@ class RoutineSupervisor:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._driver = None
-        self._worker = None
+        self._workers.clear()
 
     async def _drive(self) -> None:
         try:
@@ -258,12 +265,9 @@ class RoutineSupervisor:
                 failures_before_poll = self._consecutive_failures
                 self._wake.clear()
                 try:
-                    if self._execute_run is not None and (
-                        self._worker is None or self._worker.done()
-                    ):
+                    if self._execute_run is not None:
                         await self._recover()
-                        if self._worker is None or self._worker.done():
-                            await self._claim_one_due()
+                        await self._claim_due()
                     timeout = _IDLE_WAIT_SECONDS
                     if self._execute_run is not None:
                         now = self._clock()
@@ -303,7 +307,7 @@ class RoutineSupervisor:
                 if (
                     not self._failed
                     and self._consecutive_failures == failures_before_poll
-                    and (self._worker is None or self._worker.done())
+                    and not self._running()
                 ):
                     self._consecutive_failures = 0
                     self._unexpected_failures = 0
@@ -315,14 +319,25 @@ class RoutineSupervisor:
         except asyncio.CancelledError:
             return
         finally:
-            if self._failed and self._worker is not None:
-                self._worker.cancel("supervisor_failed")
-                await asyncio.gather(self._worker, return_exceptions=True)
+            workers = tuple(self._workers.values())
+            if self._failed and workers:
+                for worker in workers:
+                    worker.cancel("supervisor_failed")
+                await asyncio.gather(*workers, return_exceptions=True)
 
-    async def _claim_one_due(self) -> None:
+    def _running(self) -> frozenset[str]:
+        """Routines with a run going in this process."""
+        return frozenset(
+            routine_id
+            for routine_id, worker in self._workers.items()
+            if not worker.done()
+        )
+
+    async def _claim_due(self) -> None:
         self._claim_refused = False
         self._lease_ends_at = None
         now = self._clock()
+        running = self._running()
         # Every state: a paused routine's claim still ends by lease (see _drive).
         every = await self._store.list_scheduled_routines(self._agent_id)
         routines = tuple(r for r in every if r.state is RoutineState.ACTIVE)
@@ -344,6 +359,8 @@ class RoutineSupervisor:
                 )
             if (
                 routine.state is RoutineState.ACTIVE
+                and routine.routine_id not in running
+                and len(self._running()) < _PARALLEL_RUNS
                 and occurrence is not None
                 and occurrence.reserved_run_id is None
                 and occurrence.lease_expires_at is not None
@@ -355,7 +372,6 @@ class RoutineSupervisor:
                 }
             ):
                 self._launch(occurrence)
-                return
         due = sorted(
             (
                 routine
@@ -368,6 +384,8 @@ class RoutineSupervisor:
         )
         for routine in due:
             assert routine.next_due_at is not None
+            if not self._can_launch() or len(self._running()) >= _PARALLEL_RUNS:
+                break
             if self._quota_held(now):
                 continue
             try:
@@ -388,24 +406,27 @@ class RoutineSupervisor:
                 self._claim_refused = True
                 continue
             self._launch(occurrence)
-            return
 
-    def _launch(self, occurrence: RoutineOccurrence) -> None:
-        if (
+    def _can_launch(self) -> bool:
+        return not (
             self._failed
             or self._host_closed
+            or self._closing
             or self._retry_at > asyncio.get_running_loop().time()
-        ):
+        )
+
+    def _launch(self, occurrence: RoutineOccurrence) -> None:
+        if not self._can_launch() or occurrence.routine_id in self._running():
             return
         task = asyncio.create_task(
             self._run_claimed(occurrence),
             name=f"daita-routine:{occurrence.occurrence_id}",
         )
-        self._worker = task
+        self._workers[occurrence.routine_id] = task
 
         def done(completed: asyncio.Task[None]) -> None:
-            if self._worker is completed:
-                self._worker = None
+            if self._workers.get(occurrence.routine_id) is completed:
+                del self._workers[occurrence.routine_id]
             if not completed.cancelled():
                 error = completed.exception()
                 if error is not None:
@@ -504,6 +525,9 @@ class RoutineSupervisor:
             and result.reason == ProviderErrorCode.RATE_LIMIT_ERROR.value
         ):
             previous = self._quota_holds.get(provider)
+            if previous is not None and previous[0] > self._clock():
+                # Runs started before the hold add nothing to it.
+                return
             window = (
                 _QUOTA_HOLD_INITIAL
                 if previous is None
@@ -536,6 +560,8 @@ class RoutineSupervisor:
             self._agent_id,
             recovered_at=recovered_at,
             claim_token_factory=lambda occurrence_id: self._id_factory("routine-claim"),
+            # A run going here is not stale, however long it waits for a slot.
+            skip_routine_ids=self._running(),
         )
         for occurrence in recovered:
             try:
@@ -573,7 +599,6 @@ class RoutineSupervisor:
                     )
                 elif self._execute_run is not None:
                     self._launch(occurrence)
-                    break
             except (ArtifactError, ValueError):
                 continue
 
@@ -664,7 +689,9 @@ def _run_input(
         agent_id=routine.agent_id,
         message=routine.authorized_instruction,
         created_at=occurrence.claimed_at or occurrence.created_at,
-        conversation_id=routine.conversation_id,
+        # Runs live in the routine's own conversation, so they never queue
+        # behind its chat; results still go to routine.conversation_id's Inbox.
+        conversation_id=routine.routine_id,
         source_scope_ids=routine.source_ids,
         start=RunStartEnvelope(
             origin=RunOrigin.SCHEDULED_ROUTINE,

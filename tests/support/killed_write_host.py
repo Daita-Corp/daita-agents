@@ -26,7 +26,6 @@ from tests.support.native_writes import (
     response,
     scheduled_write_script,
 )
-from tests.support.run_modes import let_machine_runs_ask
 from tests.support.write_database import Connection, Database
 
 
@@ -34,7 +33,6 @@ def main() -> None:
     root, batch_file, marker = (Path(item) for item in sys.argv[1:4])
     db = Database()
     patch = pytest.MonkeyPatch()
-    let_machine_runs_ask(patch)
     patch_fake_postgresql(patch, db)
     commit = Connection.commit
 

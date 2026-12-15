@@ -81,11 +81,14 @@ Runs come from two places:
   `Agent.run` without an approval handler, an `unattended` host run) is
   one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts. A job's main run asks the person
-  for approval and its clock stops while the card is open; a card nobody
-  answers within 10 minutes holds the job as Needs you. Routine
-  occurrences and sub-runs refuse effects at once, since nobody can approve
-  while they run.
+  its `ExecutionScope` when the run starts. A job's main run and a routine
+  occurrence ask the person for approval and their clock stops while the card
+  is open. A card nobody answers within 10 minutes holds the job as Needs
+  you; a routine write denied or left unanswered fails the occurrence. A
+  routine asks only before external writes and refuses local saves that would
+  need a card, without failing.
+  Sub-runs refuse effects at once, since a card would hold the run that
+  delegated them.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
@@ -222,7 +225,9 @@ invariants: change one when a task needs it, and update this section.
   (the first answer wins; expiry interrupts and never denies), and a desktop
   notification goes out when no client watches that agent. Scheduled and job
   runs ask through the same interactions; the card names the routine or job
-  that asked. Interactions live in host memory, not in the agent home.
+  that asked, and a client answers those background cards only if it opts in
+  (`RemoteAgent.answer_background_approvals`, as the TUI does). Interactions
+  live in host memory, not in the agent home.
 - **One host per user owns every agent.** `daita host serve` opens every agent
   with background work, holds each writer lock (the single writer is the host),
   runs schedulers and runs, and keeps going when every window is closed. The
@@ -245,8 +250,10 @@ invariants: change one when a task needs it, and update this section.
   host. Creating or changing one shows one confirm card. Everything else is a
   fixed code default: delivery to the conversation's Inbox, missed slots
   skipped, the agent's current model and normal run limits, Needs you after 3
-  consecutive failures, a one-time routine ending after it runs. A routine
-  freezes no access, grants, budgets or expiry; each run asks before writes.
+  consecutive failures, a one-time routine ending after it runs. Each run
+  lives in the routine's own conversation, so it never waits for the chat it
+  delivers to. A routine freezes no access, grants, budgets or expiry; each run
+  asks before external writes.
 - **The scratchpad is working space, never a second source of truth.**
   `data_query` saves complete results as DuckDB tables (`save_as`) and reads,
   joins and exports them (`source=scratchpad`), always in the private
@@ -309,9 +316,10 @@ user's side.
 ### Make a capability usable by routines
 Nothing to do: every capability is usable by scheduled and job runs unless it is
 on the exclusion list in `hosting/embedded.py` (local computer files, and
-creating, changing or running routines and jobs). An effectful capability still
-needs an `EffectReceiptPolicy`, and machine runs refuse it until grants at
-creation exist. Check the per-mode limits in `run_modes.MODE_POLICIES`.
+creating, changing or running routines and jobs). An external effect needs an
+`EffectReceiptPolicy`; a routine's main run then asks a person at the time, and
+refuses an effect without one that needs a card. Check the per-mode limits and
+approval rules in `run_modes.MODE_POLICIES`.
 
 ### Add a source type
 1. Put the type in its own package, `sources/types/<name>/`, and register a
@@ -589,9 +597,9 @@ what protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run. A job's main run asks a person
-  for approval; routine occurrences and sub-runs refuse effects because nobody
-  can approve while they run.
+  run: a routine occurrence, job run or sub-run. A job's main run and a
+  routine occurrence ask a person for approval; sub-runs refuse effects at
+  once.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

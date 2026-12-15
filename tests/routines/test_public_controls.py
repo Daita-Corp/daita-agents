@@ -171,7 +171,15 @@ async def test_public_routine_surface_walks_create_and_lifecycle(
         assert created.state is RoutineState.ACTIVE
         assert created.source_ids == (source.id,)
         assert created.conversation_id == origin.conversation_id
-        assert (await agent.list_routines())[0].routine_id == created.routine_id
+        # Made outside a chat, it delivers where its runs live: its own conversation.
+        standalone = await agent.create_routine(replace(intent, title="Standalone"))
+        assert standalone.conversation_id == standalone.routine_id
+        await agent.disable_routine(
+            standalone.routine_id, expected_revision=standalone.revision
+        )
+        assert created.routine_id in {
+            item.routine_id for item in await agent.list_routines()
+        }
         assert await agent.inspect_routine(created.routine_id) is not None
 
         revised = await agent.update_routine(
@@ -362,7 +370,7 @@ async def test_public_source_free_once_routine_commits_its_document(tmp_path):
         terminal_run_id = inspection.recent_occurrences[0].terminal_run_id
         scope = next(
             item.transcript.run.execution_scope
-            for item in await agent.conversation_runs(origin.conversation_id)
+            for item in await agent.conversation_runs(created.routine_id)
             if item.transcript.run.id == terminal_run_id
         )
         assert (

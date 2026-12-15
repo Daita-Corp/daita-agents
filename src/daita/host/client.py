@@ -357,6 +357,9 @@ class RemoteAgent:
         # these. Cards seen before their run is known here wait in _parked.
         self._own_runs: set[str] = set()
         self._parked: dict[str, Mapping[str, Any]] = {}
+        # Whether it also answers cards no client's run owns: routine and job
+        # runs the host started on its own.
+        self._background_approvals = False
         self._claims: list[_Claim] = []
         self._runs: dict[str, asyncio.Event] = {}
         self._tasks: set[asyncio.Task[None]] = set()
@@ -624,6 +627,21 @@ class RemoteAgent:
             decode(await self._request("GET", "/runs", params={"active": "true"})),
         )
 
+    def answer_background_approvals(self) -> None:
+        """Answer, with this client's approval handler, the approval cards of
+        runs the host started on its own (routines, jobs), besides its own.
+
+        Cards answered elsewhere first close here; the first answer counts.
+        """
+
+        if self._approval_handler is None:
+            raise ValueError("answering approvals needs an approval handler")
+        self._background_approvals = True
+        for interaction_id, view in list(self._parked.items()):
+            if view.get("run_ref") is None:
+                del self._parked[interaction_id]
+                self._interaction("opened", view)
+
     async def follow_run(self, run_ref: str) -> LoopExit:
         """Wait for one host run, as run() does; cancelling the wait cancels it.
 
@@ -773,7 +791,10 @@ class RemoteAgent:
         if kind is InteractionKind.TOOL_APPROVAL:
             if self._approval_handler is None:
                 return
-            if view.get("run_ref") not in self._own_runs:
+            run_ref = view.get("run_ref")
+            if run_ref not in self._own_runs and not (
+                run_ref is None and self._background_approvals
+            ):
                 # Another client's run, or ours before its run_ref arrives.
                 self._parked[interaction_id] = view
                 return
@@ -921,6 +942,16 @@ class RemoteAgent:
         self, run_id: str, *, caller_principal_id: str | None = None
     ) -> tuple[tuple[ToolCall, ToolResultBlock | None], ...]:
         return await self._call("tool_evidence", locals())
+
+    async def list_deliveries(
+        self,
+        *,
+        conversation_id: str | None = None,
+        include_acknowledged: bool = False,
+        limit: int = 50,
+        caller_principal_id: str | None = None,
+    ) -> tuple[DeliveryView, ...]:
+        return await self._call("list_deliveries", locals())
 
     async def inspect_delivery(
         self,

@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:3759fae7d7292fadbc8c9956a11c2a8fdf5f05b556fd52b555aa41c0bb9e4b31",
-  "recorded_on": "2026-12-14",
+  "surface_digest": "sha256:2a2fa1299ec0d6cad0b8a2ee1d49d1e665d183b1d97a063516e461772d4609ce",
+  "recorded_on": "2026-12-15",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -28,7 +28,7 @@
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed",
-    "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_is_reported_without_another_route": "passed",
+    "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_fails_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",
     "tests/live/workspace/test_file_write.py::test_live_model_writes_an_output_and_a_new_workspace_file": "passed",

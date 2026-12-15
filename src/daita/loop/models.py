@@ -327,7 +327,15 @@ class RunInput:
     def approval_rule(self) -> ApprovalRule:
         """The run-mode table's approval rule for this run."""
         policy = MODE_POLICIES[self.mode]
-        if self.origin is RunOrigin.JOB_SUBRUN and policy.subrun_approval:
+        scope = self.execution_scope
+        # A routine's main run is bound to scope:<occurrence>; its sub-runs
+        # share the origin but each has a scope of its own.
+        subrun = self.origin is RunOrigin.JOB_SUBRUN or (
+            self.origin is RunOrigin.SCHEDULED_ROUTINE
+            and scope is not None
+            and scope.scope_id != f"scope:{scope.occurrence_id}"
+        )
+        if subrun and policy.subrun_approval:
             return policy.subrun_approval
         return policy.approval
 

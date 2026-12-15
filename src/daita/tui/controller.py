@@ -15,6 +15,7 @@ from daita import (
     ApprovalHandler,
     ConversationRun,
     DeliveryInspection,
+    DeliverySubjectKind,
     DeliveryView,
     LocalFileAccess,
     LocalWorkspace,
@@ -227,6 +228,9 @@ class PresentationController:
             approval_handler=approval_handler,
         )
         opened.on_reset = self.on_reset
+        if approval_handler is not None:
+            # A person here answers the agent's routine and job cards too.
+            opened.answer_background_approvals()
         self.agent = opened
         return opened
 
@@ -249,6 +253,8 @@ class PresentationController:
         except (AgentAlreadyExistsError, AgentNameError, ValueError) as error:
             raise UserInputError(str(error)) from error
         created.on_reset = self.on_reset
+        if approval_handler is not None:
+            created.answer_background_approvals()
         self.agent = created
         return created
 
@@ -662,6 +668,21 @@ class PresentationController:
             states=frozenset({JobState.DONE, JobState.FAILED}), limit=50
         )
         return tuple(job for job in jobs if job.conversation_id == conversation_id)
+
+    async def conversation_routine_results(
+        self, conversation_id: str
+    ) -> tuple[DeliveryView, ...]:
+        """Routine results delivered to this conversation's Inbox."""
+
+        # shortcut: the 50 newest, enough for the chat a person has open.
+        deliveries = await self.require_agent().list_deliveries(
+            conversation_id=conversation_id, include_acknowledged=True, limit=50
+        )
+        return tuple(
+            item
+            for item in deliveries
+            if item.subject_kind is DeliverySubjectKind.ROUTINE_OCCURRENCE
+        )
 
     async def work_board(self) -> WorkBoard:
         return await self.require_agent().work_board()

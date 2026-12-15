@@ -178,13 +178,16 @@ async def test_close_rejects_a_queued_run_before_releasing_writer_ownership(tmp_
         workspace=workspace_for(tmp_path),
     )
     coordinator = agent._embedded._admission_coordinator
+    limits = HostCapacityLimits()
     background_leases = [
         await coordinator.admit_execution(
             WorkloadClass.SYSTEM,
             f"saturating-background-{index}",
             absolute_deadline=asyncio.get_running_loop().time() + 2,
         )
-        for index in range(4)
+        for index in range(
+            limits.execution_capacity - limits.foreground_execution_reserve
+        )
     ]
     active = asyncio.create_task(agent.run("active run"))
     await asyncio.wait_for(provider.started.wait(), timeout=1)

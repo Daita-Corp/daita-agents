@@ -11,6 +11,7 @@ import pytest
 import daita.storage.sql_deliveries as delivery_store_module
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capability_runtime import CapabilityRuntime
+from daita.config import HostCapacityLimits
 from daita.distribution import DistributionOwner, OutcomeState
 from daita.identity import AgentIdentity
 from daita.llm.models import (
@@ -99,7 +100,7 @@ async def _seed_conversation(store: SQLiteStateStore) -> None:
     await store.complete(
         LoopExit(
             run_id=run.id,
-            conversation_id="conversation-1",
+            conversation_id=cast(str, run.conversation_id),
             kind=LoopExitKind.COMPLETED,
             reason="assistant_text",
             created_at=NOW - timedelta(seconds=30),
@@ -186,7 +187,7 @@ async def test_supervisor_runs_one_due_slot_and_delivers_once(
         await store.append(run.id, run.start_message())
         result = LoopExit(
             run_id=run.id,
-            conversation_id="conversation-1",
+            conversation_id=cast(str, run.conversation_id),
             kind=LoopExitKind.COMPLETED,
             reason="assistant_text",
             created_at=NOW,
@@ -278,7 +279,7 @@ async def test_quota_rejection_holds_the_route_without_counting_a_failure(
         await store.append(run.id, run.start_message())
         result = LoopExit(
             run_id=run.id,
-            conversation_id="conversation-1",
+            conversation_id=cast(str, run.conversation_id),
             kind=LoopExitKind.FAILED,
             reason="rate_limit_error",
             created_at=NOW,
@@ -318,9 +319,13 @@ async def test_quota_rejection_holds_the_route_without_counting_a_failure(
         assert not supervisor._quota_held(NOW + timedelta(minutes=6))
         repeated = await store.result(cast(str, terminal.terminal_run_id))
         assert repeated is not None
-        # A repeat rejection doubles the hold; a completed run clears it.
+        # A rejection from a run started before the hold adds nothing to it.
         supervisor._observe_quota(repeated)
-        assert supervisor._quota_held(NOW + timedelta(minutes=9))
+        assert not supervisor._quota_held(NOW + timedelta(minutes=6))
+        # A repeat once the hold has ended doubles it; a completed run clears it.
+        supervisor._clock = lambda: NOW + timedelta(minutes=6)
+        supervisor._observe_quota(repeated)
+        assert supervisor._quota_held(NOW + timedelta(minutes=15))
         supervisor._observe_quota(
             replace(
                 repeated,
@@ -330,7 +335,7 @@ async def test_quota_rejection_holds_the_route_without_counting_a_failure(
                 provider_id=None,
             ),
         )
-        assert not supervisor._quota_held(NOW)
+        assert not supervisor._quota_held(NOW + timedelta(minutes=6))
     finally:
         await supervisor.close()
         await store.close()
@@ -526,7 +531,7 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
         await store.append(run.id, run.start_message())
         result = LoopExit(
             run_id=run.id,
-            conversation_id="conversation-1",
+            conversation_id=cast(str, run.conversation_id),
             kind=LoopExitKind.COMPLETED,
             reason="assistant_text",
             created_at=NOW,
@@ -561,10 +566,10 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
     )
     driver_ready_to_wait = asyncio.Event()
     release_driver = asyncio.Event()
-    claim_one_due = supervisor._claim_one_due
+    claim_due = supervisor._claim_due
 
-    async def claim_one_due_with_wait_barrier() -> None:
-        await claim_one_due()
+    async def claim_due_with_wait_barrier() -> None:
+        await claim_due()
         current = await store.load_scheduled_routine(
             "agent-1",
             waiting_routine.routine_id,
@@ -586,8 +591,8 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
 
     monkeypatch.setattr(
         supervisor,
-        "_claim_one_due",
-        claim_one_due_with_wait_barrier,
+        "_claim_due",
+        claim_due_with_wait_barrier,
     )
     try:
         await supervisor.start()
@@ -813,7 +818,7 @@ async def _run_occurrences(
 def _exit(run: RunInput, kind: LoopExitKind, reason: str, at: datetime) -> LoopExit:
     return LoopExit(
         run_id=run.id,
-        conversation_id="conversation-1",
+        conversation_id=cast(str, run.conversation_id),
         kind=kind,
         reason=reason,
         created_at=at,
@@ -861,3 +866,177 @@ async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_logged(
     assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
     assert persisted.next_due_at is not None and persisted.next_due_at > finished_at
     assert "skipped them" in caplog.text
+
+
+async def test_a_routine_waiting_for_a_slot_keeps_its_claim_and_holds_up_no_other(
+    tmp_path,
+) -> None:
+    store = await SQLiteStateStore.open(tmp_path / "state.db")
+    await _seed_conversation(store)
+    # Both are due now; the waiting one sorts first, so it is claimed first.
+    waiting = await store.admit_scheduled_routine(
+        replace(_routine(), routine_id="routine-a-waiting")
+    )
+    other = await store.admit_scheduled_routine(
+        replace(_routine(), routine_id="routine-b-other")
+    )
+    distribution = DistributionOwner(agent_id="agent-1", store=store)
+    artifacts = await AgentHomeArtifactStore.open(
+        agent_id="agent-1", agent_home=tmp_path, registry=store
+    )
+    clock = [NOW]
+    waiting_for_slot, slot_free = asyncio.Event(), asyncio.Event()
+    executed: list[str] = []
+
+    async def execute(occurrence: RoutineOccurrence, run: RunInput) -> LoopExit:
+        executed.append(occurrence.routine_id)
+        assert run.execution_scope is not None
+        if occurrence.routine_id == waiting.routine_id:
+            # Waiting for an execution slot, before the run is bound.
+            waiting_for_slot.set()
+            await slot_free.wait()
+        bound = await store.bind_routine_occurrence_run(
+            "agent-1",
+            occurrence.occurrence_id,
+            claim_token=cast(str, occurrence.claim_token),
+            run_id=run.id,
+            execution_scope=run.execution_scope,
+            bound_at=clock[0],
+        )
+        assert bound is not None
+        await store.start(run)
+        await store.append(run.id, run.start_message())
+        result = _exit(run, LoopExitKind.COMPLETED, "assistant_text", clock[0])
+        await store.complete(
+            result,
+            CanonicalMessage(
+                role=MessageRole.ASSISTANT,
+                content=(TextBlock(cast(str, result.final_text)),),
+            ),
+        )
+        return result
+
+    supervisor = RoutineSupervisor(
+        agent_id="agent-1",
+        store=store,
+        owner=cast(RoutineOwner, _Owner()),
+        runtime=cast(CapabilityRuntime, _UnusedRuntime()),
+        distribution=distribution,
+        artifacts=artifacts,
+        execute_run=execute,
+        machine_scope=_SCOPE,
+        model_routes=("mock",),
+        per_run_max_tokens=1_000,
+        per_run_max_cost_usd=Decimal("0.10"),
+        clock=lambda: clock[0],
+        id_factory=_ids(),
+        poll_seconds=0.02,
+    )
+    try:
+        await supervisor.start()
+        await asyncio.wait_for(waiting_for_slot.wait(), timeout=10)
+        other_id = await _wait_for_occurrence_id(store, other.routine_id)
+        assert (await _wait_for_terminal(store, other_id)).disposition is (
+            RoutineOccurrenceDisposition.COMPLETED
+        )
+        # The wait outlasts the claim lease: recovery leaves the claim alone,
+        # and the run still binds once it gets its slot.
+        clock[0] = NOW + timedelta(minutes=1)
+        supervisor.wake()
+        await asyncio.sleep(0.1)
+        waiting_id = await _wait_for_occurrence_id(store, waiting.routine_id)
+        slot_free.set()
+        assert (await _wait_for_terminal(store, waiting_id)).disposition is (
+            RoutineOccurrenceDisposition.COMPLETED
+        )
+        assert sorted(executed) == sorted((waiting.routine_id, other.routine_id))
+    finally:
+        slot_free.set()
+        await supervisor.close()
+        await store.close()
+
+
+async def test_an_agents_routines_leave_a_background_slot_for_its_jobs(
+    tmp_path,
+) -> None:
+    limits = HostCapacityLimits()
+    background = limits.execution_capacity - limits.foreground_execution_reserve
+    store = await SQLiteStateStore.open(tmp_path / "state.db")
+    await _seed_conversation(store)
+    routines = [
+        await store.admit_scheduled_routine(
+            replace(_routine(), routine_id=f"routine-{name}")
+        )
+        for name in range(background + 1)
+    ]
+    distribution = DistributionOwner(agent_id="agent-1", store=store)
+    artifacts = await AgentHomeArtifactStore.open(
+        agent_id="agent-1", agent_home=tmp_path, registry=store
+    )
+    release = asyncio.Event()
+    running: set[str] = set()
+    most = 0
+
+    async def execute(occurrence: RoutineOccurrence, run: RunInput) -> LoopExit:
+        nonlocal most
+        assert run.execution_scope is not None
+        bound = await store.bind_routine_occurrence_run(
+            "agent-1",
+            occurrence.occurrence_id,
+            claim_token=cast(str, occurrence.claim_token),
+            run_id=run.id,
+            execution_scope=run.execution_scope,
+            bound_at=NOW,
+        )
+        assert bound is not None
+        await store.start(run)
+        await store.append(run.id, run.start_message())
+        running.add(occurrence.routine_id)
+        most = max(most, len(running))
+        await release.wait()
+        running.discard(occurrence.routine_id)
+        result = _exit(run, LoopExitKind.COMPLETED, "assistant_text", NOW)
+        await store.complete(
+            result,
+            CanonicalMessage(
+                role=MessageRole.ASSISTANT,
+                content=(TextBlock(cast(str, result.final_text)),),
+            ),
+        )
+        return result
+
+    supervisor = RoutineSupervisor(
+        agent_id="agent-1",
+        store=store,
+        owner=cast(RoutineOwner, _Owner()),
+        runtime=cast(CapabilityRuntime, _UnusedRuntime()),
+        distribution=distribution,
+        artifacts=artifacts,
+        execute_run=execute,
+        machine_scope=_SCOPE,
+        model_routes=("mock",),
+        per_run_max_tokens=1_000,
+        per_run_max_cost_usd=Decimal("0.10"),
+        clock=lambda: NOW,
+        id_factory=_ids(),
+        poll_seconds=0.02,
+    )
+    try:
+        await supervisor.start()
+        async with asyncio.timeout(10):
+            while len(running) < 2:
+                await asyncio.sleep(0.01)
+        # Another pass finds more routines due; they still wait their turn.
+        supervisor.wake()
+        await asyncio.sleep(0.2)
+        release.set()
+        for routine in routines:
+            occurrence_id = await _wait_for_occurrence_id(store, routine.routine_id)
+            assert (await _wait_for_terminal(store, occurrence_id)).disposition is (
+                RoutineOccurrenceDisposition.COMPLETED
+            )
+        assert most < background
+    finally:
+        release.set()
+        await supervisor.close()
+        await store.close()

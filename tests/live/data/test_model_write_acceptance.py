@@ -1,5 +1,4 @@
 from tests.support.postgresql_model_write import OWNER_SCHEDULE, admit_owner_routine
-from tests.support.run_modes import let_machine_runs_ask
 
 """Real-model write acceptance with strict and ordinary-user profiles.
 
@@ -518,10 +517,8 @@ async def test_live_uncertain_commit_restart_and_human_recovery(
 
 @pytest.mark.parametrize("setup", ["model_authored", "owner_admitted_routine"])
 async def test_live_model_authors_and_executes_immediate_weekly_upsert(
-    database, scenario_factory, model_id, setup, monkeypatch
+    database, scenario_factory, model_id, setup
 ):
-    # Machine-run effects through an approval; see let_machine_runs_ask.
-    let_machine_runs_ask(monkeypatch)
     await database.permissions("upsert", max_rows=1)
     async with scenario_factory(
         max_runs=3 if setup == "model_authored" else 2, setup_mode=setup

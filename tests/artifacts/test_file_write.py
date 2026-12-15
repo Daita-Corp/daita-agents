@@ -310,7 +310,8 @@ async def test_a_routine_writes_outputs_and_new_downloads_without_a_card(
         )
         model.write("output", name="summary.md", content="# Summary\n")
         model.write("download", path=str(downloads / "summary.md"), content="hi\n")
-        # Any other folder needs a card, and nobody can answer one in a routine.
+        # Any other folder needs a card; a routine run asks only before external
+        # writes, so this local save is refused and the run goes on.
         model.write("elsewhere", path=str(working / "summary.md"), content="hi\n")
         model.stop()
         await agent.run_routine_now(

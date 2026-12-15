@@ -41,13 +41,6 @@ from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_records import EffectResolutionDecision
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.support.jobs import wait_for_job
-from tests.support.run_modes import let_machine_runs_ask
-
-
-@pytest.fixture(autouse=True)
-def _machine_runs_ask(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Machine-run effects through an approval; see let_machine_runs_ask.
-    let_machine_runs_ask(monkeypatch)
 
 
 @pytest.fixture
@@ -478,17 +471,19 @@ async def test_scheduled_actions_show_their_exact_arguments_and_denial_sends_not
     action.script([("invalid", arguments)])
     action.decision = ApprovalDecision.DENY
     await action.create(intent)
-    # The refused or invalid action is an ordinary result the run completes from.
     delivery = await action.delivery()
-    assert delivery.delivery.outcome.conclusion_state is OutcomeState.SUCCEEDED
     assert not action.server.calls and not await action.receipts()
     if invalid in {"fixed_destination", "extra_argument"}:
-        # A schema-valid call asks a person, who sees exactly what would be sent.
+        # A schema-valid call asks a person, who sees exactly what would be sent;
+        # their denial fails the occurrence.
         (asked,) = action.approvals
         assert asked.arguments["arguments"] == FrozenJsonObject.from_mapping(arguments)
+        assert delivery.delivery.outcome.conclusion_state is OutcomeState.FAILED
     else:
-        # A call the connector schema rejects never reaches a person.
+        # A call the connector schema rejects never reaches a person; the run
+        # completes from that ordinary result.
         assert action.approvals == []
+        assert delivery.delivery.outcome.conclusion_state is OutcomeState.SUCCEEDED
 
 
 async def test_each_distinct_scheduled_action_asks_and_an_identical_repeat_never_resends(

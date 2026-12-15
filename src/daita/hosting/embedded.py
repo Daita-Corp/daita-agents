@@ -2328,9 +2328,9 @@ class EmbeddedAgent:
                 run_seconds=run_seconds,
             )
             async with lease:
-                # A routine is self-contained. The conversation owns its inbox
-                # destination, not its reasoning context; a routine made outside
-                # a conversation starts its own with its first run.
+                # A routine is self-contained: its runs live in its own
+                # conversation, named by its ID, and import no history. Its
+                # Inbox conversation is only where results go.
                 prior_messages: tuple[CanonicalMessage, ...] = ()
                 predecessor_run = await store.latest_terminal_conversation_run(
                     identity.id,
@@ -3455,13 +3455,12 @@ class EmbeddedAgent:
         """Save one routine; a confirmation handler sees its card first.
 
         Results go to ``conversation_id``'s Inbox; without one, the routine
-        delivers to a new conversation of its own.
+        delivers to the conversation its runs live in, named by its ID.
         """
 
         self._require_open()
-        if conversation_id is None:
-            conversation_id = self._id_factory("conversation")
-        _validate_conversation_id(conversation_id)
+        if conversation_id is not None:
+            _validate_conversation_id(conversation_id)
         return await self._save_routine(
             intent,
             "routines.create",

@@ -209,7 +209,8 @@ can be reused without a redundant schema call. Denied, failed or uncertain effec
 are reported without retry or replacement; recovery performs no action.
 
 When routine creation or revision is callable, the context adds one line:
-routines cannot ask for approval while they run, so a write in one is refused;
-writes need a chat or a job. A routine needs no model-route, budget or grant choices; each run uses
+a routine's run asks the person before each write to a source or external
+action, and a write they deny or leave unanswered fails that run; a local save
+that would need approval is refused. A routine needs no model-route, budget or grant choices; each run uses
 the agent's current model and the routine limits in
 [Scheduled routines](SCHEDULED_ROUTINES.md). Machine runs receive no routine-management tools.

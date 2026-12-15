@@ -18,7 +18,10 @@ if TYPE_CHECKING:
 class HostCapacityLimits:
     """Fixed capacity for one open host, independent of execution grants."""
 
-    execution_capacity: int = 5
+    # Eight: a routine or job run waiting on a card holds a slot while it
+    # calls nothing; model calls, source reads and store writes have their own
+    # limits below.
+    execution_capacity: int = 8
     foreground_execution_reserve: int = 1
     # Three, so job_parallelism sub-runs can call the model at once beside the
     # one slot kept for the person.

@@ -10,7 +10,7 @@ import pytest
 from daita._json import FrozenJsonObject
 from daita.capabilities import EffectEvidenceBasis, EffectObservation, EffectOutcome
 from daita.llm.models import ModelSensitivity
-from daita.loop.models import RunInput
+from daita.loop.models import LoopExit, LoopExitKind, RunInput
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_codecs import decode_receipt, encode_receipt
 from daita.storage.sqlite_records import (
@@ -167,6 +167,52 @@ async def test_reservation_requires_owned_live_run_and_prevents_call_and_operati
                 _started("different", operation_key="sha256:" + "4" * 64),
                 max_receipts_per_run=1,
             )
+    finally:
+        await store.close()
+
+
+async def test_a_write_under_way_blocks_its_own_run_until_its_outcome_is_lost(
+    tmp_path,
+):
+    store = await _store(tmp_path / "state.db")
+    started = _started()
+    agent_id = started.agent_id
+    try:
+        await store.start_effect_receipt(started)
+        await store.require_effects_unblocked(agent_id, run_id="run-other")
+        with pytest.raises(EffectUnresolvedError):
+            await store.require_effects_unblocked(agent_id, run_id=started.run_id)
+
+        # Its run ended without recording an outcome, so nobody knows it now.
+        await store.finish(
+            LoopExit(
+                run_id=started.run_id,
+                conversation_id="conversation-effect",
+                kind=LoopExitKind.FAILED,
+                reason="storage_failed",
+                created_at=COMPLETED_AT,
+            )
+        )
+        with pytest.raises(EffectUnresolvedError) as stranded:
+            await store.require_effects_unblocked(agent_id, run_id="run-other")
+        assert stranded.value.receipt_ids == (started.receipt_id,)
+    finally:
+        await store.close()
+
+
+async def test_an_uncertain_write_blocks_other_runs_while_its_run_goes_on(tmp_path):
+    store = await _store(tmp_path / "state.db")
+    started = _started()
+    try:
+        await store.start_effect_receipt(started)
+        await store.finish_effect_receipt(
+            started.finish(
+                EffectObservation(EffectOutcome.UNCERTAIN, EffectEvidenceBasis.UNKNOWN),
+                finished_at=COMPLETED_AT,
+            )
+        )
+        with pytest.raises(EffectUnresolvedError):
+            await store.require_effects_unblocked(started.agent_id, run_id="run-other")
     finally:
         await store.close()
 

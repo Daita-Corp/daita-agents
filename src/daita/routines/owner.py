@@ -202,6 +202,7 @@ class RoutineSupervisorStore(Protocol):
         *,
         recovered_at: datetime,
         claim_token_factory: Callable[[str], str],
+        skip_routine_ids: frozenset[str] = frozenset(),
     ) -> tuple[RoutineOccurrence, ...]: ...
 
     async def result(self, run_id: str) -> LoopExit | None: ...
@@ -252,7 +253,7 @@ class RoutineOwner:
         self,
         intent: RoutineIntent,
         *,
-        conversation_id: str,
+        conversation_id: str | None,
         identity: str,
         routine_id: str | None = None,
         expected_revision: int | None = None,
@@ -354,11 +355,15 @@ class RoutineOwner:
             else current.title if current is not None else ""
         )
         if current is None:
+            new_id = (
+                "routine-"
+                + sha256(f"{self.agent_id}\x00{identity}".encode()).hexdigest()[:32]
+            )
             routine = ScheduledRoutine(
-                routine_id="routine-"
-                + sha256(f"{self.agent_id}\x00{identity}".encode()).hexdigest()[:32],
+                routine_id=new_id,
                 agent_id=self.agent_id,
-                conversation_id=conversation_id,
+                # Without one, it delivers to the conversation its runs live in.
+                conversation_id=conversation_id or new_id,
                 owner_principal_id=f"agent:{self.agent_id}",
                 title=title,
                 authorized_instruction=prompt,

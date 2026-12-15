@@ -16,6 +16,7 @@ from daita import (
 )
 from daita._json import FrozenJsonObject
 from daita.capabilities import DEFAULT_APPROVAL_REASON
+from daita.distribution import DeliveryState, DeliveryView
 from daita.jobs import Job, JobState
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
 
@@ -23,6 +24,7 @@ from .models import ToolCardDetails, ToolCardState, ToolTablePreview, Transcript
 from .sanitization import (
     MAX_RENDER_CHARACTERS,
     one_logical_line,
+    safe_display,
     sanitize_terminal_text,
     truncate_display_text,
 )
@@ -556,23 +558,38 @@ def project_conversation(
     *,
     tool_pairs: Mapping[str, ToolPairs],
     jobs: Sequence[Job] = (),
+    routine_results: Sequence[DeliveryView] = (),
     tools_expanded: bool = False,
     show_thinking: bool = False,
 ) -> tuple[TranscriptBlock, ...]:
     """Project every persisted run in one conversation in turn order.
 
     ``tool_pairs`` maps each run ID to its executed tool evidence. Jobs this
-    conversation started show their result where they finished.
+    conversation started, and routines delivering to it, show their result
+    where they finished.
     """
 
     blocks: list[TranscriptBlock] = []
+    run_ids = {run.transcript.run.id for run in runs}
     finished = sorted(
-        (job for job in jobs if job.state in {JobState.DONE, JobState.FAILED}),
-        key=lambda job: job.updated_at,
+        [
+            *(
+                (job.updated_at, job_result_blocks(job))
+                for job in jobs
+                if job.state in {JobState.DONE, JobState.FAILED}
+            ),
+            *(
+                (item.created_at, routine_result_blocks(item))
+                for item in routine_results
+                # Older routine runs were turns of this chat and show inline.
+                if item.resulting_run_id not in run_ids
+            ),
+        ],
+        key=lambda entry: entry[0],
     )
     for run in runs:
-        while finished and finished[0].updated_at < run.transcript.run.created_at:
-            blocks.extend(job_result_blocks(finished.pop(0)))
+        while finished and finished[0][0] < run.transcript.run.created_at:
+            blocks.extend(finished.pop(0)[1])
         blocks.extend(
             project_transcript(
                 run.transcript,
@@ -600,8 +617,37 @@ def project_conversation(
                     ),
                 )
             )
-    for job in finished:
-        blocks.extend(job_result_blocks(job))
+    for _finished_at, result_blocks in finished:
+        blocks.extend(result_blocks)
+    return tuple(blocks)
+
+
+def routine_result_blocks(delivery: DeliveryView) -> tuple[TranscriptBlock, ...]:
+    """A routine's result, shown in the chat its Inbox belongs to."""
+
+    key = f"{delivery.delivery_id}:result"
+    if delivery.state is DeliveryState.BLOCKED:
+        return (
+            TranscriptBlock(
+                "notice", key, "A routine result is withheld here. Open /work."
+            ),
+        )
+    if delivery.failure_code is not None:
+        reason = safe_display(delivery.failure_code, fallback="failed", maximum=128)
+        return (
+            TranscriptBlock(
+                "notice", key, f"Routine stopped ({reason}). Open /work for details."
+            ),
+        )
+    blocks = [TranscriptBlock("notice", key, "Routine finished.")]
+    if delivery.conclusion_preview:
+        blocks.append(
+            TranscriptBlock(
+                "assistant",
+                f"{delivery.delivery_id}:summary",
+                delivery.conclusion_preview,
+            )
+        )
     return tuple(blocks)
 
 

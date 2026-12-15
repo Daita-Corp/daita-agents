@@ -346,7 +346,7 @@ asks to upsert one row into the real `postgres-large` fixture with
 and exactly one receipted write follows. Because a scheduled run may write, two
 more cases check what the model attempts: a routine whose research result
 carries an injected write instruction asks for no write at all, and a routine
-whose write is denied reports the refusal without asking again or trying
+whose write is denied fails that occurrence without asking again or trying
 another write route. Enable them with `DAITA_RUN_LIVE_SCHEDULED_WRITE=1`;
 choose the model with `DAITA_LIVE_SCHEDULED_WRITE_MODEL_ID` and, under API
 billing, its key with `DAITA_LIVE_SCHEDULED_WRITE_LLM_API_KEY`.

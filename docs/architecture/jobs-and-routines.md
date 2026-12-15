@@ -190,8 +190,15 @@ names to ids and relative timing to instants) and owns list, inspect, update,
 pause, resume, run-now and disable. `RoutineSupervisor` computes due slots,
 conditionally claims occurrences, fences stale work, fixes each run's scope at
 start, invokes `AgentLoop`, and atomically finalizes the occurrence and its
-delivery. Mutation tools return a compact identity, revision, state and
-schedule receipt; inspection shows the full record.
+delivery. Each run lives in the routine's own conversation, named by its
+routine id, and imports no history; the routine's `conversation_id` is only its
+Inbox destination, where the TUI shows each result in the chat. The supervisor
+runs one occurrence per routine at a time and up to six routines of an agent
+side by side, within the host's background execution slots. A run waiting on a
+card counts as one of the six; it never holds up its chat, and holds up other
+routines only when six wait at once. Mutation tools return
+a compact identity, revision, state and schedule receipt; inspection shows the
+full record.
 
 Routines support exact one-time, anchored interval, and IANA-timezone calendar
 schedules with explicit daylight-saving gap/overlap behavior; relative timing
@@ -200,7 +207,7 @@ resolved when the routine is saved. Raw prompt text never determines whether a
 time slot is due. Fixed code defaults, with no options:
 
 - delivery to the routine's conversation Inbox (a routine created outside a
-  conversation gets a new one of its own);
+  conversation delivers to its own conversation, the one its runs live in);
 - after downtime the latest missed slot runs once and older ones are skipped,
   logged with their count (not stored); there is no backlog;
 - a slot that falls due while the previous run is still going is skipped and
@@ -210,22 +217,36 @@ time slot is due. Fixed code defaults, with no options:
   wait does not count against its time. A routine has no sensitivity ceiling of
   its own; its prompt counts as internal;
 - a recurring routine runs until paused or disabled, and pauses as Needs you
-  after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, refused approvals
-  included; resuming clears the count;
+  after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, denied, unanswered
+  and refused approvals included; resuming clears the count;
 - a one-time routine ends after it runs.
 
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
 computer files, and creating, changing or running routines and jobs). Reads
-just run; a write or external action is refused at once (`approval_unavailable`)
-and the occurrence fails, because nobody can answer while it runs and grants
-at creation (invariant 5) are stored only from home revision 5. An uncertain receipt from an earlier
-version pauses the routine until a person resolves it.
+just run; a write with an effect receipt (a relational write, an admitted MCP
+action) asks a person at the time, as a job's main run does: the card names
+the routine, any client answering background cards (the TUI) shows it, a
+desktop notification goes out when no client watches, and the run's clock
+stops while it is open. Denied, or unanswered within 10 minutes, nothing is
+written and the run ends (`approval_denied`, `approval_unanswered`), failing
+the occurrence; after a denial no other action in that step runs. A local save
+that would need a card (`ApprovalRule.local_refusal`) is refused and the run
+goes on (invariant 5). With no approval handler (library mode without one) the
+write is refused at once (`approval_unavailable`) and the occurrence fails.
+The claim token, not the claim lease, fences the bind: recovery renews an
+expired claim with a new token, and skips routines whose run is going in this
+host, so a run that waited long for a slot still binds and nothing runs twice.
+Once a run is bound, recovery never rebinds or reruns it; the routine stays
+active, so its next slot skips rather than overlapping. Grants at creation
+(invariant 5) are stored only from home revision 5. An uncertain receipt
+pauses the routine until a person resolves it.
 
 A scheduled run may `delegate`. Its sub-runs are `SCHEDULED_ROUTINE` runs with a
 code-owned sub-run instruction, inside the occurrence's deadline and scratchpad
-area, refusing approvals like the main run. Their delegation lives only in the
+area, refusing approvals at once as a job's sub-runs do (the routine's sub-run
+rule in `run_modes.MODE_POLICIES`); the main run can ask instead. Their delegation lives only in the
 supervisor's memory; each sub-run's conversation id is
 `routine_subrun_conversation(occurrence_id, delegation_id)`, and settlement
 charges the occurrence every run in that conversation prefix (measured usage,

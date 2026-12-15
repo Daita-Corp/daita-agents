@@ -184,7 +184,7 @@ def test_cutover_removed_global_run_state_and_registered_only_revision_two():
     assert "self._run_lock" not in embedded
     assert "def _run_locked" not in embedded
     assert "execution_capacity=host_capacity.execution_capacity" in embedded
-    assert daita.HostCapacityLimits().execution_capacity == 5
+    assert daita.HostCapacityLimits().execution_capacity == 8
     assert (
         "foreground_execution_reserve=host_capacity.foreground_execution_reserve"
         in embedded
