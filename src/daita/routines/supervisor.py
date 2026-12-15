@@ -63,9 +63,11 @@ _IDLE_WAIT_SECONDS = 300.0
 # Loop exits do not carry the provider's retry-after, so the window is bounded here.
 _QUOTA_HOLD_INITIAL = timedelta(minutes=5)
 _QUOTA_HOLD_MAXIMUM = timedelta(hours=1)
-# Different routines of one agent that run at once; the rest of the host's
-# background slots stay free for its jobs and other agents.
-_PARALLEL_RUNS = 2
+# Different routines of one agent that run at once, those waiting on a card
+# included. One of the agent's default background slots stays free for its jobs.
+# shortcut: this many unanswered cards hold up the other routines until one is
+# answered or expires; stop counting waiting runs if that shows up.
+_PARALLEL_RUNS = 6
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 
 RoutineRunExecutor = Callable[

@@ -193,9 +193,10 @@ start, invokes `AgentLoop`, and atomically finalizes the occurrence and its
 delivery. Each run lives in the routine's own conversation, named by its
 routine id, and imports no history; the routine's `conversation_id` is only its
 Inbox destination, where the TUI shows each result in the chat. The supervisor
-runs one occurrence per routine at a time and up to two routines of an agent
-side by side, within the host's background execution slots, so a run waiting
-on a card holds up neither its chat nor another routine. Mutation tools return
+runs one occurrence per routine at a time and up to six routines of an agent
+side by side, within the host's background execution slots. A run waiting on a
+card counts as one of the six; it never holds up its chat, and holds up other
+routines only when six wait at once. Mutation tools return
 a compact identity, revision, state and schedule receipt; inspection shows the
 full record.
 

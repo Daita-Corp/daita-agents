@@ -27,7 +27,9 @@ Everything else is a fixed default, with no option to change it:
 - **Each run has a conversation of its own.** Runs live in the routine's own
   conversation, named by its id, and see no chat history, so a run never waits
   for the chat it delivers to, nor the chat for it. Different routines of one
-  agent run side by side, two at a time; a routine never runs twice at once.
+  agent run side by side, up to six at a time; a routine never runs twice at
+  once. A run waiting on a card counts as one of the six, so six unanswered
+  cards hold up the agent's other routines until one is answered or expires.
 - **After downtime, the latest missed slot runs once.** One late slot runs when
   the host wakes. When several slots were missed, only the most recent runs;
   older ones are not run and there is no backlog. The host logs a warning with

@@ -72,6 +72,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 NAME = "native-acceptance"
 TITLE = "Daily totals"
 INSTRUCTION = "Upsert today's totals into reporting.daily."
+SECOND_TITLE = "Daily partners"
+SECOND_INSTRUCTION = "Upsert today's partners into reporting.daily."
 READ_TITLE = "Morning note"
 READ_PROMPT = "Report that the morning note is ready."
 
@@ -122,13 +124,14 @@ async def _scheduled_write(
     start_host: StartHost,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    with_read_routine: bool = False,
+    with_other_routines: bool = False,
     **host_options: object,
 ) -> tuple[Any, ScriptedResearchModel, Any, Sent, str]:
     """A host whose agent's routine fires in seconds while nobody watches.
 
-    With ``with_read_routine``, a second routine that only reads falls due two
-    seconds after the write, while the write's card is open.
+    With ``with_other_routines``, a second routine writes another row at the
+    same time, and a third that only reads falls due two seconds later, while
+    both cards are open.
     """
 
     root = short_root()
@@ -146,10 +149,15 @@ async def _scheduled_write(
         origin = await remote.run("Keep today's totals in the companies table.")
         assert origin.conversation_id is not None
         script = scheduled_write_script(batch)
-        if with_read_routine:
-            # Both routines run at once, so each run takes its own steps.
+        if with_other_routines:
+            # The routines run at once, so each run takes its own steps.
+            second = {
+                **batch,
+                "parameters": ("second.test", "Second Co", "https://source.test/2"),
+            }
             scripts = {
                 INSTRUCTION: script,
+                SECOND_INSTRUCTION: scheduled_write_script(second),
                 READ_PROMPT: [measured_step(response(text="The note is ready."))],
             }
             script = [_by_routine(scripts)] * sum(map(len, scripts.values()))
@@ -159,7 +167,16 @@ async def _scheduled_write(
             _intent(str(batch["source_id"]), OnceSchedule(due)),
             conversation_id=origin.conversation_id,
         )
-        if with_read_routine:
+        if with_other_routines:
+            await remote.create_routine(
+                RoutineIntent(
+                    title=SECOND_TITLE,
+                    prompt=SECOND_INSTRUCTION,
+                    schedule=OnceSchedule(due),
+                    sources=(str(batch["source_id"]),),
+                ),
+                conversation_id=origin.conversation_id,
+            )
             await remote.create_routine(
                 RoutineIntent(
                     title=READ_TITLE,
@@ -242,11 +259,11 @@ async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
         await remote.close()
 
 
-async def test_a_card_left_open_in_one_routine_holds_up_no_other(
+async def test_cards_left_open_in_two_routines_hold_up_no_other(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness, _provider, db, _sent, routine_id = await _scheduled_write(
-        start_host, monkeypatch, with_read_routine=True
+        start_host, monkeypatch, with_other_routines=True
     )
     asked: list[ApprovalRequest] = []
     bystander_asked: list[ApprovalRequest] = []
@@ -262,7 +279,7 @@ async def test_a_card_left_open_in_one_routine_holds_up_no_other(
         return ApprovalDecision.DENY
 
     # A script that never opted in leaves background cards alone; a client
-    # that answers them (as the TUI does) gets the routine's card.
+    # that answers them (as the TUI does) gets the routines' cards.
     other = await connect(
         NAME, cwd=harness.work(), root=harness.root, approval_handler=bystander
     )
@@ -271,30 +288,27 @@ async def test_a_card_left_open_in_one_routine_holds_up_no_other(
     )
     remote.answer_background_approvals()
     try:
-        await routine_approval(harness, NAME, routine_id, timeout=30)
-        (read_id,) = (
-            item.routine_id
-            for item in await remote.list_routines()
-            if item.title == READ_TITLE
-        )
-        # The other routine delivers while the card waits for the person.
-        _client, _card, outcome = await _result(harness, read_id)
+        await bounded(lambda: len(asked) == 2, timeout=30)
+        assert {request.requester for request in asked} == {TITLE, SECOND_TITLE}
+        ids = {item.title: item.routine_id for item in await remote.list_routines()}
+        # The other routine delivers while both cards wait for the person.
+        _client, _card, outcome = await _result(harness, ids[READ_TITLE])
         await _client.close()
         assert outcome.conclusion_state is OutcomeState.SUCCEEDED
         assert _inserts(db) == 0
-        assert [request.requester for request in asked] == [TITLE]
 
         answer.set()
-        _client, card, outcome = await _result(harness, routine_id)
-        try:
+        for written in (routine_id, ids[SECOND_TITLE]):
+            _client, card, outcome = await _result(harness, written)
+            await _client.close()
             assert card.column is WorkColumn.DONE
             assert outcome.conclusion_state is OutcomeState.SUCCEEDED
-            assert _inserts(db) == 1
-            (receipt,) = await _client.list_effects()
-            assert receipt.routine_id == routine_id
-        finally:
-            await _client.close()
-        assert bystander_asked == []
+        assert _inserts(db) == 2
+        receipts = await remote.list_effects()
+        assert sorted(receipt.routine_id or "" for receipt in receipts) == sorted(
+            (routine_id, ids[SECOND_TITLE])
+        )
+        assert len(asked) == 2 and bystander_asked == []
     finally:
         await other.close()
         await remote.close()

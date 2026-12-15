@@ -26,7 +26,7 @@ their format.
 - **Routines run in a conversation of their own.** Each run lives in the
   routine's own conversation, so it never waits for the chat it delivers to,
   and that chat no longer waits for it; its result shows in the chat as a
-  routine result. Up to two routines of an agent run side by side, a routine
+  routine result. Up to six routines of an agent run side by side, a routine
   never runs twice at once, and a run that waits for an execution slot keeps
   its claim. Routine runs no longer push the chat's own turns out of the
   model's history. A routine created outside a conversation delivers to the

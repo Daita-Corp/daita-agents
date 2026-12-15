@@ -11,6 +11,7 @@ import pytest
 import daita.storage.sql_deliveries as delivery_store_module
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capability_runtime import CapabilityRuntime
+from daita.config import HostCapacityLimits
 from daita.distribution import DistributionOwner, OutcomeState
 from daita.identity import AgentIdentity
 from daita.llm.models import (
@@ -955,14 +956,18 @@ async def test_a_routine_waiting_for_a_slot_keeps_its_claim_and_holds_up_no_othe
         await store.close()
 
 
-async def test_an_agent_runs_at_most_two_routines_at_once(tmp_path) -> None:
+async def test_an_agents_routines_leave_a_background_slot_for_its_jobs(
+    tmp_path,
+) -> None:
+    limits = HostCapacityLimits()
+    background = limits.execution_capacity - limits.foreground_execution_reserve
     store = await SQLiteStateStore.open(tmp_path / "state.db")
     await _seed_conversation(store)
     routines = [
         await store.admit_scheduled_routine(
             replace(_routine(), routine_id=f"routine-{name}")
         )
-        for name in ("a", "b", "c")
+        for name in range(background + 1)
     ]
     distribution = DistributionOwner(agent_id="agent-1", store=store)
     artifacts = await AgentHomeArtifactStore.open(
@@ -1021,7 +1026,7 @@ async def test_an_agent_runs_at_most_two_routines_at_once(tmp_path) -> None:
         async with asyncio.timeout(10):
             while len(running) < 2:
                 await asyncio.sleep(0.01)
-        # Another pass finds the third routine due; it still waits its turn.
+        # Another pass finds more routines due; they still wait their turn.
         supervisor.wake()
         await asyncio.sleep(0.2)
         release.set()
@@ -1030,7 +1035,7 @@ async def test_an_agent_runs_at_most_two_routines_at_once(tmp_path) -> None:
             assert (await _wait_for_terminal(store, occurrence_id)).disposition is (
                 RoutineOccurrenceDisposition.COMPLETED
             )
-        assert most == 2
+        assert most < background
     finally:
         release.set()
         await supervisor.close()
