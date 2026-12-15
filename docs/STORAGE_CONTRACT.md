@@ -250,8 +250,8 @@ effects are never replayed, and storage errors must not become ordinary executor
 failures eligible for automatic replay.
 
 `Agent.background_status()` returns one payload-free `SupervisorStatus` each for
-`jobs` and `routines`, with `state`, `consecutive_failures` and a code-owned
-`failure_code`. Logs and status never include driver error messages or
+`jobs` and `routines`, with `state`, `consecutive_failures`, a code-owned
+`failure_code` and `active_runs`, the runs in progress. Logs and status never include driver error messages or
 connection details.
 
 | State | Meaning for a host |
@@ -262,9 +262,19 @@ connection details.
 | `stopped` | Not running: not started, closed, or stopped because host admission closed. Not a failure. |
 
 A `failed` supervisor is restarted only by closing the agent and opening it again
-with normal ownership admission; `wake()` cannot bypass it. A long-lived host
-should poll `background_status()` and close and reopen the agent when any status
-is `failed`.
+with normal ownership admission; `wake()` cannot bypass it. Daita's own host
+does this: every 15 seconds it checks each open agent and reopens one whose
+supervisor is `failed`. It waits for runs and open questions first, for at most
+30 minutes, because closing an agent cuts off its runs. It tries at once, then
+after 30 seconds, doubling up to 15 minutes, until the supervisors have run
+without an error for 10 minutes. A failed reopen is retried the same way; an
+agent a person closed or deleted is not, and one another process owns is never
+taken over. The person gets one notification when a reopen fails or does not
+last, and `daita host status` names the agent and the code meanwhile.
+
+A program that embeds Daita does this itself: poll `background_status()`, and
+close and reopen the agent when any status is `failed`, preferably once
+`active_runs` is 0.
 
 | Operation family | Atomic boundary and replay rules |
 | --- | --- |

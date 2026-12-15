@@ -258,7 +258,8 @@ after a crash and across logins, register it as a login service:
 daita host install
 ```
 
-`daita host status` shows whether it runs and which agents it holds;
+`daita host status` shows whether it runs, which agents it holds and any agent
+whose background work is stopped;
 `daita host stop` stops it. It handles `SIGINT` and `SIGTERM`, finishes or
 cancels active runs, and closes every agent before exiting. It uses the same
 writer lock as a script's `Agent.open()`, which is refused while the host holds
@@ -269,6 +270,13 @@ If a host stops, persisted routines and occurrences remain inspectable but no
 new due work runs. On reopen, Daita fences stale claims, finalizes a run that
 was already durably terminal without rerunning it, and preserves exactly one
 logical inbox delivery.
+
+If an agent's background work stops on an error while the host runs, the host
+reopens the agent by itself, and an overdue routine then runs once. If that does
+not help, you get one desktop notification and the host keeps trying. `daita
+host status` shows the reason as a code: `agent_locked`, for example, means
+another program has the agent open. When it says to run `daita host restart`,
+the host could not close the agent and only a restart helps.
 
 ### Next wake time
 

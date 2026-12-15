@@ -167,6 +167,7 @@ class RoutineSupervisor:
             ),
             consecutive_failures=self._consecutive_failures,
             failure_code=self._failure_code,
+            active_runs=len(self._running()),
         )
 
     def _stop_for_host_close(self) -> None:

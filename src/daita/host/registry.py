@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -18,21 +19,38 @@ from ..hosting.errors import (
     AgentAlreadyExistsError,
     AgentHomeError,
     AgentModelConfigurationError,
+    AgentNotFoundError,
     HostActiveError,
 )
 from ..jobs.models import LIVE_JOB_STATES
 from ..observation import AgentEvent, AgentEventKind
 from ..routines import RoutineState
+from ..storage.errors import StorageError
 from ..workspace import LocalFileAccess, LocalWorkspace, working_directory
 from .events import EventBus
 from .interactions import InteractionHub, InteractionKind, approval_handler
-from .protocol import AgentLockedError, EventType, WorkspaceBusyError
+from .protocol import (
+    ERROR_CODES,
+    AgentLockedError,
+    EventType,
+    WorkspaceBusyError,
+)
 from .runs import CURRENT_RUN, RunManager
 
 if TYPE_CHECKING:
     from ..security import KeychainStore
 
 _LOGGER = logging.getLogger("daita.host")
+# Attempts to reopen one agent wait this long after the first, then twice as
+# long each time up to the cap, so work resumes within the cap of a fault ending.
+REOPEN_SECONDS = 30.0
+REOPEN_MAX_SECONDS = 15 * 60.0
+# Runs and open questions hold a reopen this long: the working time of the
+# longest background run (a job's), so one already going can usually finish.
+REOPEN_HOLD_SECONDS = 30 * 60.0
+# The wait starts over once supervisors ran this long without an error: two of
+# their longest idle waits (5 minutes), so each has looked at its work again.
+HEALTHY_SECONDS = 10 * 60.0
 
 
 @dataclass(slots=True)
@@ -41,6 +59,25 @@ class _Entry:
     workspace: LocalWorkspace
     # Opened without its saved model settings, which this release cannot admit.
     requires_replacement: bool = False
+
+
+@dataclass(slots=True)
+class _Recovery:
+    """One agent whose background work stopped, kept until it stays healthy."""
+
+    workspace: LocalWorkspace
+    # Failure code by supervisor, as last seen; empty once the agent reopened.
+    failures: dict[str, str | None] = field(default_factory=dict)
+    stopped_at: float = 0.0
+    attempts: int = 0
+    next_at: float = 0.0
+    healthy_since: float | None = None
+    # Why the last reopen failed; only a new host process helps a failed close.
+    reopen_error: str | None = None
+    restart_host: bool = False
+    # Reopening did not help, and whether the person was told so.
+    failing: bool = False
+    told: bool = False
 
 
 class AgentRegistry:
@@ -67,6 +104,8 @@ class AgentRegistry:
         self._locks: dict[str, asyncio.Lock] = {}
         # When each agent was last used by a client, for the idle policy (§10.7).
         self._used: dict[str, float] = {}
+        self._recoveries: dict[str, _Recovery] = {}
+        self._reopening: dict[str, asyncio.Task[None]] = {}
 
     def open_names(self) -> tuple[str, ...]:
         return tuple(sorted(self._entries))
@@ -130,6 +169,10 @@ class AgentRegistry:
             await self._close(name)
 
     async def close_all(self) -> None:
+        reopening = tuple(self._reopening.values())
+        for task in reopening:
+            task.cancel()
+        await asyncio.gather(*reopening, return_exceptions=True)
         for name in self.open_names():
             await self.close(name)
 
@@ -138,7 +181,12 @@ class AgentRegistry:
 
         for name in self.open_names():
             agent = self.opened(name)
-            if agent is None or self._idle_for(name) < seconds:
+            # A reopen holds the agent's lock, perhaps for long; never wait on it.
+            if (
+                agent is None
+                or name in self._reopening
+                or self._idle_for(name) < seconds
+            ):
                 continue
             try:
                 keep = await _has_background_work(agent)
@@ -154,6 +202,122 @@ class AgentRegistry:
                 if self._idle_for(name) >= seconds:
                     _LOGGER.info("closing idle agent: %s", name)
                     await self._close(name)
+
+    def recover(self) -> tuple[tuple[str, bool], ...]:
+        """Start reopening agents whose supervisors gave up; never wait for one.
+
+        Returns the agents to tell the person about, once per stoppage, each
+        with whether only restarting the host can help.
+        """
+
+        now = self._clock()
+        for name, entry in self._entries.items():
+            self._check(name, entry, now)
+        for name, recovery in self._recoveries.items():
+            healthy = name in self._entries and not recovery.failures
+            if (
+                healthy
+                or name in self._reopening
+                or now < recovery.next_at
+                or self._held(name, recovery)
+            ):
+                continue
+            self._reopening[name] = asyncio.create_task(self._recover(name, recovery))
+        tell = []
+        for name, recovery in self._recoveries.items():
+            if recovery.failing and not recovery.told:
+                recovery.told = True
+                tell.append((name, recovery.restart_host))
+        return tuple(tell)
+
+    def stopped(self) -> tuple[dict[str, object], ...]:
+        """Agents whose background work is stopped, and why, in codes only."""
+
+        found: list[dict[str, object]] = []
+        for name in sorted({*self._entries, *self._recoveries}):
+            entry, recovery = self._entries.get(name), self._recoveries.get(name)
+            failures: Mapping[str, str | None] = {}
+            if entry is not None:
+                failures = _failures(entry.agent)
+            elif recovery is not None:
+                failures = recovery.failures
+            error = None if recovery is None else recovery.reopen_error
+            if failures or error is not None:
+                found.append(
+                    {
+                        "agent": name,
+                        "failures": dict(failures),
+                        "reopen_error": error,
+                        "restart_host": recovery is not None and recovery.restart_host,
+                    }
+                )
+        return tuple(found)
+
+    def _check(self, name: str, entry: _Entry, now: float) -> None:
+        recovery = self._recoveries.get(name)
+        failures = _failures(entry.agent)
+        if not failures:
+            if recovery is None:
+                return
+            if any(item.state != "running" for item in entry.agent.background_status()):
+                recovery.healthy_since = None
+            elif recovery.healthy_since is None:
+                recovery.healthy_since = now
+            elif now - recovery.healthy_since >= HEALTHY_SECONDS:
+                del self._recoveries[name]
+            return
+        if recovery is None:
+            recovery = self._recoveries[name] = _Recovery(entry.workspace)
+        if not recovery.failures:
+            recovery.stopped_at = now
+            # It was reopened not long ago and that did not last.
+            recovery.failing = recovery.failing or recovery.attempts > 0
+        for supervisor in failures.keys() - recovery.failures.keys():
+            _LOGGER.warning(
+                "background work stopped: %s %s (%s)",
+                name,
+                supervisor,
+                failures[supervisor],
+            )
+        recovery.failures = failures
+
+    def _held(self, name: str, recovery: _Recovery) -> bool:
+        """Whether work in progress still holds back reopening an open agent."""
+
+        entry = self._entries.get(name)
+        return (
+            entry is not None
+            and self._clock() - recovery.stopped_at < REOPEN_HOLD_SECONDS
+            and (
+                self._busy(name)
+                or any(item.active_runs for item in entry.agent.background_status())
+            )
+        )
+
+    async def _recover(self, name: str, recovery: _Recovery) -> None:
+        try:
+            async with self._lock(name):
+                # While this waited for the lock, a person may have closed or
+                # deleted the agent, a client opened it, or a run started.
+                entry = self._entries.get(name)
+                if self._recoveries.get(name) is not recovery or (
+                    entry is not None
+                    and (not _failures(entry.agent) or self._held(name, recovery))
+                ):
+                    return
+                recovery.attempts += 1
+                _LOGGER.info("reopening agent: %s (try %d)", name, recovery.attempts)
+                workspace = recovery.workspace if entry is None else entry.workspace
+                try:
+                    await self._replace(name, entry, workspace)
+                except Exception:
+                    pass  # _replace logged and recorded it; a later sweep tries again
+                recovery.next_at = self._clock() + min(
+                    REOPEN_MAX_SECONDS,
+                    REOPEN_SECONDS * 2 ** min(recovery.attempts - 1, 16),
+                )
+        finally:
+            del self._reopening[name]
 
     def _idle_for(self, name: str) -> float:
         now = self._clock()
@@ -179,7 +343,9 @@ class AgentRegistry:
         entry = self._entries.get(name)
         if entry is not None and cwd is None:
             return entry.agent
-        workspace = self._for(cwd)
+        lost = self._recoveries.get(name)
+        # An agent that could not reopen keeps its folder for a client without one.
+        workspace = lost.workspace if lost and cwd is None else self._for(cwd)
         if entry is None:
             return await self._admit(name, workspace, "opened", recover)
         if entry.workspace == workspace:
@@ -196,13 +362,37 @@ class AgentRegistry:
         return bool(self._runs.active(name) or self._hub.pending(name))
 
     async def _replace(
-        self, name: str, entry: _Entry, workspace: LocalWorkspace
+        self, name: str, entry: _Entry | None, workspace: LocalWorkspace
     ) -> Agent:
-        # shortcut: a non-run request still in flight on the old instance
-        # fails when it closes; track in-flight calls if that shows up.
-        del self._entries[name]
-        await entry.agent.close()
-        return await self._admit(name, workspace, "reopened", recover=True)
+        """Close the agent if open and open it again; recover() retries a failure."""
+
+        if entry is not None:
+            # shortcut: a non-run request still in flight on the old instance
+            # fails when it closes; track in-flight calls if that shows up.
+            del self._entries[name]
+            try:
+                await entry.agent.close()
+            except Exception as error:
+                # Go on: most failures still release the writer lock, and while
+                # this process holds it the open below is refused.
+                _LOGGER.warning(
+                    "agent close failed: %s (%s)", name, type(error).__name__
+                )
+        try:
+            return await self._admit(name, workspace, "reopened", recover=True)
+        except AgentNotFoundError:
+            self._recoveries.pop(name, None)  # deleted outside this host
+            raise
+        except Exception as error:
+            _LOGGER.warning("agent reopen failed: %s (%s)", name, type(error).__name__)
+            recovery = self._recoveries.setdefault(name, _Recovery(workspace))
+            recovery.reopen_error = _code(error)
+            recovery.restart_host = (
+                isinstance(error, AgentLockedError)
+                and (error.holder or {}).get("pid") == os.getpid()
+            )
+            recovery.failing = True
+            raise
 
     async def _admit(
         self, name: str, workspace: LocalWorkspace, state: str, recover: bool
@@ -220,6 +410,11 @@ class AgentRegistry:
             )
             requires_replacement = True
         self._entries[name] = _Entry(agent, workspace, requires_replacement)
+        recovery = self._recoveries.get(name)
+        if recovery is not None:
+            recovery.failures = {}
+            recovery.healthy_since = recovery.reopen_error = None
+            recovery.restart_host = False
         self._bus.publish(name, EventType.AGENT_STATE, {"state": state})
         return agent
 
@@ -256,6 +451,7 @@ class AgentRegistry:
             WRITER_ROLE.reset(token)
 
     async def _close(self, name: str) -> None:
+        self._recoveries.pop(name, None)  # closed on purpose: never bring it back
         entry = self._entries.pop(name, None)
         if entry is not None:
             await entry.agent.close()
@@ -277,6 +473,27 @@ class AgentRegistry:
 
     def _lock(self, name: str) -> asyncio.Lock:
         return self._locks.setdefault(name, asyncio.Lock())
+
+
+def _code(error: Exception) -> str:
+    """A code-owned name for an error; its message may hold private details."""
+
+    if isinstance(error, StorageError):
+        return error.code
+    return next(
+        (ERROR_CODES[kind] for kind in type(error).__mro__ if kind in ERROR_CODES),
+        "unexpected_error",
+    )
+
+
+def _failures(agent: Agent) -> dict[str, str | None]:
+    """The failure code of each supervisor that gave up, by its name."""
+
+    return {
+        item.name: item.failure_code
+        for item in agent.background_status()
+        if item.state == "failed"
+    }
 
 
 async def _has_background_work(agent: Agent) -> bool:

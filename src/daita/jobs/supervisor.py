@@ -339,6 +339,7 @@ class JobSupervisor:
             ),
             consecutive_failures=self._consecutive_failures,
             failure_code=self._failure_code,
+            active_runs=len(self._workers),
         )
 
     async def start(self) -> None:

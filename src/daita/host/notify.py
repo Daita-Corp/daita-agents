@@ -3,6 +3,7 @@
 Text is fixed per kind and names only the agent: never tool arguments, query
 text, data values, routine titles or secrets. At most one notification per
 agent per interval; later items wait and leave together ("3 items need you").
+Background work that stays stopped is told at once, once per stoppage.
 """
 
 from __future__ import annotations
@@ -93,6 +94,18 @@ class Notifier:
         ]
         state.seen = set(current)
         self._post(agent, fresh)
+
+    def background_stopped(self, agent: str, *, restart_host: bool) -> None:
+        """Say that background work stays stopped, also while a client watches.
+
+        No client shows it, so a watching one does not replace the notification.
+        """
+
+        if self._is_enabled():
+            text = "{agent}: background work has stopped. " + (
+                "Run: daita host restart" if restart_host else "Run: daita host status"
+            )
+            self._deliver(text.format(agent=agent))
 
     def watched(self, agent: str) -> bool:
         """True while a client watches; what it sees then is never reported later."""

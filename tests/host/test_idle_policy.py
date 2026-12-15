@@ -3,35 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from datetime import timedelta
 
 import pytest
 
 from daita import connect
 from tests.support.approval_learning import MockModelProvider
-from tests.support.host import StartHost, bounded, measured, scheduled_routine
+from tests.support.host import (
+    Clock,
+    StartHost,
+    bounded,
+    measured,
+    scheduled_routine,
+)
 
 pytestmark = pytest.mark.integration
 
 IDLE = 60.0
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def tick(self, seconds: float = 10.0) -> None:
-        self.now += seconds
-
-    def ticked(self, condition: Callable[[], bool]) -> bool:
-        """Advance, then check; a bounded() probe that moves time each try."""
-
-        self.tick()
-        return condition()
 
 
 async def test_an_unwatched_agent_without_background_work_closes_when_idle(

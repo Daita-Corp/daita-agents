@@ -28,6 +28,8 @@ class SupervisorStatus:
     state: Literal["running", "retrying", "failed", "stopped"]
     consecutive_failures: int = 0
     failure_code: str | None = None
+    # Runs in progress, which closing the agent would cut off.
+    active_runs: int = 0
 
 
 class AgentEventKind(str, Enum):
