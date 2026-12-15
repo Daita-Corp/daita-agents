@@ -41,6 +41,16 @@ their format.
   `effect_unresolved`, as if the first had gone wrong. It now asks for approval
   and waits its turn. A write whose outcome is really unknown still blocks
   until a person resolves it.
+- **Stopped background work restarts by itself.** When an agent's job or
+  routine supervisor gave up after repeated or serious storage errors, its
+  scheduled work stayed stopped, silently, until something reopened the agent.
+  The host now reopens it, once its runs and open questions have finished or 30
+  minutes have passed, and an overdue routine then runs once. It keeps trying,
+  less and less often, up to every 15 minutes. If a reopen fails or does not
+  last, you get one notification, and `daita host status` names the agent and
+  the reason while it lasts. Programs that embed Daita still do this
+  themselves; `SupervisorStatus.active_runs` now tells them whether a run is in
+  progress (#215).
 - **Fewer routine failures under load.** Routines that fail together on a
   provider quota no longer stretch the hold to an hour, and a closing host
   claims no more routines.

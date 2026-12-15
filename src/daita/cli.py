@@ -1979,6 +1979,8 @@ def _host_command(args: argparse.Namespace) -> int:
                 )
             else:
                 print(f"Agents open: {', '.join(status['agents']) or 'none'}")  # type: ignore[arg-type]
+                for item in status["stopped"]:  # type: ignore[attr-defined]
+                    _print_stopped(item)
                 print(f"Socket: {status['socket']}")
         if not args.as_json:
             print(
@@ -1997,6 +1999,18 @@ def _host_command(args: argparse.Namespace) -> int:
     if args.follow:
         _follow_log(paths.log)
     return 0
+
+
+def _print_stopped(item: Mapping[str, typing.Any]) -> None:
+    reasons = [f"{name}: {code}" for name, code in item["failures"].items()]
+    if item["reopen_error"] is not None:
+        reasons.append(f"cannot reopen: {item['reopen_error']}")
+    print(f"Background work stopped: {item['agent']} ({', '.join(reasons)})")
+    print(
+        "  Run: daita host restart"
+        if item["restart_host"]
+        else "  Daita keeps trying to reopen it."
+    )
 
 
 def _describe_host(item: Mapping[str, object]) -> str:

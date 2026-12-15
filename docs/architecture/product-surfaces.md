@@ -58,11 +58,19 @@ real host state (`● host`, `◌ reconnecting`, `○ host stopped`) from the ho
 status route and `agent_state` events, never a static indicator; `/status`
 prints the connection as a `Host` line with the same guidance. `daita host
 status` reports whether the host runs, its pid, version, socket and log path,
-the agents it holds and how many clients watch them, and whether the login
+the agents it holds and how many clients watch them, each agent whose
+background work is stopped with its failure codes, and whether the login
 service serves this state root or another one. `daita host restart` drains and
 restarts the host; `daita host list` lists every `daita host serve` process of
 the user from the process table, including hosts of other versions and hosts
 whose state root was deleted.
+
+Every 15 seconds the host's sweep reopens agents whose job or routine supervisor
+gave up (`AgentRegistry.recover`; the rules are in
+[`STORAGE_CONTRACT.md`](../STORAGE_CONTRACT.md)), closes idle agents, and
+notifies about new work. Each reopen is its own task, so a slow one delays no
+other agent. An agent that could not reopen stays in the sweep and in
+`daita host status`, and keeps an auto-started host from exiting as idle.
 
 A client replaces a host only when the host is the same or an older version.
 A client older than the host leaves it running and reports that Daita was

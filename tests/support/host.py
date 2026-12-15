@@ -47,6 +47,25 @@ VERSION_HEADERS = {PROTOCOL_HEADER: str(PROTOCOL_VERSION), VERSION_HEADER: __ver
 ACTIVE = frozenset({"queued", "running", "waiting_for_input"})
 
 
+class Clock:
+    """A host clock a test moves, for idle and retry delays."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def tick(self, seconds: float = 10.0) -> None:
+        self.now += seconds
+
+    def ticked(self, condition: Callable[[], bool]) -> bool:
+        """Advance, then check; a bounded() probe that moves time each try."""
+
+        self.tick()
+        return condition()
+
+
 def short_root() -> Path:
     """A state root under /tmp: pytest's tmp_path can exceed the socket limit."""
 
@@ -417,6 +436,7 @@ class EventStream:
 
 __all__ = [
     "ACTIVE",
+    "Clock",
     "EventStream",
     "HostHarness",
     "StartHost",

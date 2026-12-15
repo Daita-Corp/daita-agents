@@ -31,6 +31,7 @@ from tests.support.jobs import (
     JobModel,
     in_state,
     job_payload,
+    open_job_agent,
     reply,
     tool_result,
     wait_for_job,
@@ -120,6 +121,48 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
         assert committed["receipt_id"] == receipt.receipt_id
         # Resuming never replays the write, and asks nothing more.
         assert db.inserts() == 1 and len(asked) == 1
+    finally:
+        await agent.close()
+
+
+async def test_a_write_cut_off_by_a_close_holds_the_job_after_the_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committing, lost = asyncio.Event(), asyncio.Event()
+
+    async def lost_commit(connection: Connection) -> None:
+        if not connection.readonly:
+            committing.set()
+            await lost.wait()
+            raise ConnectionError("lost")
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        return ApprovalDecision.APPROVE
+
+    monkeypatch.setattr(Connection, "commit", lost_commit)
+    model = JobModel()
+    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    model.script(main=write_steps(batch))
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await asyncio.wait_for(committing.wait(), timeout=30)
+    finally:
+        closing = asyncio.create_task(agent.close())
+        await asyncio.sleep(0.1)  # the run is being cut off before the answer is lost
+        lost.set()
+        await closing
+    written = db.inserts()
+
+    agent = await open_job_agent(
+        tmp_path, model, name="native-acceptance", reopen=True, approval_handler=approve
+    )
+    try:
+        await wait_for_job(
+            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
+        )
+        (receipt,) = await agent.list_effects(unresolved_only=True)
+        assert receipt.outcome is EffectOutcome.UNCERTAIN
+        assert db.inserts() == written
     finally:
         await agent.close()
 

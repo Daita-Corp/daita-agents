@@ -184,6 +184,7 @@ class Host:
             "socket": self.paths.socket,
             "log": self.paths.log,
             "agents": agents,
+            "stopped": self.registry.stopped(),
             "clients": sum(self.bus.attached(name) for name in agents),
         }
 
@@ -194,12 +195,18 @@ class Host:
         return self._shutdown
 
     async def maintain(self) -> None:
-        """Every sweep: close idle agents, notify new work, exit when idle (§10.7)."""
+        """Every sweep: reopen agents whose background work stopped, close idle
+        ones, notify new work, exit when idle (§10.7)."""
 
         empty_since: float | None = None
         while True:
             await asyncio.sleep(self.sweep_seconds)
             try:
+                if self._shutdown is None:
+                    for name, restart_host in self.registry.recover():
+                        self.notifier.background_stopped(
+                            name, restart_host=restart_host
+                        )
                 await self.registry.close_idle(self.idle_seconds)
                 await self._notify_work()
             except Exception:
@@ -213,7 +220,11 @@ class Host:
                 # no client can reach this host again.
                 self.request_shutdown("socket removed")
                 return
-            if not self.idle_exit or self.registry.open_names():
+            if (
+                not self.idle_exit
+                or self.registry.open_names()
+                or self.registry.stopped()
+            ):
                 empty_since = None
             elif empty_since is None:
                 empty_since = self._clock()
