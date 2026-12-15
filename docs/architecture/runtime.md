@@ -99,7 +99,7 @@ The session owns its cancellation/deadline state, immutable run options and exac
 one `RunSessionWriter`; the writer alone starts, appends to and terminates that run's
 transcript with exact ordering and conversation-predecessor binding. The coordinator
 owns bounded execution admission, keyed conversation ordering, provider admission
-and shutdown drain. Compatibility defaults are five executions, two provider
+and shutdown drain. Defaults are eight executions, three provider
 requests, strict foreground reserves of one, two job sub-runs per agent, two
 PostgreSQL reads per source and four SQLite-pressure permits. Job main runs take
 a `WorkloadClass.JOB` lease; their sub-runs run inside it. Host capacity is runtime configuration,

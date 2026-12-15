@@ -87,7 +87,7 @@ middle of a run.
 ## Host request capacity
 
 `AgentConfig.host_capacity` is an immutable `HostCapacityLimits` for one open
-composition. Defaults are five executions, three simultaneous provider requests (so two job
+composition. Defaults are eight executions, three simultaneous provider requests (so two job
 sub-runs can call the model at once), one strictly reserved foreground slot in each, two job sub-runs, two PostgreSQL
 reads per source and four SQLite state-pressure permits. SQLite source reads and
 MCP binding calls remain capacity one. Capacity never grants a capability or
@@ -119,8 +119,11 @@ Independent conversations can overlap; turns within a conversation remain FIFO.
 Weighted background admission and the effect lane retain their existing owners.
 Provider quotas shared across agent homes remain with the consuming application.
 Use `Agent.admission_diagnostics()` to inspect applied capacities and bounded
-queue, execution and cleanup counters. Current defaults remain the rollback
-configuration until combined offline and live qualification supports a change.
+queue, execution and cleanup counters. Execution capacity defaults to eight
+because a run waiting on an approval card holds a slot without calling the
+model, reading a source or writing state; the other defaults remain the
+rollback configuration until combined offline and live qualification supports
+a change.
 
 ## Adapter boundaries
 

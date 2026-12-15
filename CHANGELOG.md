@@ -31,6 +31,11 @@ their format.
   its claim. Routine runs no longer push the chat's own turns out of the
   model's history. A routine created outside a conversation delivers to the
   conversation its runs live in. Earlier routine runs stay where they are.
+- **More runs can wait at once.** `HostCapacityLimits.execution_capacity` now
+  defaults to 8 (was 5), so seven background runs can go beside the slot kept
+  for the person. A routine or job run waiting on a card holds a slot without
+  calling the model; model calls stay at 3, and source reads and store writes
+  keep their own limits.
 - **Fewer routine failures under load.** Routines that fail together on a
   provider quota no longer stretch the hold to an hour, and a closing host
   claims no more routines.
