@@ -63,6 +63,9 @@ _IDLE_WAIT_SECONDS = 300.0
 # Loop exits do not carry the provider's retry-after, so the window is bounded here.
 _QUOTA_HOLD_INITIAL = timedelta(minutes=5)
 _QUOTA_HOLD_MAXIMUM = timedelta(hours=1)
+# Different routines of one agent that run at once; the rest of the host's
+# background slots stay free for its jobs and other agents.
+_PARALLEL_RUNS = 2
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 
 RoutineRunExecutor = Callable[
@@ -355,6 +358,7 @@ class RoutineSupervisor:
             if (
                 routine.state is RoutineState.ACTIVE
                 and routine.routine_id not in running
+                and len(self._running()) < _PARALLEL_RUNS
                 and occurrence is not None
                 and occurrence.reserved_run_id is None
                 and occurrence.lease_expires_at is not None
@@ -378,6 +382,8 @@ class RoutineSupervisor:
         )
         for routine in due:
             assert routine.next_due_at is not None
+            if not self._can_launch() or len(self._running()) >= _PARALLEL_RUNS:
+                break
             if self._quota_held(now):
                 continue
             try:
@@ -399,13 +405,16 @@ class RoutineSupervisor:
                 continue
             self._launch(occurrence)
 
-    def _launch(self, occurrence: RoutineOccurrence) -> None:
-        if (
+    def _can_launch(self) -> bool:
+        return not (
             self._failed
             or self._host_closed
+            or self._closing
             or self._retry_at > asyncio.get_running_loop().time()
-            or occurrence.routine_id in self._running()
-        ):
+        )
+
+    def _launch(self, occurrence: RoutineOccurrence) -> None:
+        if not self._can_launch() or occurrence.routine_id in self._running():
             return
         task = asyncio.create_task(
             self._run_claimed(occurrence),
@@ -514,6 +523,9 @@ class RoutineSupervisor:
             and result.reason == ProviderErrorCode.RATE_LIMIT_ERROR.value
         ):
             previous = self._quota_holds.get(provider)
+            if previous is not None and previous[0] > self._clock():
+                # Runs started before the hold add nothing to it.
+                return
             window = (
                 _QUOTA_HOLD_INITIAL
                 if previous is None
@@ -546,7 +558,7 @@ class RoutineSupervisor:
             self._agent_id,
             recovered_at=recovered_at,
             claim_token_factory=lambda occurrence_id: self._id_factory("routine-claim"),
-            # A run going here is not stale, however long its card stays open.
+            # A run going here is not stale, however long it waits for a slot.
             skip_routine_ids=self._running(),
         )
         for occurrence in recovered:
@@ -675,7 +687,9 @@ def _run_input(
         agent_id=routine.agent_id,
         message=routine.authorized_instruction,
         created_at=occurrence.claimed_at or occurrence.created_at,
-        conversation_id=routine.conversation_id,
+        # Runs live in the routine's own conversation, so they never queue
+        # behind its chat; results still go to routine.conversation_id's Inbox.
+        conversation_id=routine.routine_id,
         source_scope_ids=routine.source_ids,
         start=RunStartEnvelope(
             origin=RunOrigin.SCHEDULED_ROUTINE,

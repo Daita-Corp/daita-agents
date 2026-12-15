@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import Route, http_routes
 
 TABLE = (
+    Route("GET", "/deliveries", "list_deliveries"),
     Route("GET", "/deliveries/{delivery_id}", "inspect_delivery"),
     Route(
         "POST",

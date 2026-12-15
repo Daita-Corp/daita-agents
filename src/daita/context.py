@@ -2796,8 +2796,9 @@ def _tool_guidance(
         )
     if capability_ids & {"routines.create", "routines.update"}:
         instructions.append(
-            "A routine's run asks the person before each write, and a write "
-            "they deny or leave unanswered fails that run."
+            "A routine's run asks the person before each write to a source or "
+            "external action, and a write they deny or leave unanswered fails "
+            "that run; a local save that would need approval is refused."
         )
     if job_tools_available:
         instructions.append(

@@ -134,6 +134,8 @@ async def _assignment(
     through_tool=False,
     approvals=None,
     approval_seconds=0.0,
+    denied=frozenset(),
+    same_step=False,
     document=False,
     after_run=None,
     clock=None,
@@ -225,6 +227,9 @@ async def _assignment(
         clock=clock,
     )
     usage = ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0")))
+    second = ToolCall(
+        "action-two", view.name, {"target": "admitted-target", "value": 2}
+    )
     script = (
         [
             ModelResponse(
@@ -232,6 +237,7 @@ async def _assignment(
                 finish_reason=FinishReason.TOOL_CALLS,
                 tool_calls=(
                     ToolCall("action-one", view.name, {"target": "admitted-target"}),
+                    *((second,) if same_step else ()),
                 ),
             )
         ]
@@ -330,6 +336,8 @@ async def _assignment(
         if approvals is not None:
             approvals.append(request)
         await asyncio.sleep(approval_seconds)  # a person reading the card
+        if request.call_id in denied:
+            return ApprovalDecision.DENY
         return ApprovalDecision.APPROVE
 
     runtime = CapabilityRuntime(
@@ -462,12 +470,12 @@ async def test_routine_effect_asks_at_the_time_and_records_one_authenticated_rec
     # The card stays open past the run's whole time limit, which it never uses.
     routine = MODE_POLICIES[RunMode.ROUTINE]
     monkeypatch.setitem(
-        MODE_POLICIES, RunMode.ROUTINE, replace(routine, run_seconds=0.5)
+        MODE_POLICIES, RunMode.ROUTINE, replace(routine, run_seconds=2.0)
     )
     approvals: list[ApprovalRequest] = []
     store, owner, runtime, executor, model, inspection, proposal, supervisor = (
         await _assignment(
-            tmp_path, basis=basis, approvals=approvals, approval_seconds=0.7
+            tmp_path, basis=basis, approvals=approvals, approval_seconds=3.0
         )
     )
     try:
@@ -560,6 +568,27 @@ async def test_each_distinct_operation_in_an_occurrence_asks_and_is_receipted(
         assert [item.call_id for item in approvals] == ["action-one", "action-two"]
         assert executor.calls == 2
         assert len(await store.list_effect_receipts("agent-effect")) == 2
+    finally:
+        await store.close()
+
+
+async def test_a_denial_stops_the_other_writes_in_its_step(tmp_path):
+    from daita.capabilities import ApprovalRequest
+
+    approvals: list[ApprovalRequest] = []
+    store, owner, runtime, executor, model, inspection, proposal, supervisor = (
+        await _assignment(
+            tmp_path, same_step=True, approvals=approvals, denied={"action-one"}
+        )
+    )
+    try:
+        # The second write in the step is neither asked for nor performed.
+        assert [item.call_id for item in approvals] == ["action-one"]
+        assert executor.calls == 0
+        assert await store.list_effect_receipts("agent-effect") == ()
+        occurrence = inspection.recent_occurrences[0]
+        assert occurrence.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
+        assert occurrence.failure_code == "routine_run_approval_denied"
     finally:
         await store.close()
 
@@ -732,20 +761,24 @@ async def test_bound_run_can_dispatch_after_its_initial_claim_lease(
         await store.close()
 
 
-async def test_expired_occurrence_claim_prevents_reservation_and_dispatch(tmp_path):
+async def test_a_recovered_claim_prevents_reservation_and_dispatch(tmp_path):
     now = STARTED_AT
     store, owner, runtime, executor, model, inspection, proposal, supervisor = (
         await _assignment(tmp_path, defer=True, clock=lambda: now)
     )
     try:
         now += timedelta(hours=1)
-        await supervisor._run_claimed(inspection.recent_occurrences[0])
+        stale = inspection.recent_occurrences[0]
+        # Recovery gives the expired claim a new token; its old holder can't bind.
+        await store.recover_stale_routine_occurrences(
+            "agent-effect",
+            recovered_at=now,
+            claim_token_factory=lambda occurrence_id: "routine-claim-recovered",
+        )
+        await supervisor._run_claimed(stale)
         updated = await owner.inspect(inspection.routine.routine_id)
         assert updated is not None
-        assert (
-            updated.recent_occurrences[0].disposition
-            is RoutineOccurrenceDisposition.TERMINAL_FAILED
-        )
+        assert updated.recent_occurrences[0].reserved_run_id is None
         assert executor.calls == 0
         assert await store.list_effect_receipts("agent-effect") == ()
     finally:

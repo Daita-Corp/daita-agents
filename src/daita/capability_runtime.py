@@ -2841,6 +2841,20 @@ class CapabilityRuntime:
     ]:
         if capability.operational_effect is OperationalEffect.NONE:
             raise ValueError("effect execution requires an operational effect")
+        if session is not None and session.evidence.approval_denied:
+            # The person denied a write in this step, which ends the run: no
+            # later action in it runs or asks again.
+            return (
+                _error(
+                    call,
+                    "approval_denied",
+                    "An earlier action in this run was denied, so this one was "
+                    "not performed.",
+                    {"capability_id": capability.id},
+                ),
+                None,
+                ToolBatchCertainty.DEFINITE,
+            )
         if capability.effect_receipt_policy is not None:
             if self._effect_receipts is None or self._effect_receipts_unavailable:
                 raise CapabilityInputError(
@@ -2883,15 +2897,19 @@ class CapabilityRuntime:
         approval_secret: str | None = None
         if plan.approval_required:
             rule = run.approval_rule
-            if not rule.asks_person or self._approval_handler is None:
+            local_refusal = (
+                rule.local_refusal if capability.effect_receipt_policy is None else None
+            )
+            local_refused = local_refusal is not None
+            if not rule.asks_person or self._approval_handler is None or local_refused:
                 # Nobody can answer: refuse now, as the run's rule says.
-                if session is not None and rule.refusal_ends_run:
+                if session is not None and rule.refusal_ends_run and not local_refused:
                     session.evidence.approval_refused = True
                 return (
                     _error(
                         call,
                         APPROVAL_UNAVAILABLE,
-                        rule.refusal,
+                        local_refusal or rule.refusal,
                         recovery_details(
                             ToolRecovery(
                                 RecoveryKind.TERMINAL,

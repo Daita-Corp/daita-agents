@@ -190,10 +190,14 @@ names to ids and relative timing to instants) and owns list, inspect, update,
 pause, resume, run-now and disable. `RoutineSupervisor` computes due slots,
 conditionally claims occurrences, fences stale work, fixes each run's scope at
 start, invokes `AgentLoop`, and atomically finalizes the occurrence and its
-delivery. It runs one occurrence per routine at a time and different routines
+delivery. Each run lives in the routine's own conversation, named by its
+routine id, and imports no history; the routine's `conversation_id` is only its
+Inbox destination, where the TUI shows each result in the chat. The supervisor
+runs one occurrence per routine at a time and up to two routines of an agent
 side by side, within the host's background execution slots, so a run waiting
-on a card holds up no other routine. Mutation tools return a compact identity, revision, state and
-schedule receipt; inspection shows the full record.
+on a card holds up neither its chat nor another routine. Mutation tools return
+a compact identity, revision, state and schedule receipt; inspection shows the
+full record.
 
 Routines support exact one-time, anchored interval, and IANA-timezone calendar
 schedules with explicit daylight-saving gap/overlap behavior; relative timing
@@ -202,7 +206,7 @@ resolved when the routine is saved. Raw prompt text never determines whether a
 time slot is due. Fixed code defaults, with no options:
 
 - delivery to the routine's conversation Inbox (a routine created outside a
-  conversation gets a new one of its own);
+  conversation delivers to its own conversation, the one its runs live in);
 - after downtime the latest missed slot runs once and older ones are skipped,
   logged with their count (not stored); there is no backlog;
 - a slot that falls due while the previous run is still going is skipped and
@@ -220,17 +224,21 @@ Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
 computer files, and creating, changing or running routines and jobs). Reads
-just run; a write or external action asks a person at the time, as a job's main
-run does: the card names the routine, a desktop notification goes out when no
-client watches, and the run's clock stops while it is open. Denied, or
-unanswered within 10 minutes, nothing is written and the run ends
-(`approval_denied`, `approval_unanswered`), failing the occurrence. With no
-approval handler (library mode without one) the write is refused at once
-(`approval_unavailable`) and the occurrence fails. The occurrence's claim lease
-only guards claim to bind: once its run is bound, recovery never rebinds or
-reruns it, and recovery skips routines whose run is going in this host, so a
-long card cannot cause a second run; the routine stays active, so its next slot
-skips rather than overlapping. Grants at creation
+just run; a write with an effect receipt (a relational write, an admitted MCP
+action) asks a person at the time, as a job's main run does: the card names
+the routine, any client answering background cards (the TUI) shows it, a
+desktop notification goes out when no client watches, and the run's clock
+stops while it is open. Denied, or unanswered within 10 minutes, nothing is
+written and the run ends (`approval_denied`, `approval_unanswered`), failing
+the occurrence; after a denial no other action in that step runs. A local save
+that would need a card (`ApprovalRule.local_refusal`) is refused and the run
+goes on (invariant 5). With no approval handler (library mode without one) the
+write is refused at once (`approval_unavailable`) and the occurrence fails.
+The claim token, not the claim lease, fences the bind: recovery renews an
+expired claim with a new token, and skips routines whose run is going in this
+host, so a run that waited long for a slot still binds and nothing runs twice.
+Once a run is bound, recovery never rebinds or reruns it; the routine stays
+active, so its next slot skips rather than overlapping. Grants at creation
 (invariant 5) are stored only from home revision 5. An uncertain receipt
 pauses the routine until a person resolves it.
 

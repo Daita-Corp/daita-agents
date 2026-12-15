@@ -116,6 +116,7 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "export_destination",
         "set_export_destination",
         "reset_export_destination",
+        "list_deliveries",
         "inspect_delivery",
         "acknowledge_delivery",
         "work_board",
@@ -164,6 +165,7 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
 CLIENT_ONLY_MEMBERS: Final = frozenset(
     {
         "active_runs",
+        "answer_background_approvals",
         "follow_run",
         "connection",
         "model_configuration_requires_replacement",

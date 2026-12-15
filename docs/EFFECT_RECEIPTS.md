@@ -23,7 +23,8 @@ routine occurrence fails. A run nobody can answer for refuses the effect at once
 with `approval_unavailable` and opens no card: a one-shot run (`daita run`, or
 `Agent.run` without an approval handler) or a sub-run continues with the
 refusal; a job run with no approval handler ends and the job shows as *Needs
-you*; a routine run with no approval handler ends as failed. Repeated failed
+you*; a routine run with no approval handler ends as failed. After a routine
+run's denial no other action in that step runs. Repeated failed
 occurrences pause the routine.
 
 `SUCCEEDED / ADAPTER_VERIFIED` records native transaction evidence.

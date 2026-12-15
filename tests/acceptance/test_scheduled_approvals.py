@@ -7,6 +7,7 @@ handler the write is refused at once.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import signal
 import subprocess
@@ -21,6 +22,8 @@ import pytest
 
 from daita import (
     Agent,
+    ApprovalDecision,
+    ApprovalRequest,
     IntervalSchedule,
     OnceSchedule,
     RoutineIntent,
@@ -32,6 +35,7 @@ from daita.capabilities import EffectOutcome
 from daita.distribution import OutcomeState
 from daita.host.paths import host_paths
 from daita.host.supervise import host_status
+from daita.llm.models import ModelRequest, ModelResponse, TextBlock
 from daita.routines.models import (
     ROUTINE_CLAIM_LEASE_SECONDS,
     RoutineSchedule,
@@ -51,6 +55,7 @@ from tests.support.host import (
 from tests.support.native_writes import (
     NOW,
     ScriptedResearchModel,
+    Step,
     create_fixture,
     measured_step,
     patch_fake_postgresql,
@@ -67,6 +72,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 NAME = "native-acceptance"
 TITLE = "Daily totals"
 INSTRUCTION = "Upsert today's totals into reporting.daily."
+READ_TITLE = "Morning note"
+READ_PROMPT = "Report that the morning note is ready."
 
 
 class Sent:
@@ -94,12 +101,35 @@ def _inserts(db: Any) -> int:
     return db.inserts()
 
 
+def _by_routine(scripts: dict[str, list[Step]]) -> Step:
+    """Answer each run from its own routine's script, found by its prompt."""
+
+    def step(request: ModelRequest) -> ModelResponse:
+        text = "".join(
+            block.text
+            for message in request.messages
+            for block in message.content
+            if isinstance(block, TextBlock)
+        )
+        steps = next(steps for prompt, steps in scripts.items() if prompt in text)
+        current = steps.pop(0)
+        return current(request) if callable(current) else current
+
+    return step
+
+
 async def _scheduled_write(
     start_host: StartHost,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    with_read_routine: bool = False,
     **host_options: object,
 ) -> tuple[Any, ScriptedResearchModel, Any, Sent, str]:
-    """A host whose agent's routine fires in seconds while nobody watches."""
+    """A host whose agent's routine fires in seconds while nobody watches.
+
+    With ``with_read_routine``, a second routine that only reads falls due two
+    seconds after the write, while the write's card is open.
+    """
 
     root = short_root()
     agent, provider, db, _alpha, _binding, _resource, _scope, batch, _clock, _ok = (
@@ -115,14 +145,29 @@ async def _scheduled_write(
         provider.replace_script([measured_step(response(text="Noted."))])
         origin = await remote.run("Keep today's totals in the companies table.")
         assert origin.conversation_id is not None
-        provider.replace_script(scheduled_write_script(batch))
+        script = scheduled_write_script(batch)
+        if with_read_routine:
+            # Both routines run at once, so each run takes its own steps.
+            scripts = {
+                INSTRUCTION: script,
+                READ_PROMPT: [measured_step(response(text="The note is ready."))],
+            }
+            script = [_by_routine(scripts)] * sum(map(len, scripts.values()))
+        provider.replace_script(script)
+        due = datetime.now(UTC) + timedelta(seconds=2)
         routine = await remote.create_routine(
-            _intent(
-                str(batch["source_id"]),
-                OnceSchedule(datetime.now(UTC) + timedelta(seconds=2)),
-            ),
+            _intent(str(batch["source_id"]), OnceSchedule(due)),
             conversation_id=origin.conversation_id,
         )
+        if with_read_routine:
+            await remote.create_routine(
+                RoutineIntent(
+                    title=READ_TITLE,
+                    prompt=READ_PROMPT,
+                    schedule=OnceSchedule(due + timedelta(seconds=2)),
+                ),
+                conversation_id=origin.conversation_id,
+            )
     finally:
         # Nobody watches from here on, so the question also notifies.
         await remote.close()
@@ -194,6 +239,64 @@ async def test_a_scheduled_write_asks_notifies_and_commits_once_after_approval(
         assert outcome.effect_receipt_ids == (receipt.receipt_id,)
         assert not provider.steps
     finally:
+        await remote.close()
+
+
+async def test_a_card_left_open_in_one_routine_holds_up_no_other(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness, _provider, db, _sent, routine_id = await _scheduled_write(
+        start_host, monkeypatch, with_read_routine=True
+    )
+    asked: list[ApprovalRequest] = []
+    bystander_asked: list[ApprovalRequest] = []
+    answer = asyncio.Event()
+
+    async def person(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        await answer.wait()
+        return ApprovalDecision.APPROVE
+
+    async def bystander(request: ApprovalRequest) -> ApprovalDecision:
+        bystander_asked.append(request)
+        return ApprovalDecision.DENY
+
+    # A script that never opted in leaves background cards alone; a client
+    # that answers them (as the TUI does) gets the routine's card.
+    other = await connect(
+        NAME, cwd=harness.work(), root=harness.root, approval_handler=bystander
+    )
+    remote = await connect(
+        NAME, cwd=harness.work(), root=harness.root, approval_handler=person
+    )
+    remote.answer_background_approvals()
+    try:
+        await routine_approval(harness, NAME, routine_id, timeout=30)
+        (read_id,) = (
+            item.routine_id
+            for item in await remote.list_routines()
+            if item.title == READ_TITLE
+        )
+        # The other routine delivers while the card waits for the person.
+        _client, _card, outcome = await _result(harness, read_id)
+        await _client.close()
+        assert outcome.conclusion_state is OutcomeState.SUCCEEDED
+        assert _inserts(db) == 0
+        assert [request.requester for request in asked] == [TITLE]
+
+        answer.set()
+        _client, card, outcome = await _result(harness, routine_id)
+        try:
+            assert card.column is WorkColumn.DONE
+            assert outcome.conclusion_state is OutcomeState.SUCCEEDED
+            assert _inserts(db) == 1
+            (receipt,) = await _client.list_effects()
+            assert receipt.routine_id == routine_id
+        finally:
+            await _client.close()
+        assert bystander_asked == []
+    finally:
+        await other.close()
         await remote.close()
 
 

@@ -70,6 +70,10 @@ class ApprovalRule:
     # Whether a person denying the card ends the run as approval_denied, so its
     # outcome reflects the denial. Otherwise the model is told and goes on.
     denial_ends_run: bool = False
+    # When set, only external writes (actions with an effect receipt) ask; a
+    # local save or note that needs approval is refused with this text and
+    # the run goes on, since a local save never holds the run (invariant 5).
+    local_refusal: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +219,10 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
                 "action was not performed and the occurrence counts as failed."
             ),
             denial_ends_run=True,
+            local_refusal=(
+                "A routine run asks only before external writes; this save "
+                "needs approval, so it was not made."
+            ),
         ),
         subrun_approval=_SUBRUN_APPROVAL,
         run_seconds=15 * 60.0,

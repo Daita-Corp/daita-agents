@@ -418,6 +418,9 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             ArtifactDestination: (await agent.export_destination(),),
             DeliveryInspection | None: (delivery,),
             DeliveryView | None: (acknowledged,),
+            tuple[DeliveryView, ...]: (
+                await agent.list_deliveries(include_acknowledged=True),
+            ),
             WorkBoard: (board, _review_board(board)),
             ScheduledRoutine: (routine, paused),
             tuple[ScheduledRoutineSummary, ...]: (await agent.list_routines(),),

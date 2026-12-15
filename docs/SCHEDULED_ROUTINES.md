@@ -3,9 +3,9 @@
 A routine is a title, a prompt and a schedule. Optionally it names the sources
 to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
-conversation's Inbox. Reads just run. A write or external action asks you
-first, as it would in a chat; a write you deny or leave unanswered fails that
-run. The background host must be running for routines to progress (see
+conversation's Inbox. Reads just run. A write to a source or an external
+action asks you first, as it would in a chat; a write you deny or leave
+unanswered fails that run. The background host must be running for routines to progress (see
 [The background host](#the-background-host)).
 
 ## What a routine holds
@@ -20,9 +20,14 @@ run. The background host must be running for routines to progress (see
 
 Everything else is a fixed default, with no option to change it:
 
-- **Delivery:** the routine's conversation Inbox. A routine created outside a
-  conversation (from the CLI or Python without `conversation_id`) gets a new
-  conversation of its own, which appears with its first result.
+- **Delivery:** the Inbox of the conversation the routine was created in,
+  where each result also shows in the chat. A routine created outside a
+  conversation (from the CLI or Python without `conversation_id`) delivers to
+  its own conversation instead, which appears with its first result.
+- **Each run has a conversation of its own.** Runs live in the routine's own
+  conversation, named by its id, and see no chat history, so a run never waits
+  for the chat it delivers to, nor the chat for it. Different routines of one
+  agent run side by side, two at a time; a routine never runs twice at once.
 - **After downtime, the latest missed slot runs once.** One late slot runs when
   the host wakes. When several slots were missed, only the most recent runs;
   older ones are not run and there is no backlog. The host logs a warning with
@@ -100,14 +105,21 @@ run, not the current one.
 
 A write (a database insert, update or delete, an admitted MCP action) asks you
 at the time, as a job does. The card names the routine that asked and shows in
-the terminal; when no client is open, the host sends a desktop notification.
-The run's clock stops while the card is open. Approve, and the write runs once
-with a receipt. Deny it, or leave it unanswered for 10 minutes, and nothing is
-written: the run ends and the occurrence counts as failed, so a routine whose
-writes keep being denied or missed pauses as Needs you after 3 occurrences. A
-card still open at the routine's next scheduled time skips that time, as any
-run still going does; the agent's other routines keep running meanwhile. Cards live in the host's memory: if the host stops while
-one is open, that run ends as failed and is never replayed. A delegated sub-run
+the terminal of any open client, whichever chat it is in; when no client is
+open, the host sends a desktop notification. The run's clock stops while the
+card is open. Approve, and the write runs once with a receipt. Deny it, or
+leave it unanswered for 10 minutes, and nothing is written: the run ends, no
+other action in that step runs, and the occurrence counts as failed, so a
+routine whose writes keep being denied or missed pauses as Needs you after 3
+occurrences. A card still open at the routine's next scheduled time skips that
+time, as any run still going does; the agent's other routines keep running
+meanwhile. Cards live in the host's memory: if the host stops while one is
+open, that run ends as failed and is never replayed.
+
+Local saves never ask in a routine. Its outputs and new files in Downloads or
+the export folder are saved as in a chat; a save that would need a card there
+(another folder, a memory note, a skill) is refused with `approval_unavailable`
+and the run goes on. A delegated sub-run
 cannot ask; its summary names what was refused, and the routine's run can ask
 for it. Library mode without an approval handler refuses the write at once with
 `approval_unavailable`. Permissions granted when a routine is created, so a

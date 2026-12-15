@@ -39,6 +39,7 @@ from tests.tui._support import (
     TranscriptBlock,
     TranscriptView,
     _mock_profile,
+    _tui_delivery_view,
     _tui_job,
     clipboard_mechanism,
     context_window_text,
@@ -724,3 +725,42 @@ def test_a_finished_job_shows_its_result_where_it_finished_in_its_chat():
     assert texts.index("Billing: 2,890 invoices.") < texts.index("Anything else?")
     # A stopped job is a notice after the turn it ended during.
     assert blocks[-1].kind == "notice" and blocks[-1].identity == "job-failed:result"
+
+
+def test_a_routine_result_shows_where_it_finished_in_its_inbox_chat():
+    start = datetime(2026, 12, 8, 18, 0, tzinfo=UTC)
+
+    def turn(index: int, text: str, run_id: str) -> ConversationRun:
+        run = RunInput(
+            id=run_id,
+            agent_id="agent-jobs",
+            message=text,
+            created_at=start + timedelta(minutes=10 * index),
+            conversation_id="conversation-results",
+        )
+        message = CanonicalMessage(MessageRole.USER, (TextBlock(text),))
+        return ConversationRun(index, Transcript(run, (message,)), None)
+
+    delivered = replace(
+        _tui_delivery_view("delivery-new", report="Totals saved: 42 rows."),
+        resulting_run_id="run-in-its-own-conversation",
+        created_at=start + timedelta(minutes=5),
+    )
+    # A run from before routines had their own conversation shows inline.
+    inline = replace(
+        _tui_delivery_view("delivery-old", report="Shown by its run."),
+        resulting_run_id="run-routine-inline",
+    )
+    blocks = project_conversation(
+        (
+            turn(0, "Save totals daily.", "run-0"),
+            turn(1, "Anything else?", "run-1"),
+            turn(2, "Old routine turn.", "run-routine-inline"),
+        ),
+        tool_pairs={"run-0": (), "run-1": (), "run-routine-inline": ()},
+        routine_results=(delivered, inline),
+    )
+    texts = [block.text for block in blocks]
+    assert texts.index("Save totals daily.") < texts.index("Totals saved: 42 rows.")
+    assert texts.index("Totals saved: 42 rows.") < texts.index("Anything else?")
+    assert "Shown by its run." not in texts

@@ -5,18 +5,35 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
-- **Routine runs ask before writes.** A routine's write or MCP action now asks
-  a person at the time, as a job's main run does, instead of being refused at
-  once. The card names the routine and shows in the terminal, or a desktop
-  notification goes out when no client is open, and the run's clock stops
-  while it is open. Approve, and the write runs once with a receipt. Deny it,
-  or leave it unanswered for 10 minutes, and nothing is written: the run ends
-  and the occurrence fails, counting toward the 3 failures that pause a
-  routine. A routine's sub-runs still refuse at once and name what they were
-  refused, as a job's do, and library mode without an approval handler still
-  refuses at once. An agent's routines now run side by side, one run per
-  routine, so a card left open in one holds up no other. The routine confirm
-  card, tool description, CLI help and README already said each run asks before writes; that is now true (#212).
+- **Routine runs ask before writes.** A routine's write to a source or MCP
+  action now asks a person at the time, as a job's main run does, instead of
+  being refused at once. The card names the routine and shows in the terminal
+  of any open client, whichever chat it is in, or a desktop notification goes
+  out when no client is open, and the run's clock stops while it is open.
+  Approve, and the write runs once with a receipt. Deny it, or leave it
+  unanswered for 10 minutes, and nothing is written: the run ends, no other
+  action in that step runs, and the occurrence fails, counting toward the 3
+  failures that pause a routine. A local save that would need a card (another
+  folder, a memory note, a skill) is refused and the run goes on. A routine's
+  sub-runs still refuse at once and name what they were refused, as a job's
+  do, and library mode without an approval handler still refuses at once. The
+  routine confirm card, tool description, CLI help and README already said
+  each run asks before writes; that is now true (#212).
+- **Background approval cards reach the terminal.** The terminal now shows and
+  answers the approval cards of routine and job runs, not only of runs it
+  started. A script using `connect()` answers them only after calling
+  `RemoteAgent.answer_background_approvals()`.
+- **Routines run in a conversation of their own.** Each run lives in the
+  routine's own conversation, so it never waits for the chat it delivers to,
+  and that chat no longer waits for it; its result shows in the chat as a
+  routine result. Up to two routines of an agent run side by side, a routine
+  never runs twice at once, and a run that waits for an execution slot keeps
+  its claim. Routine runs no longer push the chat's own turns out of the
+  model's history. A routine created outside a conversation delivers to the
+  conversation its runs live in. Earlier routine runs stay where they are.
+- **Fewer routine failures under load.** Routines that fail together on a
+  provider quota no longer stretch the hold to an hour, and a closing host
+  claims no more routines.
 
 ## 1.3.8 (2026-12-14)
 

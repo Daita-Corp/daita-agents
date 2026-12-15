@@ -660,6 +660,9 @@ class DaitaApp(App[int]):
                 runs,
                 tool_pairs=evidence,
                 jobs=await self.controller.conversation_jobs(conversation_id),
+                routine_results=await self.controller.conversation_routine_results(
+                    conversation_id
+                ),
                 show_thinking=self.controller.show_model_thinking(),
             )
         )

@@ -310,7 +310,8 @@ async def test_a_routine_writes_outputs_and_new_downloads_without_a_card(
         )
         model.write("output", name="summary.md", content="# Summary\n")
         model.write("download", path=str(downloads / "summary.md"), content="hi\n")
-        # Any other folder needs a card, which a routine run asks for.
+        # Any other folder needs a card; a routine run asks only before external
+        # writes, so this local save is refused and the run goes on.
         model.write("elsewhere", path=str(working / "summary.md"), content="hi\n")
         model.stop()
         await agent.run_routine_now(
@@ -327,9 +328,12 @@ async def test_a_routine_writes_outputs_and_new_downloads_without_a_card(
         (delivery,) = deliveries
         run_id = delivery.resulting_run_id
         assert run_id is not None
-        assert [request.call_id for request in approvals.requests] == ["elsewhere"]
+        assert approvals.requests == []
         assert (downloads / "summary.md").read_text(encoding="utf-8") == "hi\n"
-        assert (working / "summary.md").read_text(encoding="utf-8") == "hi\n"
+        assert not (working / "summary.md").exists()
+        assert _error_code(await _result(agent, run_id, "elsewhere")) == (
+            "approval_unavailable"
+        )
         output = (await _result(agent, run_id, "output")).output["artifact"]
         assert {item.artifact_id for item in delivery.artifact_references} >= {
             output["artifact_id"]  # type: ignore[index]

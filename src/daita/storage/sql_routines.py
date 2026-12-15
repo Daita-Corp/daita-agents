@@ -764,11 +764,12 @@ def bind_occurrence_run(
             )
             else None
         )
+    # The claim token fences the bind, not the lease: recovery rotates the
+    # token before anyone else may run this occurrence, and never while the
+    # process holding it still runs it, however long it waited for a slot.
     if (
         current.disposition is not RoutineOccurrenceDisposition.CLAIMED
         or current.claim_token != claim_token
-        or current.lease_expires_at is None
-        or current.lease_expires_at <= bound_at
         or execution_scope.agent_id != current.agent_id
         or execution_scope.routine_id != current.routine_id
         or execution_scope.routine_revision != current.routine_revision
