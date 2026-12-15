@@ -27,8 +27,12 @@ from ..loop.models import (
     validate_completed_transcript,
 )
 from ..loop.transcripts import ConversationPredecessor
-from ..routines.models import RoutineOccurrenceDisposition
-from . import sql_jobs as _job_store
+from ..routines.models import (
+    MAX_SCHEDULED_ROUTINES_PER_AGENT,
+    RoutineOccurrenceDisposition,
+    routine_subrun_conversation_range,
+)
+from . import sql_jobs as _job_store, sql_routines as _routine_store
 from .sql_connection import SQLConnection, StateIntegrityError
 from .sqlite_codecs import (
     decode_loop_exit,
@@ -470,6 +474,19 @@ def clear_conversations(connection: SQLConnection, agent_id: str) -> int:
             (RoutineOccurrenceDisposition.RUN_TERMINAL_PENDING_FINALIZATION),
             RoutineOccurrenceDisposition.RETRYABLE,
         }
+    )
+    # An active occurrence's settlement reads its sub-runs: what they used, and
+    # whether they changed anything.
+    protected_run_ids.update(
+        str(row[0])
+        for occurrence in _routine_store.list_active_occurrences(
+            connection, agent_id, limit=MAX_SCHEDULED_ROUTINES_PER_AGENT
+        )
+        for row in connection.execute(
+            "SELECT id FROM runs WHERE agent_id = ? AND conversation_id >= ? "
+            "AND conversation_id < ?",
+            (agent_id, *routine_subrun_conversation_range(occurrence.occurrence_id)),
+        )
     )
     active_routine_conversations = {
         routine.conversation_id

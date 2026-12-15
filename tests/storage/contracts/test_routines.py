@@ -736,3 +736,110 @@ async def test_terminal_failure_at_threshold_uses_its_one_conclusion_as_escalati
     assert persisted is not None
     assert persisted.state is RoutineState.NEEDS_ATTENTION
     assert persisted.last_delivery_ids == (delivery.delivery_id,)
+
+
+@pytest.mark.parametrize("case", ["repeatable", "effect", "unanswered"])
+async def test_a_transient_failure_is_retried_only_when_every_call_may_repeat(
+    state_store: StateStore, case: str
+) -> None:
+    store = state_store
+    routine = await store.admit_scheduled_routine(routine_record())
+    claimed = await store.claim_due_routine_occurrence(
+        routine.agent_id,
+        routine.routine_id,
+        expected_revision=routine.revision,
+        expected_due_at=NOW,
+        claimed_at=NOW,
+        claim_token="claim-first",
+    )
+    assert claimed is not None
+    run = await _bound_run(store, claimed, "run-first")
+    call = ToolCall(id="read", name="data_query", arguments={})
+    await store.append(
+        run.id, CanonicalMessage(role=MessageRole.ASSISTANT, tool_calls=(call,))
+    )
+    if case != "unanswered":
+        await store.append(
+            run.id,
+            CanonicalMessage(
+                role=MessageRole.TOOL,
+                content=(
+                    ToolResultBlock(
+                        call_id=call.id,
+                        output={"kind": "data.query", "data": {"value": 42}},
+                        sensitivity=ModelSensitivity.INTERNAL,
+                        sensitivity_provenance={"authority": "current_resource"},
+                        capability_id="data.query",
+                        executor_id="data.query.executor",
+                    ),
+                ),
+            ),
+        )
+    await store.finish(
+        LoopExit(
+            run_id=run.id,
+            conversation_id="conversation-1",
+            kind=LoopExitKind.FAILED,
+            reason="provider_unavailable",
+            created_at=NOW + timedelta(seconds=2),
+            steps=1,
+            usage=ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0"))),
+        )
+    )
+    await store.mark_routine_occurrence_run_terminal(
+        routine.agent_id,
+        claimed.occurrence_id,
+        run_id=run.id,
+        terminal_at=NOW + timedelta(seconds=2),
+    )
+    contracts = dict(execution_scope(claimed).contract_bindings.capability_contracts)
+    if case == "effect":
+        del contracts["data.query"]
+
+    async def finalize():
+        return await store.finalize_routine_occurrence(
+            routine.agent_id,
+            claimed.occurrence_id,
+            delivery_id="delivery-first",
+            finalized_at=NOW + timedelta(seconds=3),
+            repeatable=contracts,
+        )
+
+    finalized = await finalize()
+    assert finalized is not None
+    occurrence, delivery = finalized
+    if case != "repeatable":
+        assert occurrence.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
+        assert delivery is not None
+        return
+    assert occurrence.disposition is RoutineOccurrenceDisposition.RETRYABLE
+    assert delivery is None and occurrence.retry_at is not None
+    assert await finalize() is None
+
+    async def claim(at):
+        return await store.claim_routine_retry(
+            routine.agent_id,
+            claimed.occurrence_id,
+            claimed_at=at,
+            claim_token="claim-second",
+        )
+
+    assert await claim(occurrence.retry_at - timedelta(microseconds=1)) is None
+    # Clearing history while it waits neither blocks the retry nor loses usage.
+    await store.clear_conversations(routine.agent_id)
+    second = await claim(occurrence.retry_at)
+    assert second is not None and second.attempt_count == 2
+    assert await claim(occurrence.retry_at) is None
+    scope = execution_scope(second)
+    assert (
+        await store.bind_routine_occurrence_run(
+            routine.agent_id,
+            second.occurrence_id,
+            claim_token="claim-first",
+            run_id="run-stale",
+            execution_scope=scope,
+            bound_at=occurrence.retry_at,
+        )
+        is None
+    )
+    assert await _bound_run(store, second, "run-second")

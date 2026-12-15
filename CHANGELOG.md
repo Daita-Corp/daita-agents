@@ -19,6 +19,15 @@ their format.
   do, and library mode without an approval handler still refuses at once. The
   routine confirm card, tool description, CLI help and README already said
   each run asks before writes; that is now true (#212).
+- **Routines ride out short provider outages.** A routine run that ends because
+  the model provider was unavailable or timed out is tried again, up to 3
+  attempts, 1 and then 5 minutes apart, instead of failing and losing the slot.
+  It stays one occurrence with one result, and counts as a failure only if the
+  last attempt fails. A run that wrote or saved anything, or may have, is never
+  retried, and a retry gives way to the routine's next scheduled time. Pause,
+  edit and disable end a waiting retry; run-now starts it at once. Don't go
+  back to an earlier version while a retry is waiting: versions before 1.3.9
+  leave that routine stuck until the home is opened with 1.3.9 again (#213).
 - **Background approval cards reach the terminal.** The terminal now shows and
   answers the approval cards of routine and job runs, not only of runs it
   started. A script using `connect()` answers them only after calling

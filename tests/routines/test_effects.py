@@ -27,6 +27,7 @@ from daita.capabilities import (
 from daita.capability_runtime import CapabilityRuntime, SideEffectPlan
 from daita.distribution import DistributionOwner, OutcomeState
 from daita.identity import AgentIdentity
+from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.models import (
     FinishReason,
     ModelRequest,
@@ -139,6 +140,7 @@ async def _assignment(
     document=False,
     after_run=None,
     clock=None,
+    outage=False,
 ):
     clock = clock or (lambda: STARTED_AT)
     store = await _store(tmp_path / "state.db")
@@ -230,7 +232,7 @@ async def _assignment(
     second = ToolCall(
         "action-two", view.name, {"target": "admitted-target", "value": 2}
     )
-    script = (
+    script: list[ModelResponse | ModelProviderError] = (
         [
             ModelResponse(
                 usage=usage,
@@ -259,7 +261,9 @@ async def _assignment(
             )
         )
     script.append(
-        ModelResponse(
+        ModelProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
+        if outage
+        else ModelResponse(
             usage=usage,
             finish_reason=FinishReason.STOP,
             text="The assignment is finished.",
@@ -446,6 +450,10 @@ async def _assignment(
         per_run_max_cost_usd=limits.max_estimated_cost_usd,
         clock=clock,
         id_factory=identity_factory,
+        # Every capability, so only what a run did can stop its retry.
+        repeatable=lambda: {
+            key: registry.contract_digest(key) for key in registry.capability_ids
+        },
     )
     assert routine.active_occurrence_id is not None
     occurrence = await store.load_routine_occurrence(
@@ -551,6 +559,26 @@ async def test_uncertain_or_unusable_required_effect_never_reports_success(
         assert receipt is not None and receipt.outcome is receipt_outcome
         if receipt_outcome is EffectOutcome.UNCERTAIN:
             assert inspection.routine.state is RoutineState.PAUSED
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    "mode, state",
+    (("success", RoutineState.ACTIVE), ("disconnect", RoutineState.PAUSED)),
+)
+async def test_a_run_that_wrote_or_may_have_is_not_retried_after_an_outage(
+    tmp_path, mode, state
+):
+    store, owner, runtime, executor, model, inspection, proposal, supervisor = (
+        await _assignment(tmp_path, mode=mode, outage=True)
+    )
+    try:
+        (occurrence,) = inspection.recent_occurrences
+        assert occurrence.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
+        assert executor.calls == 1
+        assert inspection.routine.state is state
+        assert len(await store.list_deliveries("agent-effect")) == 1
     finally:
         await store.close()
 

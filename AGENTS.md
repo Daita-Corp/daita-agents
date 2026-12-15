@@ -250,16 +250,17 @@ invariants: change one when a task needs it, and update this section.
   host. Creating or changing one shows one confirm card. Everything else is a
   fixed code default: delivery to the conversation's Inbox, missed slots
   skipped, the agent's current model and normal run limits, Needs you after 3
-  consecutive failures, a one-time routine ending after it runs. Each run
-  lives in the routine's own conversation, so it never waits for the chat it
-  delivers to. A routine freezes no access, grants, budgets or expiry; each run
+  consecutive failures, a one-time routine ending after it runs, and a run
+  the model provider cut short running again only when it provably changed
+  nothing. Each run lives in the routine's own conversation, so it never waits
+  for the chat it delivers to. A routine freezes no access, grants, budgets or expiry; each run
   asks before external writes.
 - **The scratchpad is working space, never a second source of truth.**
   `data_query` saves complete results as DuckDB tables (`save_as`) and reads,
   joins and exports them (`source=scratchpad`), always in the private
   file-query worker. One area per conversation (deleted after 7 days without a
   run), per job (deleted when the job ends) and per routine occurrence
-  (deleted when it is final), under a total cap per home that never evicts an
+  (deleted after each attempt), under a total cap per home that never evicts an
   area in use. A table keeps its sources' read times and sensitivity, and a run
   reads only tables whose sources are in its scope. What is worth keeping
   becomes an artifact. Saves are not external effects and need no approval.
