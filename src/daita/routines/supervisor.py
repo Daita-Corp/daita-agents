@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -96,9 +96,12 @@ class RoutineSupervisor:
         clock: Callable[[], datetime],
         id_factory: Callable[[str], str],
         poll_seconds: float = _DEFAULT_POLL_SECONDS,
+        repeatable: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
         """The routes and per-run limits are the agent's own: every occurrence
-        runs with the current model and the normal run limits."""
+        runs with the current model and the normal run limits. ``repeatable``
+        names the capabilities a run may use and still be tried again, with
+        their current contract digests."""
         if not isinstance(agent_id, str) or not agent_id:
             raise ValueError("routine supervisor agent_id must be non-empty text")
         if execute_run is not None and not callable(execute_run):
@@ -124,6 +127,7 @@ class RoutineSupervisor:
         self._clock = clock
         self._id_factory = id_factory
         self._poll_seconds = float(poll_seconds)
+        self._repeatable = repeatable
         self._wake = asyncio.Event()
         self._driver: asyncio.Task[None] | None = None
         # One run per routine at a time; different routines run side by side,
@@ -141,13 +145,13 @@ class RoutineSupervisor:
         self._lease_ends_at: datetime | None = None
 
     def bind_ended(self, ended: Callable[[str], Awaitable[None]]) -> None:
-        """Call ``ended`` with an occurrence's id once it is finalized."""
+        """Call ``ended`` with an occurrence's id when each attempt is settled."""
 
         self._ended = ended
 
     async def _finalize(self, occurrence_id: str, **facts: Any) -> None:
         finalized = await self._store.finalize_routine_occurrence(
-            self._agent_id, occurrence_id, **facts
+            self._agent_id, occurrence_id, repeatable=self._repeatable(), **facts
         )
         if finalized is not None and self._ended is not None:
             await self._ended(occurrence_id)
@@ -359,6 +363,34 @@ class RoutineSupervisor:
                     self._lease_ends_at or occurrence.lease_expires_at,
                 )
             if (
+                occurrence is not None
+                and occurrence.disposition is RoutineOccurrenceDisposition.RETRYABLE
+            ):
+                if (
+                    routine.state is RoutineState.ACTIVE
+                    and routine.routine_id not in running
+                    and occurrence.retry_at is not None
+                    and occurrence.retry_at <= now
+                    and self._can_launch()
+                    and len(self._running()) < _PARALLEL_RUNS
+                    and not self._quota_held(now)
+                ):
+                    try:
+                        claimed = await self._store.claim_routine_retry(
+                            self._agent_id,
+                            occurrence.occurrence_id,
+                            claimed_at=now,
+                            claim_token=self._id_factory("routine-claim"),
+                        )
+                    except ValueError:
+                        claimed = None
+                    if claimed is None:
+                        # It gave way to the next slot: look again soon.
+                        self._claim_refused = True
+                    else:
+                        self._launch(claimed)
+                continue
+            if (
                 routine.state is RoutineState.ACTIVE
                 and routine.routine_id not in running
                 and len(self._running()) < _PARALLEL_RUNS
@@ -366,11 +398,7 @@ class RoutineSupervisor:
                 and occurrence.reserved_run_id is None
                 and occurrence.lease_expires_at is not None
                 and occurrence.lease_expires_at > now
-                and occurrence.disposition
-                in {
-                    RoutineOccurrenceDisposition.CLAIMED,
-                    RoutineOccurrenceDisposition.RETRYABLE,
-                }
+                and occurrence.disposition is RoutineOccurrenceDisposition.CLAIMED
             ):
                 self._launch(occurrence)
         due = sorted(
@@ -452,6 +480,9 @@ class RoutineSupervisor:
                 or routine.active_occurrence_id != occurrence.occurrence_id
             ):
                 return
+            if occurrence.attempt_count > 1 and self._ended is not None:
+                # A crash may have kept the last attempt's leftovers.
+                await self._ended(occurrence.occurrence_id)
             scope = await self._execution_scope(routine, occurrence)
             run_id = self._id_factory("run")
             if _RUN_ID.fullmatch(run_id) is None:

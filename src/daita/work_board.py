@@ -18,7 +18,9 @@ from .distribution.models import (
 from .jobs.models import Job, JobState
 from .routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
+    MAX_ROUTINE_ATTEMPTS,
     RoutineOccurrence,
+    RoutineOccurrenceDisposition,
     RoutineState,
     ScheduledRoutineSummary,
 )
@@ -371,7 +373,12 @@ def project_work_board(
                 column=WorkColumn.RUNNING,
                 title=run_title(occurrence.routine_id),
                 status=occurrence.disposition.value,
-                summary="",
+                summary=(
+                    f"Attempt {occurrence.attempt_count} of {MAX_ROUTINE_ATTEMPTS} "
+                    "failed; waiting to try again"
+                    if occurrence.disposition is RoutineOccurrenceDisposition.RETRYABLE
+                    else ""
+                ),
                 updated_at=occurrence.updated_at,
                 started_at=occurrence.claimed_at or occurrence.scheduled_for,
                 routine_id=occurrence.routine_id,

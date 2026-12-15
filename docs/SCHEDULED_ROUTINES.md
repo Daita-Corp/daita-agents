@@ -135,6 +135,33 @@ A provider quota rejection fails that occurrence without counting toward the 3
 failures, and the host leaves due slots unclaimed for a hold that starts at
 five minutes, doubles up to one hour, and clears after a completed run.
 
+## When the model provider is briefly unavailable
+
+A run that ends because the model provider was unavailable or timed out
+(`provider_unavailable`, `timeout`) is tried again: up to 3 attempts, 1 minute
+after the first failure and 5 minutes after the second. It stays one occurrence
+with one result, and counts as one failure only if the last attempt fails too.
+Its recorded usage covers every attempt.
+
+A run that changed something, or may have, is never retried. Daita tries again
+only when its records prove that the run and all its sub-runs wrote nothing:
+no effect receipt, no saved output or file, and every tool call finished and
+only read. If anything is missing or unclear, the occurrence fails at once.
+Every other failure also stays final: denied or unanswered approvals, quota
+rejections, a run's own time, step, token or cost limit, and a run cut off when
+the host stopped.
+
+A retry gives way to the routine's next scheduled time. If it cannot start
+before then, the occurrence fails and that slot runs instead, so a routine that
+runs every minute is not retried. A retry that has started is like any other
+run: a slot that falls due while it is going is skipped. A waiting retry
+survives a host restart and shows under Running on the work board as
+`retryable`. While it waits:
+
+- pause, edit and disable end it as a failed occurrence with its one result;
+- run-now starts it at once, as the same occurrence;
+- a provider quota hold delays it.
+
 ## Terminal use
 
 In the TUI:
@@ -292,6 +319,7 @@ process; an instant at or before now means work is due now. It is the earliest o
 - the next due slot of an active routine that has no claim in flight; while a
   model route is under a quota hold, no later than the hold's end, because
   the supervisor claims nothing before then;
+- the time of a waiting retry, delayed by a quota hold in the same way;
 - the lease end of a claimed or running occurrence, the instant stale-claim
   recovery can fence it (a paused routine's claim included).
 

@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import MappingProxyType
 from typing import TypeVar, cast
 
 from .._json import FrozenJsonObject
@@ -742,6 +743,28 @@ class SQLStateStore:
             ),
         )
 
+    async def claim_routine_retry(
+        self,
+        agent_id: str,
+        occurrence_id: str,
+        *,
+        claimed_at: datetime,
+        claim_token: str,
+    ) -> RoutineOccurrence | None:
+        """Claim a due retry, or end it when the routine's next slot has come."""
+
+        _datetime_us(claimed_at)
+        return await run_sql_transaction(
+            self._database,
+            lambda connection: _routine_store.claim_retry(
+                connection,
+                agent_id,
+                occurrence_id,
+                claimed_at=claimed_at,
+                claim_token=claim_token,
+            ),
+        )
+
     async def claim_manual_routine_occurrence(
         self,
         agent_id: str,
@@ -827,8 +850,13 @@ class SQLStateStore:
         failure_code: str | None = None,
         artifact_references: tuple[OutcomeArtifactReference, ...] = (),
         outcome_contract_failure_code: str | None = None,
+        repeatable: Mapping[str, str] = MappingProxyType({}),
     ) -> tuple[RoutineOccurrence, Delivery | None] | None:
-        """Converge one occurrence, routine counters, slot, and logical delivery."""
+        """Converge one occurrence, routine counters, slot, and logical delivery.
+
+        A run that failed transiently and used only ``repeatable`` capabilities
+        (id to contract digest) is scheduled to run again instead.
+        """
 
         _datetime_us(finalized_at)
         return await run_sql_transaction(
@@ -842,6 +870,7 @@ class SQLStateStore:
                 failure_code=failure_code,
                 artifact_references=artifact_references,
                 outcome_contract_failure_code=outcome_contract_failure_code,
+                repeatable=repeatable,
             ),
         )
 

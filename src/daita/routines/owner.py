@@ -151,6 +151,15 @@ class RoutineStore(Protocol):
 class RoutineSupervisorStore(Protocol):
     """Durable operations required by the routines supervisor."""
 
+    async def claim_routine_retry(
+        self,
+        agent_id: str,
+        occurrence_id: str,
+        *,
+        claimed_at: datetime,
+        claim_token: str,
+    ) -> RoutineOccurrence | None: ...
+
     async def claim_due_routine_occurrence(
         self,
         agent_id: str,
@@ -172,6 +181,7 @@ class RoutineSupervisorStore(Protocol):
         failure_code: str | None = ...,
         artifact_references: tuple[OutcomeArtifactReference, ...] = ...,
         outcome_contract_failure_code: str | None = ...,
+        repeatable: Mapping[str, str] = ...,
     ) -> tuple[RoutineOccurrence, Delivery | None] | None: ...
 
     async def list_scheduled_routines(

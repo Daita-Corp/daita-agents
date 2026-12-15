@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from types import MappingProxyType
 
 from .._json import FrozenJsonObject, canonical_json
-from ..capabilities import ExecutionScope
+from ..capabilities import RESERVED_TOOL_NAMES, ExecutionScope
 from ..distribution.models import (
     Delivery,
     DeliverySubjectKind,
@@ -46,7 +47,7 @@ from ..routines.models import (
     RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
-    routine_subrun_conversation,
+    routine_subrun_conversation_range,
 )
 from ..routines.schedule import (
     first_slot,
@@ -78,6 +79,13 @@ from .sqlite_records import (
 )
 
 _logger = logging.getLogger(__name__)
+
+# The model provider was briefly unavailable; the same run may work later.
+_TRANSIENT_RUN_REASONS = frozenset(
+    {ProviderErrorCode.PROVIDER_UNAVAILABLE.value, ProviderErrorCode.TIMEOUT.value}
+)
+# Waited before the second and the third attempt of one occurrence.
+_RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5))
 
 
 def _insert_delivery(connection: SQLConnection, delivery: Delivery) -> None:
@@ -233,20 +241,28 @@ def _insert_routine_occurrence(
 def _subrun_charges(
     connection: SQLConnection,
     agent_id: str,
-    occurrence_id: str,
+    occurrence: RoutineOccurrence,
     scope: ExecutionScope,
 ) -> tuple[int, Decimal]:
-    """What an occurrence's sub-runs used; unknown usage is charged their limits."""
+    """What this attempt's sub-runs used; unknown usage is charged their limits.
 
-    prefix = routine_subrun_conversation(occurrence_id, "")
+    An earlier attempt's sub-runs started before this attempt's claim and were
+    charged when its retry was scheduled.
+    """
+
     rows = connection.execute(
-        "SELECT result FROM runs WHERE agent_id = ? AND conversation_id >= ? "
+        "SELECT input, result FROM runs WHERE agent_id = ? AND conversation_id >= ? "
         "AND conversation_id < ?",
-        (agent_id, prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)),
+        (agent_id, *routine_subrun_conversation_range(occurrence.occurrence_id)),
     ).fetchall()
     tokens, cost = 0, Decimal("0")
     cost_limit = scope.per_run_max_cost_usd or Decimal("0")
-    for (data,) in rows:
+    for run_data, data in rows:
+        if (
+            occurrence.claimed_at is not None
+            and decode_run_input(run_data).created_at < occurrence.claimed_at
+        ):
+            continue
         if data is None:
             tokens, cost = tokens + scope.per_run_max_tokens, cost + cost_limit
             continue
@@ -269,6 +285,90 @@ def _subrun_charges(
         )
         cost += amount if known else max(amount, cost_limit)
     return tokens, cost
+
+
+def _changed_nothing(
+    connection: SQLConnection,
+    occurrence: RoutineOccurrence,
+    repeatable: Mapping[str, str],
+) -> bool:
+    """Whether the occurrence's run and all its sub-runs provably changed nothing.
+
+    ``repeatable`` maps each capability that may run again to its contract
+    digest. Anything missing, unknown or unreadable answers no.
+    """
+
+    agent_id, occurrence_id = occurrence.agent_id, occurrence.occurrence_id
+    rows = connection.execute(
+        "SELECT id, input, result FROM runs WHERE agent_id = ? "
+        "AND (id = ? OR (conversation_id >= ? AND conversation_id < ?))",
+        (
+            agent_id,
+            occurrence.reserved_run_id,
+            *routine_subrun_conversation_range(occurrence_id),
+        ),
+    ).fetchall()
+    for run_id, run_data, result_data in rows:
+        if result_data is None:
+            return False
+        result = decode_loop_exit(result_data)
+        if result.artifacts or result.artifact_deliveries:
+            return False
+        if (
+            connection.execute(
+                "SELECT 1 FROM artifacts WHERE agent_id = ? AND run_id = ? LIMIT 1",
+                (agent_id, run_id),
+            ).fetchone()
+            is not None
+            or connection.execute(
+                "SELECT 1 FROM effect_receipts WHERE agent_id = ? "
+                "AND (run_id = ? OR occurrence_id = ?) LIMIT 1",
+                (agent_id, run_id, occurrence_id),
+            ).fetchone()
+            is not None
+        ):
+            return False
+        run = decode_run_input(run_data)
+        if run.execution_scope is None:
+            return False
+        contracts = run.execution_scope.contract_bindings.capability_contracts
+        messages = connection.execute(
+            "SELECT data FROM messages WHERE run_id = ? ORDER BY position", (run_id,)
+        ).fetchall()
+        try:
+            transcript = Transcript(
+                run=run, messages=tuple(decode_message(data) for (data,) in messages)
+            )
+            answers = [(call.name, answer) for call, answer in transcript.tool_pairs]
+        except ValueError:
+            return False
+        if not all(
+            answer is not None
+            and (
+                _reached_no_capability(name, answer)
+                if answer.capability_id is None
+                else answer.capability_id in repeatable
+                and contracts.get(answer.capability_id)
+                == repeatable[answer.capability_id]
+            )
+            for name, answer in answers
+        ):
+            return False
+    return bool(rows)
+
+
+def _reached_no_capability(name: str, answer: ToolResultBlock) -> bool:
+    """A toolbox call, or a call refused before any capability was reached."""
+
+    if name in RESERVED_TOOL_NAMES:
+        return True
+    error = answer.output.get("error")
+    details = error.get("details") if isinstance(error, Mapping) else None
+    return (
+        answer.is_error
+        and isinstance(details, Mapping)
+        and details.get("execution_disposition") == "not_dispatched"
+    )
 
 
 _UNPRICED_COST_CODES = frozenset(
@@ -480,8 +580,9 @@ def revise_routine(
     current, encoded = loaded
     if current.revision != expected_revision:
         return None
-    if current.active_occurrence_id is not None:
-        raise ValueError("routine_has_active_occurrence")
+    settled, encoded = _end_waiting_retry(
+        connection, current, encoded, ended_at=routine.updated_at
+    )
     if (
         routine.revision != current.revision + 1
         or routine.agent_id != current.agent_id
@@ -503,6 +604,11 @@ def revise_routine(
         due = None
     normalized = replace(
         routine,
+        charged_tokens=settled.charged_tokens,
+        charged_cost_usd=settled.charged_cost_usd,
+        consecutive_failures=settled.consecutive_failures,
+        last_occurrence_id=settled.last_occurrence_id,
+        last_delivery_ids=settled.last_delivery_ids,
         next_due_at=due,
         active_occurrence_id=None,
     )
@@ -525,8 +631,9 @@ def transition_routine(
     current, encoded = loaded
     if current.revision != expected_revision:
         return None
-    if current.active_occurrence_id is not None:
-        raise ValueError("routine_has_active_occurrence")
+    current, encoded = _end_waiting_retry(
+        connection, current, encoded, ended_at=transitioned_at
+    )
     failures = current.consecutive_failures
     if state is RoutineState.ACTIVE:
         _require_effects_unblocked(connection, agent_id, routine_id=routine_id)
@@ -549,7 +656,80 @@ def transition_routine(
     return updated
 
 
+def _end_waiting_retry(
+    connection: SQLConnection,
+    routine: ScheduledRoutine,
+    encoded: str,
+    *,
+    ended_at: datetime,
+) -> tuple[ScheduledRoutine, str]:
+    """Free the routine for a person's change, failing a retry that only waits.
+
+    Work that is claimed, running or not yet settled still refuses the change.
+    """
+
+    if routine.active_occurrence_id is None:
+        return routine, encoded
+    loaded = _load_routine_occurrence_row(
+        connection, routine.agent_id, routine.active_occurrence_id
+    )
+    if (
+        loaded is None
+        or loaded[0].disposition is not RoutineOccurrenceDisposition.RETRYABLE
+        or _conclude_waiting_retry(connection, loaded[0], ended_at=ended_at) is None
+    ):
+        raise ValueError("routine_has_active_occurrence")
+    freed = _load_routine_row(connection, routine.agent_id, routine.routine_id)
+    assert freed is not None
+    return freed
+
+
+def _conclude_waiting_retry(
+    connection: SQLConnection,
+    occurrence: RoutineOccurrence,
+    *,
+    ended_at: datetime,
+) -> tuple[RoutineOccurrence, Delivery | None] | None:
+    """Finalize the failed run a waiting retry would have repeated."""
+
+    identity = sha256(occurrence.occurrence_id.encode("utf-8")).hexdigest()[:32]
+    return finalize_occurrence(
+        connection,
+        occurrence.agent_id,
+        occurrence.occurrence_id,
+        delivery_id=f"delivery-{identity}",
+        finalized_at=max(ended_at, occurrence.updated_at),
+        failure_code=None,
+        artifact_references=(),
+        outcome_contract_failure_code=None,
+        end_waiting=True,
+    )
+
+
 def next_deadline(connection: SQLConnection, agent_id: str) -> datetime | None:
+    """Earliest scheduled time that can be claimed, or waiting retry."""
+
+    times = [
+        retry_at
+        for occurrence_id, data in connection.execute(
+            """SELECT occurrence_id, data FROM routine_occurrences
+               WHERE agent_id = ? AND state = ? AND routine_id IN (
+                   SELECT routine_id FROM scheduled_routines
+                   WHERE agent_id = ? AND state = ?)""",
+            (
+                agent_id,
+                RoutineOccurrenceDisposition.RETRYABLE.value,
+                agent_id,
+                RoutineState.ACTIVE.value,
+            ),
+        ).fetchall()
+        if (
+            retry_at := decode_routine_occurrence(
+                data, agent_id=agent_id, occurrence_id=occurrence_id
+            ).retry_at
+        )
+        is not None
+    ]
     rows = tuple(
         connection.execute(
             """SELECT routine_id, data FROM scheduled_routines
@@ -563,9 +743,10 @@ def next_deadline(connection: SQLConnection, agent_id: str) -> datetime | None:
         routine = decode_scheduled_routine(
             data, agent_id=agent_id, routine_id=routine_id
         )
-        if routine.active_occurrence_id is None:
-            return routine.next_due_at
-    return None
+        if routine.active_occurrence_id is None and routine.next_due_at is not None:
+            times.append(routine.next_due_at)
+            break
+    return min(times, default=None)
 
 
 def next_claim_expiry(connection: SQLConnection, agent_id: str) -> datetime | None:
@@ -655,6 +836,87 @@ def claim_due_occurrence(
     )
 
 
+def claim_retry(
+    connection: SQLConnection,
+    agent_id: str,
+    occurrence_id: str,
+    *,
+    claimed_at: datetime,
+    claim_token: str,
+) -> RoutineOccurrence | None:
+    """Claim a waiting retry that is due, for a run of its own.
+
+    When the routine's next scheduled time has already come, the retry ends as
+    failed instead, so it never costs that slot.
+    """
+
+    loaded = _load_routine_occurrence_row(connection, agent_id, occurrence_id)
+    if loaded is None:
+        return None
+    current, occurrence_data = loaded
+    routine_loaded = _load_routine_row(connection, agent_id, current.routine_id)
+    if routine_loaded is None:
+        return None
+    routine, routine_data = routine_loaded
+    if (
+        current.disposition is not RoutineOccurrenceDisposition.RETRYABLE
+        or current.retry_at is None
+        or current.retry_at > claimed_at
+        or routine.active_occurrence_id != occurrence_id
+        or routine.state is not RoutineState.ACTIVE
+    ):
+        return None
+    following, _ = _following_slot(routine, current, through=current.retry_at)
+    if following is not None and following <= claimed_at:
+        _conclude_waiting_retry(connection, current, ended_at=claimed_at)
+        return None
+    claimed = replace(
+        current,
+        claimed_at=claimed_at,
+        claim_token=claim_token,
+        lease_expires_at=claimed_at + timedelta(seconds=ROUTINE_CLAIM_LEASE_SECONDS),
+        reserved_run_id=None,
+        run_bound_at=None,
+        run_terminal_at=None,
+        terminal_run_id=None,
+        attempt_count=current.attempt_count + 1,
+        failure_code=None,
+        retry_at=None,
+        disposition=RoutineOccurrenceDisposition.CLAIMED,
+        updated_at=claimed_at,
+    )
+    _replace_routine_occurrence_row(connection, occurrence_data, claimed)
+    _replace_routine_row(
+        connection,
+        routine_data,
+        replace(
+            routine, attempt_count=routine.attempt_count + 1, updated_at=claimed_at
+        ),
+    )
+    return claimed
+
+
+def _following_slot(
+    routine: ScheduledRoutine,
+    occurrence: RoutineOccurrence,
+    *,
+    through: datetime,
+) -> tuple[datetime | None, int]:
+    """The routine's next time after this occurrence, and the ones it ran over.
+
+    Scheduled times up to ``through`` passed while the occurrence was running.
+    """
+
+    if occurrence.slot_kind is RoutineSlotKind.MANUAL:
+        return routine.next_due_at, 0
+    following = next_slot(routine.schedule, after=occurrence.scheduled_for)
+    overlapped = 0
+    while following is not None and following <= through:
+        overlapped += 1
+        following = next_slot(routine.schedule, after=following)
+    return following, overlapped
+
+
 def claim_manual_occurrence(
     connection: SQLConnection,
     agent_id: str,
@@ -685,9 +947,22 @@ def claim_manual_occurrence(
     if (
         current.revision != expected_revision
         or current.state is not RoutineState.ACTIVE
-        or current.active_occurrence_id is not None
     ):
         return None
+    if current.active_occurrence_id is not None:
+        active = _load_routine_occurrence_row(
+            connection, agent_id, current.active_occurrence_id
+        )
+        if (
+            active is None
+            or active[0].disposition is not RoutineOccurrenceDisposition.RETRYABLE
+            or active[0].retry_at is None
+        ):
+            return None
+        # The waiting retry is the run asked for: start it without its delay.
+        hastened = replace(active[0], retry_at=min(active[0].retry_at, claimed_at))
+        _replace_routine_occurrence_row(connection, active[1], hastened)
+        return hastened
     return _claim_routine_slot(
         connection,
         current,
@@ -863,7 +1138,16 @@ def finalize_occurrence(
     failure_code: str | None,
     artifact_references: tuple[OutcomeArtifactReference, ...],
     outcome_contract_failure_code: str | None,
+    repeatable: Mapping[str, str] = MappingProxyType({}),
+    end_waiting: bool = False,
 ) -> tuple[RoutineOccurrence, Delivery | None] | None:
+    """Settle one finished occurrence, or schedule its retry without a delivery.
+
+    ``repeatable`` maps each capability that may run again to its contract
+    digest; without it no run is retried. ``end_waiting`` settles an occurrence
+    whose retry is waiting, as if that retry had not been scheduled.
+    """
+
     loaded = _load_routine_occurrence_row(connection, agent_id, occurrence_id)
     if loaded is None:
         return None
@@ -902,6 +1186,9 @@ def finalize_occurrence(
         return current, existing_delivery
     if routine.active_occurrence_id != occurrence_id:
         return None
+    waiting = end_waiting and (
+        current.disposition is RoutineOccurrenceDisposition.RETRYABLE
+    )
     pre_run_outcome = failure_code is not None
     if pre_run_outcome:
         bound_without_transcript = (
@@ -922,15 +1209,16 @@ def finalize_occurrence(
         ):
             return None
     elif (
-        current.disposition
+        not waiting
+        and current.disposition
         is not RoutineOccurrenceDisposition.RUN_TERMINAL_PENDING_FINALIZATION
-        or current.reserved_run_id is None
-    ):
+    ) or current.reserved_run_id is None:
         return None
 
     resulting_run_id: str | None = None
-    charged_tokens = 0
-    charged_cost = Decimal("0")
+    # Earlier attempts' usage, saved when each retry was scheduled.
+    charged_tokens = current.charged_tokens
+    charged_cost = current.charged_cost_usd
     sensitivity = ModelSensitivity.PUBLIC
     report_digest: str | None = None
     report_preview: str | None = None
@@ -939,6 +1227,7 @@ def finalize_occurrence(
     effect_receipt_ids: tuple[str, ...] = ()
     uncertain_effect = False
     rate_limited = False
+    transient = False
     scope_digest: str | None = None
     if pre_run_outcome:
         successful = False
@@ -1109,10 +1398,14 @@ def finalize_occurrence(
         # Sub-runs the occurrence delegated count toward its spend; each was
         # bounded by its own run limits.
         subrun_tokens, subrun_cost = _subrun_charges(
-            connection, agent_id, current.occurrence_id, scope
+            connection, agent_id, current, scope
         )
-        charged_tokens += subrun_tokens
-        charged_cost += subrun_cost
+        charged_tokens += current.charged_tokens + subrun_tokens
+        charged_cost += current.charged_cost_usd + subrun_cost
+        if waiting:
+            # Settled when this retry was scheduled.
+            charged_tokens = current.charged_tokens
+            charged_cost = current.charged_cost_usd
         # Authenticate committed partial artifacts even when a different
         # required action failed. Minimum counts decide completion only.
         try:
@@ -1158,6 +1451,12 @@ def finalize_occurrence(
             if successful
             else (contract_failure_code or f"routine_run_{result.reason}")
         )
+        transient = (
+            not waiting
+            and contract_failure_code is None
+            and result.kind is LoopExitKind.FAILED
+            and result.reason in _TRANSIENT_RUN_REASONS
+        )
         disposition = (
             RoutineOccurrenceDisposition.COMPLETED
             if successful
@@ -1171,23 +1470,50 @@ def finalize_occurrence(
         charged_tokens=routine.charged_tokens + charged_tokens,
         charged_cost_usd=routine.charged_cost_usd + charged_cost,
     )
-    if current.slot_kind is RoutineSlotKind.MANUAL:
-        following = routine.next_due_at
-    else:
-        following = next_slot(routine.schedule, after=current.scheduled_for)
-        overlapped = 0
-        while following is not None and following <= finalized_at:
-            # This occurrence was still running at that time: skip it.
-            overlapped += 1
-            following = next_slot(routine.schedule, after=following)
-        if overlapped:
-            # Reported, not stored: a durable count needs a home revision.
-            _logger.warning(
-                "routine %s was still running at %d of its scheduled times; "
-                "skipped them",
-                routine.routine_id,
-                overlapped,
-            )
+    following, overlapped = _following_slot(
+        routine,
+        current,
+        through=(current.retry_at if waiting and current.retry_at else finalized_at),
+    )
+    if (
+        transient
+        and current.attempt_count < MAX_ROUTINE_ATTEMPTS
+        and routine.state is RoutineState.ACTIVE
+        and routine.revision == current.routine_revision
+        and (
+            following is None
+            or finalized_at + _RETRY_DELAYS[current.attempt_count - 1] < following
+        )
+        and _changed_nothing(connection, current, repeatable)
+    ):
+        retry_at = finalized_at + _RETRY_DELAYS[current.attempt_count - 1]
+        scheduled = replace(
+            current,
+            charged_tokens=charged_tokens,
+            charged_cost_usd=charged_cost,
+            failure_code=terminal_failure_code,
+            retry_at=retry_at,
+            disposition=RoutineOccurrenceDisposition.RETRYABLE,
+            updated_at=finalized_at,
+        )
+        _replace_routine_occurrence_row(connection, occurrence_data, scheduled)
+        _logger.warning(
+            "routine %s attempt %d of %d failed (%s); trying again at %s",
+            routine.routine_id,
+            current.attempt_count,
+            MAX_ROUTINE_ATTEMPTS,
+            terminal_failure_code,
+            retry_at.isoformat(),
+        )
+        return scheduled, None
+    if overlapped:
+        # Reported, not stored: a durable count needs a home revision.
+        _logger.warning(
+            "routine %s was still running at %d of its scheduled times; "
+            "skipped them",
+            routine.routine_id,
+            overlapped,
+        )
     # A quota rejection is the provider's pause, not the routine failing;
     # the supervisor holds new claims until the quota window passes.
     failures = (
@@ -1282,6 +1608,7 @@ def finalize_occurrence(
         effect_receipt_ids=effect_receipt_ids,
         failure_code=terminal_failure_code,
         lease_expires_at=None,
+        retry_at=None,
         disposition=disposition,
         updated_at=finalized_at,
     )

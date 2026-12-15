@@ -142,7 +142,7 @@ from ..domains.data import (
     relational_write_declarations,
     source_file_declarations,
 )
-from ..domains.data.controller import DATA_DOMAIN_OWNER_ID
+from ..domains.data.controller import DATA_DOMAIN_OWNER_ID, FETCH_URL_CAPABILITY_ID
 from ..domains.data.fetch import fetch_declarations
 from ..domains.data.key_read import (
     KeyEndpoint,
@@ -2382,6 +2382,17 @@ class EmbeddedAgent:
                     # Sub-runs never outlive the run that started them.
                     await job_supervisor.close_children(run_input.id)
 
+        def repeatable_capabilities() -> dict[str, str]:
+            # Fetching a URL declares an infrastructure change only so that a new
+            # host is asked about; reading it again changes nothing.
+            return {
+                capability_id: capabilities.contract_digest(capability_id)
+                for capability_id in capabilities.capability_ids
+                if capability_id == FETCH_URL_CAPABILITY_ID
+                or capabilities.capability(capability_id).operational_effect
+                is OperationalEffect.NONE
+            }
+
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,
             store=store,
@@ -2396,6 +2407,7 @@ class EmbeddedAgent:
             per_run_max_cost_usd=limits.max_estimated_cost_usd,
             clock=clock,
             id_factory=id_factory,
+            repeatable=repeatable_capabilities,
         )
         routine_owner.bind_wake(routine_supervisor.wake)
         if scratchpad is not None:

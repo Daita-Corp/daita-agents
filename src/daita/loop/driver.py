@@ -391,16 +391,15 @@ class _StepBounds:
         return self.total() if idle is None else min(self.total(), idle)
 
     def stop_reason(self, reason: str) -> str:
-        """Name a deadline stop idle_timeout when the step's idle bound ended it."""
-        idle = self._step_idle()
-        if (
-            reason in _DEADLINE_REASONS
-            and idle is not None
-            and idle < self.total()
-            and asyncio.get_running_loop().time() >= idle
-        ):
+        """Name a deadline stop after the bound that ended it: idle or total time."""
+        if reason not in _DEADLINE_REASONS:
+            return reason
+        idle, total = self._step_idle(), self.total()
+        now = asyncio.get_running_loop().time()
+        if idle is not None and idle < total and now >= idle:
             return IDLE_TIMEOUT
-        return reason
+        # A model call cut off by the run's own limit is not a provider timeout.
+        return "wall_time_exhausted" if now >= total else reason
 
     def batch_stop_reason(self) -> str:
         """Why a tool batch stopped at its deadline."""

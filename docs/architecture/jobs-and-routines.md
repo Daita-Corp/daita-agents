@@ -219,7 +219,10 @@ time slot is due. Fixed code defaults, with no options:
 - a recurring routine runs until paused or disabled, and pauses as Needs you
   after `ROUTINE_FAILURE_LIMIT` (3) consecutive failures, denied, unanswered
   and refused approvals included; resuming clears the count;
-- a one-time routine ends after it runs.
+- a one-time routine ends after it runs;
+- a run that failed on `provider_unavailable` or `timeout` and provably changed
+  nothing runs again, up to `MAX_ROUTINE_ATTEMPTS` (3) attempts, if the retry
+  can start before the next slot.
 
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
@@ -238,10 +241,26 @@ write is refused at once (`approval_unavailable`) and the occurrence fails.
 The claim token, not the claim lease, fences the bind: recovery renews an
 expired claim with a new token, and skips routines whose run is going in this
 host, so a run that waited long for a slot still binds and nothing runs twice.
-Once a run is bound, recovery never rebinds or reruns it; the routine stays
-active, so its next slot skips rather than overlapping. Grants at creation
+Once a run is bound, recovery never rebinds it, and a run with no recorded
+result is never given another; the routine stays active, so its next slot skips
+rather than overlapping. Grants at creation
 (invariant 5) are stored only from home revision 5. An uncertain receipt
 pauses the routine until a person resolves it.
+
+The retry is decided in the transaction that settles the finished run
+(`sql_routines.finalize_occurrence`), so the normal path and restart recovery
+agree. It requires, for the run and every sub-run, a recorded result, no effect
+receipt, no artifact or file delivery, and an answer to every tool call from a
+capability that declares no operational effect and still has the contract the
+run was scoped with. Anything missing or unknown means no retry. The
+composition root names the repeatable capabilities; `data.fetch_url` is its one
+exception, since it declares an effect only so that a new host is asked about.
+The occurrence then waits as `RETRYABLE` with `retry_at`, its usage so far, and
+the failed run, which history clearing keeps. Claiming it takes a new claim
+token and a clean scratchpad area. A person's pause, edit or disable, or the
+next slot coming first, settles that failed run as final instead. A write's
+operation key names the occurrence, not the run, so even a wrong retry could
+not send an identical write twice.
 
 A scheduled run may `delegate`. Its sub-runs are `SCHEDULED_ROUTINE` runs with a
 code-owned sub-run instruction, inside the occurrence's deadline and scratchpad

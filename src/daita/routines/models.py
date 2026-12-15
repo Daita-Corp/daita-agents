@@ -696,3 +696,10 @@ def routine_subrun_conversation(occurrence_id: str, delegation_id: str) -> str:
     """
 
     return f"{occurrence_id}:{delegation_id}"
+
+
+def routine_subrun_conversation_range(occurrence_id: str) -> tuple[str, str]:
+    """Bounds, first in and last out, of every sub-run conversation it names."""
+
+    prefix = routine_subrun_conversation(occurrence_id, "")
+    return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)

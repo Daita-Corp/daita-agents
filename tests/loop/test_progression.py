@@ -1322,6 +1322,37 @@ async def test_a_mode_idle_limit_ends_a_stalled_model_call_as_idle_timeout(
     assert result.reason == "idle_timeout"
 
 
+async def test_a_model_call_cut_off_by_the_runs_own_limit_is_not_a_provider_timeout():
+    class HangingProvider:
+        provider_id = "mock:hanging"
+
+        def supports_request_policy(self, request):
+            return True
+
+        async def generate(self, request) -> ModelResponse:
+            del request
+            # The model router can be first to report the shared deadline.
+            try:
+                await asyncio.Event().wait()
+            finally:
+                raise ModelProviderError(ProviderErrorCode.TIMEOUT)
+
+    loop = AgentLoop(
+        model=HangingProvider(),
+        context_builder=TranscriptContext(),
+        tools=ScriptedTools({}),
+        limits=LoopLimits(max_wall_time_seconds=0.05),
+        clock=lambda: NOW,
+    )
+
+    result = await loop.run(
+        RunInput(id="run-limit", agent_id="agent-1", message="question", created_at=NOW)
+    )
+
+    assert result.kind is LoopExitKind.FAILED
+    assert result.reason == "wall_time_exhausted"
+
+
 async def test_a_mode_with_a_time_budget_tells_the_model_the_time_left(monkeypatch):
     from daita.run_modes import MODE_POLICIES, RunMode
 
