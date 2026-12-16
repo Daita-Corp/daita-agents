@@ -364,7 +364,7 @@ class Agent:
         )
 
     async def discover_models(
-        self, *, provider: str, base_url: str, profile: str | None = None
+        self, *, provider: str, base_url: str | None = None, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         """List the models the account on this computer can choose.
 
@@ -379,7 +379,7 @@ class Agent:
         self,
         *,
         provider: str,
-        base_url: str,
+        base_url: str | None = None,
         model: str,
         profile: str | None = None,
     ) -> str | None:

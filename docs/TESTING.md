@@ -576,6 +576,24 @@ missing may start an AWS Marketplace subscription. Bedrock routes are unpriced,
 so the run is bounded by tokens (150,000), not dollars. Collection does not
 contact AWS or read credentials.
 
+### Real OpenRouter route
+
+`tests/live/llm/test_openrouter.py` finds the chosen model in the live catalog,
+saves it through `Agent.configure_model` (its own live tool validation) and asks
+one question that needs a SQLite source. Translation, reasoning replay, charges
+and error mapping stay with `tests/llm/test_openrouter.py`.
+
+Run only after authorizing OpenRouter cost, with the key in `OPENROUTER_API_KEY`:
+
+```bash
+DAITA_RUN_LIVE_OPENROUTER=1 \
+.venv/bin/python -m pytest tests/live/llm/test_openrouter.py \
+  -o addopts="--tb=short -q --strict-markers"
+```
+
+`DAITA_LIVE_OPENROUTER_MODEL` (default `anthropic/claude-sonnet-5.5`) chooses the
+model. The run is bounded by tokens (150,000), not dollars.
+
 ### Real remote MCP reads
 
 `tests/live/mcp/test_interoperability.py` uses the production SDK transport against

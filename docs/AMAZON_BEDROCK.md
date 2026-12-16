@@ -37,7 +37,7 @@ variables you set in a shell, such as `AWS_PROFILE`, `AWS_REGION` or
    `https://vpce-0123.bedrock-runtime.us-east-1.vpce.amazonaws.com`.
 4. If you sign in with a named profile, type its name in **AWS profile**, for
    example `prod`. Leave it blank to use the default profile.
-5. Select **Choose from account**. Daita lists the models your account can use
+5. Select **Choose from available models**. Daita lists the models your account can use
    in that region. The list is searchable.
 6. Pick a model. Its context window and output limit are filled in for you:
    from Daita's own reviewed models where it has one, otherwise from

@@ -43,6 +43,7 @@ from .providers import (
     OllamaProvider,
     OpenAICompatibleProvider,
     OpenAIProvider,
+    OpenRouterProvider,
 )
 from .routing import (
     ModelProviderRegistration,
@@ -85,6 +86,7 @@ __all__ = [
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "OpenAIProvider",
+    "OpenRouterProvider",
     "ProviderErrorCode",
     "ProviderFailureDiagnostic",
     "ProviderFailurePhase",

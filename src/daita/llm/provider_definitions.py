@@ -312,6 +312,33 @@ class _BedrockDiscovery:
         return await access_warning(base_url, model, profile)
 
 
+def _openrouter(values: ProviderConstruction) -> ManagedModelProvider:
+    from .providers.openrouter import OpenRouterProvider
+
+    assert values.base_url is not None
+    return OpenRouterProvider(
+        values.model,
+        api_key=values.api_key,
+        base_url=values.base_url,
+        max_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
+    )
+
+
+class _OpenRouterDiscovery:
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]:
+        from .providers.openrouter import list_models
+
+        return await list_models(base_url)
+
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None:
+        return None  # OpenRouter reports no per-account access before a call.
+
+
 def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
     from .providers.subscription_cli import GrokBuildSubscriptionProvider
 
@@ -465,6 +492,24 @@ PROVIDER_DEFINITIONS = (
         model_discovery=_BedrockDiscovery(),
         profile_credential=_bedrock_profile_credential,
         separates_thinking=True,
+    ),
+    ProviderDefinition(
+        "openrouter",
+        "OpenRouter",
+        AuthenticationMode.API_KEY,
+        # An override, not fixed: routes saved earlier as a custom provider named
+        # "openrouter" carry their base URL and must keep loading.
+        EndpointMode.OPTIONAL_OVERRIDE,
+        _openrouter,
+        _no_parallel_override,
+        False,
+        False,
+        True,
+        True,
+        default_endpoint="https://openrouter.ai/api/v1",
+        # Every level OpenRouter names; the catalog narrows them per model.
+        reasoning_efforts=("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+        model_discovery=_OpenRouterDiscovery(),
     ),
 )
 

@@ -2493,7 +2493,7 @@ class EmbeddedAgent:
 
     @staticmethod
     async def discover_models(
-        *, provider: str, base_url: str, profile: str | None = None
+        *, provider: str, base_url: str | None = None, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         """List the models this computer's account reports for one endpoint."""
 
@@ -2503,7 +2503,11 @@ class EmbeddedAgent:
 
     @staticmethod
     async def model_access_warning(
-        *, provider: str, base_url: str, model: str, profile: str | None = None
+        *,
+        provider: str,
+        base_url: str | None = None,
+        model: str,
+        profile: str | None = None,
     ) -> str | None:
         """Warn before validation when the platform reports no access agreement."""
 
