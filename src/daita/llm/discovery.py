@@ -17,6 +17,7 @@ MODELS_DEV_SOURCE = "models.dev"
 _LISTING_SECONDS = 10.0
 _LISTING_MAX_BYTES = 32 * 1_024 * 1_024
 _MAX_CONTEXT_TOKENS = 10_000_000
+_MAX_PREFILLED_OUTPUT_TOKENS = 128_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +74,16 @@ def admissible_limits(context: object, output: object) -> tuple[int, int] | None
     return None
 
 
+def prefilled_output_tokens(context: int, output: int) -> int:
+    """Suggest an output limit that leaves room for input.
+
+    Many models publish one near their whole context window, and Daita reserves
+    the output limit out of the input space. Setup can still change it.
+    """
+
+    return min(output, context // 3, _MAX_PREFILLED_OUTPUT_TOKENS)
+
+
 async def published_limits(provider_key: str) -> dict[str, tuple[int, int]]:
     """Context and output limits models.dev publishes for one provider's IDs.
 
@@ -103,8 +114,11 @@ async def _fetch_models_dev() -> bytes:
     return await fetch_bounded(MODELS_DEV_URL)
 
 
-async def fetch_bounded(url: str) -> bytes:
-    """GET one public listing with a time and size bound and no redirects."""
+async def fetch_bounded(url: str, query: Mapping[str, object] | None = None) -> bytes:
+    """Read one public listing with a time and size bound and no redirects.
+
+    A `query` is posted as JSON, for services that take one.
+    """
 
     import httpx
 
@@ -112,7 +126,9 @@ async def fetch_bounded(url: str) -> bytes:
     async with httpx.AsyncClient(
         timeout=_LISTING_SECONDS, follow_redirects=False
     ) as client:
-        async with client.stream("GET", url) as response:
+        async with client.stream(
+            "GET" if query is None else "POST", url, json=query
+        ) as response:
             response.raise_for_status()
             async for chunk in response.aiter_bytes():
                 body += chunk
@@ -147,7 +163,9 @@ async def model_access_warning(
     model: str,
     profile: str | None = None,
 ) -> str | None:
-    """Return a warning when the platform reports no access agreement yet."""
+    """Warn when the platform reports no access agreement yet, or a local server
+    runs the model with a small context window, which loads the model.
+    """
 
     discovery, endpoint = _discovery(provider, base_url)
     return await discovery.access_warning(endpoint, model, profile)
@@ -164,4 +182,5 @@ __all__ = [
     "discover_models",
     "fetch_bounded",
     "model_access_warning",
+    "prefilled_output_tokens",
 ]

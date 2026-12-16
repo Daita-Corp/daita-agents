@@ -576,23 +576,24 @@ missing may start an AWS Marketplace subscription. Bedrock routes are unpriced,
 so the run is bounded by tokens (150,000), not dollars. Collection does not
 contact AWS or read credentials.
 
-### Real OpenRouter route
+### Real OpenRouter and Ollama Cloud routes
 
-`tests/live/llm/test_openrouter.py` finds the chosen model in the live catalog,
-saves it through `Agent.configure_model` (its own live tool validation) and asks
-one question that needs a SQLite source. Translation, reasoning replay, charges
-and error mapping stay with `tests/llm/test_openrouter.py`.
+`tests/live/llm/test_listed_models.py` finds the chosen model in the provider's live
+catalog, saves it through `Agent.configure_model` (its own live tool validation) and
+asks one question that needs a SQLite source. Translation, reasoning, charges and
+error mapping stay with `tests/llm/test_openrouter.py` and `tests/llm/test_ollama.py`.
 
-Run only after authorizing OpenRouter cost, with the key in `OPENROUTER_API_KEY`:
+Run only after authorizing the provider's cost, with the key in `OPENROUTER_API_KEY`
+or `OLLAMA_API_KEY`. Each provider has its own switch:
 
 ```bash
-DAITA_RUN_LIVE_OPENROUTER=1 \
-.venv/bin/python -m pytest tests/live/llm/test_openrouter.py \
+DAITA_RUN_LIVE_OPENROUTER=1 DAITA_RUN_LIVE_OLLAMA=1 \
+.venv/bin/python -m pytest tests/live/llm/test_listed_models.py \
   -o addopts="--tb=short -q --strict-markers"
 ```
 
-`DAITA_LIVE_OPENROUTER_MODEL` (default `anthropic/claude-sonnet-5.5`) chooses the
-model. The run is bounded by tokens (150,000), not dollars.
+`DAITA_LIVE_OPENROUTER_MODEL` (default `anthropic/claude-sonnet-5.5`) and
+`DAITA_LIVE_OLLAMA_MODEL` (default `gpt-oss:120b`) choose the model. Each run is bounded by tokens (150,000), not dollars.
 
 ### Real remote MCP reads
 

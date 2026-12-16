@@ -250,6 +250,49 @@ def _ollama(values: ProviderConstruction) -> ManagedModelProvider:
     )
 
 
+class _OllamaDiscovery:
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]:
+        from .providers.ollama import list_models
+
+        return await list_models(base_url)
+
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None:
+        from .providers.ollama import context_warning
+
+        return await context_warning(base_url, model)
+
+
+def _ollama_cloud(values: ProviderConstruction) -> ManagedModelProvider:
+    from .providers.ollama import OllamaCloudProvider
+
+    assert values.base_url is not None
+    return OllamaCloudProvider(
+        values.model,
+        api_key=values.api_key,
+        base_url=values.base_url,
+        max_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
+    )
+
+
+class _OllamaCloudDiscovery:
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]:
+        from .providers.ollama import list_cloud_models
+
+        return await list_cloud_models(base_url)
+
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None:
+        return None  # Ollama reports no per-account access before a call.
+
+
 def _codex(values: ProviderConstruction) -> ManagedModelProvider:
     from .providers.codex import CodexSubscriptionProvider
 
@@ -429,8 +472,27 @@ PROVIDER_DEFINITIONS = (
         False,
         False,
         True,
-        False,
+        True,  # Many local models think before they answer.
         default_endpoint="http://127.0.0.1:11434/v1",
+        model_discovery=_OllamaDiscovery(),
+    ),
+    ProviderDefinition(
+        "ollama-cloud",
+        "Ollama Cloud",
+        AuthenticationMode.API_KEY,
+        # An override, not fixed, so a route saved earlier as a custom provider
+        # named "ollama-cloud" keeps loading.
+        EndpointMode.OPTIONAL_OVERRIDE,
+        _ollama_cloud,
+        _no_parallel_override,
+        False,
+        False,  # Hosted models do not support structured output.
+        True,
+        True,
+        default_endpoint="https://ollama.com/v1",
+        # Every level its models name; the catalog narrows them per model.
+        reasoning_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+        model_discovery=_OllamaCloudDiscovery(),
     ),
     ProviderDefinition(
         "codex",

@@ -256,36 +256,6 @@ MODEL_SUGGESTIONS = {
             "Agentic tool calling for software and engineering tasks",
         ),
     ),
-    "ollama": (
-        ModelSuggestion(
-            "ollama",
-            "qwen3.8",
-            "Qwen 3.8",
-            "Current local model with tool, vision, and reasoning support",
-            "Recommended",
-        ),
-        ModelSuggestion(
-            "ollama",
-            "qwen4",
-            "Qwen 4",
-            "Newest local Qwen with tools and reasoning; about 37 GB",
-            "Large",
-        ),
-        ModelSuggestion(
-            "ollama",
-            "llama3.1",
-            "Llama 3.1",
-            "Common local model with tool-use support",
-            "Lightweight",
-        ),
-        ModelSuggestion(
-            "ollama",
-            "mistral-small3.2",
-            "Mistral Small 3.2",
-            "Local model improved for function calling",
-            "Tool use",
-        ),
-    ),
 }
 
 

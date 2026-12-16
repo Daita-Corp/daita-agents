@@ -1355,6 +1355,102 @@ async def test_openrouter_setup_lists_models_before_asking_for_a_key():
 
 
 @pytest.mark.tui_driven
+async def test_ollama_setup_fills_in_the_window_the_loaded_model_runs_with():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    loaded = False
+
+    async def discover_models(**_: object):
+        limits = ("Ollama", 4_096, 1_024) if loaded else (None, None, None)
+        return (
+            DiscoveredModel(
+                model_id="qwen3:8b",
+                name="qwen3:8b",
+                vendor="qwen3",
+                limits_from=limits[0],
+                context_window_tokens=limits[1],
+                max_output_tokens=limits[2],
+            ),
+        )
+
+    async def model_access_warning(**_: object) -> str:
+        nonlocal loaded
+        loaded = True
+        return "Ollama runs this model with only 4,096 tokens of context."
+
+    async with app.run_test(size=(90, 40)) as pilot:
+        app.controller.discover_models = discover_models  # type: ignore[method-assign]
+        app.controller.model_access_warning = model_access_warning  # type: ignore[method-assign]
+        await app.push_screen(ModelSetupScreen())
+        await pilot.pause()
+        setup = app.screen
+        assert isinstance(setup, ModelSetupScreen)
+        setup._apply_provider_selection("ollama", None)
+        await pilot.pause()
+        assert await pilot.click("#discover-models") is True
+        await settle_until(
+            pilot,
+            lambda: isinstance(app.screen, SelectionScreen)
+            and bool(app.screen.query("#picker-options"))
+            and app.screen.query_one("#picker-options", OptionList).option_count == 1,
+        )
+        options = app.screen.query_one("#picker-options", OptionList)
+        assert await pilot.click(options, offset=(2, 0)) is True
+        await settle_until(
+            pilot,
+            lambda: "4,096" in str(setup.query_one("#onboard-error", Label).render()),
+        )
+
+        assert setup.query_one("#model-secret", Input).display is False
+        assert setup.query_one("#model-context", Input).value == "4096"
+        assert setup.query_one("#model-output", Input).value == "1024"
+        assert setup.query_one("#save-model", Button).disabled is False
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_a_typed_local_model_is_saved_only_after_its_warning_was_shown():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    saved: list[object] = []
+
+    async def model_access_warning(**_: object) -> str:
+        return "This model runs on Ollama's servers."
+
+    async def configure_model(**values: object) -> None:
+        saved.append(values["model"])
+
+    async with app.run_test(size=(90, 40)) as pilot:
+        app.controller.model_access_warning = model_access_warning  # type: ignore[method-assign]
+        app.controller.configure_model = configure_model  # type: ignore[method-assign]
+        app.controller.model_requires_explicit_limits = lambda **_: True  # type: ignore[method-assign]
+        await app.push_screen(ModelSetupScreen())
+        await pilot.pause()
+        setup = app.screen
+        assert isinstance(setup, ModelSetupScreen)
+        setup._apply_provider_selection("ollama", None)
+        setup.query_one("#model-id", Input).value = "gemma4:cloud"
+        setup.query_one("#model-context", Input).value = "262144"
+        setup.query_one("#model-output", Input).value = "4096"
+        await pilot.pause()
+
+        assert await pilot.click("#save-model") is True
+        await settle_until(
+            pilot,
+            lambda: "Ollama's servers"
+            in str(setup.query_one("#onboard-error", Label).render())
+            and not setup.query_one("#save-model", Button).disabled,
+        )
+        assert "Ollama's servers" in str(
+            setup.query_one("#onboard-error", Label).render()
+        )
+        assert saved == []
+
+        assert await pilot.click("#save-model") is True
+        await settle_until(pilot, lambda: app.screen is not setup)
+        assert saved == ["gemma4:cloud"]
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
 async def test_http_source_setup_shows_its_fields_and_attaches():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
     agent = FormAgent()

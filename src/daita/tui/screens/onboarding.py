@@ -87,6 +87,8 @@ class ModelSetupScreen(Screen[bool]):
         self._reasoning_effort: str | None = None
         self._subscription_prompt: tuple[str, str] | None = None
         self._busy = False
+        # The local model whose warning, if any, has been shown.
+        self._checked_local: tuple[str, str | None] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="onboard", classes="control-panel"):
@@ -240,6 +242,18 @@ class ModelSetupScreen(Screen[bool]):
             else:
                 if api_key is None:
                     raise ValueError("An API key is required for this provider.")
+            if (
+                definition is not None
+                and definition.authentication is AuthenticationMode.LOCAL
+                and self._checked_local != (model, base_url)
+            ):
+                # A typed model has not been through the list, which checks it.
+                warning = await self._access_warning(provider, base_url, model)
+                self._checked_local = (model, base_url)
+                if warning is not None:
+                    raise ValueError(
+                        f"{warning} To use it anyway, select Validate and save again."
+                    )
             await self.app.controller.configure_model(  # type: ignore[attr-defined]
                 provider=provider,
                 model=model,
@@ -496,6 +510,11 @@ class ModelSetupScreen(Screen[bool]):
             help_text.update("No usable models were listed. Type a model ID instead.")
             return
         by_id = {row.model_id: row for row in rows}
+        # A local server reports a model's real limits only once it is loaded.
+        local = (
+            definition is not None
+            and definition.authentication is AuthenticationMode.LOCAL
+        )
         chosen = await self.app._await_modal(  # type: ignore[attr-defined]
             SelectionScreen(
                 title=f"Select a model ({len(rows)} available)",
@@ -509,7 +528,7 @@ class ModelSetupScreen(Screen[bool]):
                                 row.vendor,
                                 row.model_id,
                                 "older model" if row.older else "",
-                                _limits_label(row.limits_from),
+                                "" if local else _limits_label(row.limits_from),
                             )
                             if part
                         ),
@@ -523,6 +542,22 @@ class ModelSetupScreen(Screen[bool]):
         row = by_id[chosen[0]]
         self._apply_provider_selection(provider, row.model_id)
         self.query_one("#model-base-url", Input).value = base_url or ""
+        warning: str | None = None
+        if local:
+            help_text.update("Loading the model to check its context window…")
+            self._set_busy(True)
+            try:
+                warning = await self._access_warning(provider, base_url, row.model_id)
+                self._checked_local = (row.model_id, base_url)
+                loaded = await self.app.controller.discover_models(  # type: ignore[attr-defined]
+                    provider=provider, base_url=base_url
+                )
+                row = {item.model_id: item for item in loaded}.get(row.model_id, row)
+            except Exception:
+                pass  # The limit fields stay for the person to fill in.
+            finally:
+                if self.is_mounted:
+                    self._set_busy(False)
         for selector, value in (
             ("#model-context", row.context_window_tokens),
             ("#model-output", row.max_output_tokens),
@@ -545,21 +580,27 @@ class ModelSetupScreen(Screen[bool]):
                 fallback="model",
             )
         )
-        try:
-            warning = await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
-                provider=provider,
-                base_url=base_url,
-                model=row.model_id,
-                profile=self._profile_name(),
-            )
-        except Exception:
-            warning = None  # Advisory only.
+        if not local:
+            warning = await self._access_warning(provider, base_url, row.model_id)
         if warning is not None and self.is_mounted:
             error.update(
                 sanitize_terminal_text(
                     warning, maximum=512, preserve_lines=False, fallback=""
                 )
             )
+
+    async def _access_warning(
+        self, provider: str, base_url: str | None, model: str
+    ) -> str | None:
+        try:
+            return await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
+                provider=provider,
+                base_url=base_url,
+                model=model,
+                profile=self._profile_name(),
+            )
+        except Exception:
+            return None  # Advisory only.
 
     def _profile_name(self) -> str | None:
         field = self.query_one("#model-profile", Input)

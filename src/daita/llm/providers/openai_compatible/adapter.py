@@ -413,7 +413,10 @@ class OpenAICompatibleProvider:
                 ProviderErrorCode.CONTENT_BLOCKED,
                 f"{self.provider} blocked the response",
             )
-        content = _optional_text(_field(message, "content", None), "content")
+        content = _field(message, "content", None)
+        if isinstance(content, str) and not content.strip():
+            content = None  # Ollama sends empty text beside a tool call.
+        content = _optional_text(content, "content")
         raw_calls = _field(message, "tool_calls", ())
         if raw_calls is None:
             raw_calls = ()
