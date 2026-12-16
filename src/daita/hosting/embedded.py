@@ -2509,7 +2509,7 @@ class EmbeddedAgent:
         model: str,
         profile: str | None = None,
     ) -> str | None:
-        """Warn before validation when the platform reports no access agreement."""
+        """Warn before validation about missing access or a small local context."""
 
         return await model_access_warning(
             provider=provider, base_url=base_url, model=model, profile=profile

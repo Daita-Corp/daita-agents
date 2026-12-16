@@ -14,6 +14,7 @@ from ..discovery import (
     admissible_model_id,
     clean_label,
     fetch_bounded,
+    prefilled_output_tokens,
 )
 from ..models import ModelRequest, ModelResponse, ModelUsage
 from ..pricing import provider_reported_cost_estimate
@@ -30,9 +31,6 @@ from .openai_compatible.adapter import (
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 LIMITS_SOURCE = "OpenRouter"
 _CHAT_ENDPOINT = "/api/v1/chat/completions"
-# Many models publish an output limit near their whole context window, and Daita
-# reserves the output limit out of the input space. Setup can still change it.
-_MAX_PREFILLED_OUTPUT_TOKENS = 128_000
 
 
 class _ReportedError(Exception):
@@ -159,9 +157,7 @@ def discovered_rows(entries: object) -> tuple[DiscoveredModel, ...]:
                 limits_from=None if limits is None else LIMITS_SOURCE,
                 context_window_tokens=None if limits is None else limits[0],
                 max_output_tokens=(
-                    None
-                    if limits is None
-                    else min(limits[1], limits[0] // 3, _MAX_PREFILLED_OUTPUT_TOKENS)
+                    None if limits is None else prefilled_output_tokens(*limits)
                 ),
                 reasoning_efforts=_accepted_efforts(entry),
             )

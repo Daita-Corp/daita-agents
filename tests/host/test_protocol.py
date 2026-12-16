@@ -55,6 +55,7 @@ from daita.hosting.errors import (
     AgentNotFoundError,
     HostActiveError,
 )
+from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.observation import AgentEvent, AgentEventKind
 from daita.sources.protocols import ResourceAdapterError
 from daita.sources.types.sqlite.sqlite import SQLiteSourceError
@@ -147,6 +148,24 @@ def test_an_unlisted_subclass_travels_as_its_nearest_listed_ancestor() -> None:
         "source-1",
         "sqlite_locked",
         "The database is locked.",
+    )
+
+
+def test_a_provider_failure_keeps_its_meaning_across_the_host() -> None:
+    error = ModelProviderError(
+        ProviderErrorCode.AUTHENTICATION_ERROR,
+        "the key was refused",
+        provider_id="openai:test",
+    )
+
+    envelope = json.loads(json.dumps(error_envelope(error)))
+    rebuilt = error_from_envelope(envelope)
+
+    assert isinstance(rebuilt, LLMError)
+    assert str(rebuilt) == "the key was refused"
+    assert (rebuilt.provider_id, rebuilt.error_code) == (
+        "openai:test",
+        "authentication_error",
     )
 
 

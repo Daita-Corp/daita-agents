@@ -62,6 +62,8 @@ class Faults:
         self.once = False  # only the next read fails
         self.polls_failed = 0
         self.open = False  # opening an agent's state fails while set
+        # Held while a test sends a request: a reopen would cut the request off.
+        self.request = asyncio.Lock()
         original_open = SQLiteStateStore.open
 
         async def open_state(*args: object, **kwargs: object) -> SQLiteStateStore:
@@ -77,9 +79,10 @@ class Faults:
 
         async def read(store: SQLiteStateStore, *args: object, **kwargs: object):
             if self.poll:
-                self.poll = not self.once
-                self.polls_failed += 1
-                raise StorageCommitUnknownError(SECRET)
+                async with self.request:
+                    self.poll = not self.once
+                    self.polls_failed += 1
+                    raise StorageCommitUnknownError(SECRET)
             return await original(store, *args, **kwargs)
 
         self._monkeypatch.setattr(SQLiteStateStore, operation, read)
@@ -95,16 +98,17 @@ class Notices(list[str]):
         self.append(text)
 
 
-async def _routine(agent: RemoteAgent, due_in: timedelta) -> str:
+async def _routine(agent: RemoteAgent, faults: Faults, due_in: timedelta) -> str:
     """Schedule a routine, which also wakes the routine supervisor."""
 
-    routine = await agent.create_routine(
-        RoutineIntent(
-            title="Paid invoice count",
-            prompt="Report the paid invoice count.",
-            schedule=OnceSchedule(datetime.now(UTC) + due_in),
+    async with faults.request:
+        routine = await agent.create_routine(
+            RoutineIntent(
+                title="Paid invoice count",
+                prompt="Report the paid invoice count.",
+                schedule=OnceSchedule(datetime.now(UTC) + due_in),
+            )
         )
-    )
     return routine.routine_id
 
 
@@ -117,7 +121,7 @@ async def _stop_routines(
     agent = await connect(name, cwd=harness.work(), root=harness.root)
     try:
         faults.poll = True
-        await _routine(agent, timedelta(days=1))
+        await _routine(agent, faults, timedelta(days=1))
         await bounded(lambda: faults.polls_failed > failed)
     finally:
         await agent.close()
@@ -156,12 +160,18 @@ async def test_a_fault_that_clears_is_repaired_without_telling_anyone(
     )
     await harness.create_agent()
     agent = await connect("sales", cwd=harness.work(), root=harness.root)
+    before = harness.host.registry.opened("sales")
+
+    def reopened() -> bool:
+        return _running(harness) and harness.host.registry.opened("sales") != before
+
     try:
         faults.poll = faults.once = True
         if supervisor == "jobs":
             faults.fail("list_jobs")
-            job = await agent.start_job("Check every invoice.")
-            await bounded(lambda: faults.polls_failed)
+            async with faults.request:
+                job = await agent.start_job("Check every invoice.")
+            await bounded(reopened)
 
             # The job its supervisor never picked up runs after the reopen.
             async def done() -> bool:
@@ -170,9 +180,8 @@ async def test_a_fault_that_clears_is_repaired_without_telling_anyone(
 
             await bounded(done)
         else:
-            await _routine(agent, timedelta(days=1))
-            await bounded(lambda: faults.polls_failed)
-        await bounded(lambda: _running(harness))
+            await _routine(agent, faults, timedelta(days=1))
+            await bounded(reopened)
         clock.tick(REOPEN_MAX_SECONDS)
         await asyncio.sleep(0.2)
         assert _running(harness) and harness.host.registry.stopped() == ()
@@ -197,7 +206,7 @@ async def test_a_lasting_fault_is_retried_apart_told_once_and_then_catches_up(
     try:
         due = datetime.now(UTC) + timedelta(seconds=2)
         faults.poll = True
-        routine_id = await _routine(agent, timedelta(seconds=2))
+        routine_id = await _routine(agent, faults, timedelta(seconds=2))
 
         # The supervisor stops, is reopened at once and stops again.
         await bounded(lambda: faults.polls_failed == 2)
@@ -226,12 +235,8 @@ async def test_a_lasting_fault_is_retried_apart_told_once_and_then_catches_up(
 
         await bounded(lambda: datetime.now(UTC) > due)
         faults.poll = False
-
-        async def delivered() -> object:
-            clock.tick()
-            return await agent.list_deliveries()
-
-        assert len(await bounded(delivered)) == 1
+        await bounded(lambda: clock.ticked(lambda: _running(harness)))
+        assert len(await bounded(agent.list_deliveries)) == 1
         inspection = await agent.inspect_routine(routine_id)
         assert inspection is not None and len(inspection.recent_occurrences) == 1
         model.assert_consumed()
@@ -397,9 +402,9 @@ async def test_a_job_run_is_cut_off_only_after_the_bound_and_then_continues(
         assert not cut_off.is_set()
 
         clock.tick(REOPEN_HOLD_SECONDS)
+        await bounded(lambda: cut_off.is_set() and _running(harness))
 
         async def done() -> bool:
-            clock.tick()
             current = await agent.inspect_job(job.job_id)
             return current is not None and current.state is JobState.DONE
 

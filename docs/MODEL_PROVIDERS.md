@@ -83,6 +83,26 @@ most a third of the window and 128,000 tokens. A row's `reasoning_efforts` holds
 the levels the catalog reports for that model, and the picker offers only those.
 User setup is in [OpenRouter](OPENROUTER.md).
 
+Ollama discovery reads the installed models from `/api/tags` and keeps those that
+report the `tools` capability. Ollama publishes the largest context window a model
+supports but may run a far smaller one, and shortens longer prompts without an
+error, so a row has limits only while `/api/ps` reports the model as loaded. Its
+OpenAI-compatible endpoint ignores a requested window. `Agent.model_access_warning`
+therefore loads the model with no options, as a run would, and warns when the window
+is under the 64,000 tokens Ollama recommends for agents; setup then lists again to
+prefill the limits, with a quarter of the window for output. A model typed by hand
+gets the same check when it is saved. A tag of `cloud` or ending in `-cloud` means
+local Ollama forwards the request to its servers, so the check warns about that
+without loading anything.
+
+Ollama Cloud (`ollama-cloud`) is a separate provider with an API key, so that a route
+under `ollama` means local processing unless the person accepted that warning. Its
+discovery needs no key: `/api/tags` names the hosted models and `/api/show` gives each
+one's context window and thinking levels, where `false` means thinking can be turned
+off and is sent as `reasoning_effort: "none"`. Ollama publishes no output limit, so it
+comes from models.dev, and a model missing there asks for its limits. User setup for
+both is in [Ollama](OLLAMA.md).
+
 ## Reasoning effort
 
 A provider that accepts a reasoning level lists its native values in

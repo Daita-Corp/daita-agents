@@ -10,6 +10,23 @@ their format.
   levels filled in, then paste an OpenRouter API key. Replies report what they
   cost. A model already saved as a custom provider named `openrouter` keeps
   working. See [OpenRouter](docs/OPENROUTER.md).
+- **Ollama setup lists the models you have installed.** Choose Ollama in model
+  setup and pick from the installed models that can call tools, instead of typing
+  a name from a fixed list. Daita loads the one you pick and fills in the
+  context window Ollama really runs it with. See [Ollama](docs/OLLAMA.md).
+- **Ollama Cloud is a built-in provider.** Choose Ollama Cloud in model setup and
+  pick from its live list of hosted models that can call tools, with limits and
+  thinking levels filled in, then paste an Ollama API key. Ollama does not need to
+  be installed. A model already saved as a custom provider named `ollama-cloud`
+  keeps working. See [Ollama](docs/OLLAMA.md).
+- **Local Ollama models are checked before saving.** Setup warns once when a model
+  chosen or typed under Ollama local runs with a small context window, or really
+  runs on Ollama's servers, such as `gemma4:cloud`.
+- **Local thinking models pass setup.** Saving a model such as Qwen 3 from Ollama
+  no longer fails with "malformed response" when it calls a tool.
+- **Model setup says why a provider refused.** A wrong API key, and any other error
+  from a model provider during setup, showed only "internal host error" in the
+  terminal. The provider's error is now shown.
 - **Custom endpoints report mid-reply errors correctly.** An error sent after a
   reply has started, such as a rate limit or an empty balance, is now named as
   such instead of as an unavailable provider.

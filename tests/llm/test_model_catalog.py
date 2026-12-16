@@ -44,7 +44,6 @@ _PICKER_SUGGESTIONS = {
         "gemini-3.5-flash-lite",
     ),
     "grok": ("grok-4.7", "grok-4.6", "grok-4.5"),
-    "ollama": ("qwen3.8", "qwen4", "llama3.1", "mistral-small3.2"),
 }
 # Reviewed models left out of the picker but kept so agents already set up
 # with them keep their reviewed limits.

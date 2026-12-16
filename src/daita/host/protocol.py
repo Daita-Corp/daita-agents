@@ -341,11 +341,16 @@ def error_envelope(error: BaseException) -> dict[str, JsonValue]:
         raise TypeError(f"no host error code for {type(error).__qualname__}")
     # Exceptions rebuild from args and public attributes because their
     # constructors differ; DaitaError attributes are safe facts by contract.
-    attributes = {
-        name: encode(value)
-        for name, value in vars(error).items()
-        if not name.startswith("_")
-    }
+    attributes: dict[str, JsonValue] = {}
+    for name, value in vars(error).items():
+        if name.startswith("_"):
+            continue
+        try:
+            attributes[name] = encode(value)
+        except TypeError:
+            # A provider error's usage has no wire form; losing that one fact is
+            # better than losing what went wrong.
+            continue
     return {
         "error": {
             "code": ERROR_CODES[error_type],
