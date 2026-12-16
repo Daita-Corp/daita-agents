@@ -364,7 +364,7 @@ class Agent:
         )
 
     async def discover_models(
-        self, *, provider: str, base_url: str, profile: str | None = None
+        self, *, provider: str, base_url: str | None = None, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         """List the models the account on this computer can choose.
 
@@ -379,11 +379,13 @@ class Agent:
         self,
         *,
         provider: str,
-        base_url: str,
+        base_url: str | None = None,
         model: str,
         profile: str | None = None,
     ) -> str | None:
-        """Return a warning when the platform reports no access agreement."""
+        """Warn when the platform reports no access agreement, or a local server
+        runs the model with a small context window, which loads the model.
+        """
 
         return await self._embedded.model_access_warning(
             provider=provider, base_url=base_url, model=model, profile=profile

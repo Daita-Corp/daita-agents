@@ -5,9 +5,10 @@ from .bedrock import BedrockProvider
 from .codex import CodexSubscriptionProvider
 from .gemini import GeminiProvider
 from .grok import GrokProvider
-from .ollama import OllamaProvider
+from .ollama import OllamaCloudProvider, OllamaProvider
 from .openai import OpenAIProvider, OpenAIResponsesProvider
 from .openai_compatible import OpenAICompatibleProvider
+from .openrouter import OpenRouterProvider
 from .subscription_cli import (
     ClaudeCodeSubscriptionProvider,
     GrokBuildSubscriptionProvider,
@@ -22,8 +23,10 @@ __all__ = [
     "GeminiProvider",
     "GrokBuildSubscriptionProvider",
     "GrokProvider",
+    "OllamaCloudProvider",
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "OpenAIProvider",
     "OpenAIResponsesProvider",
+    "OpenRouterProvider",
 ]

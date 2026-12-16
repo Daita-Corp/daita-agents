@@ -78,7 +78,8 @@ if loaded:
 
 
 @pytest.mark.parametrize(
-    "provider", sorted(BUILTIN_PROVIDER_IDS - {"ollama", "bedrock"})
+    "provider",
+    sorted(BUILTIN_PROVIDER_IDS - {"ollama", "ollama-cloud", "bedrock", "openrouter"}),
 )
 def test_fixed_builtin_endpoints_reject_overrides(provider):
     with pytest.raises(ValueError, match="fixed endpoint"):

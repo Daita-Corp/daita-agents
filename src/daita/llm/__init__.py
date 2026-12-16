@@ -40,9 +40,11 @@ from .providers import (
     BedrockProvider,
     GeminiProvider,
     GrokProvider,
+    OllamaCloudProvider,
     OllamaProvider,
     OpenAICompatibleProvider,
     OpenAIProvider,
+    OpenRouterProvider,
 )
 from .routing import (
     ModelProviderRegistration,
@@ -82,9 +84,11 @@ __all__ = [
     "ModelTextDelta",
     "ModelToolCallDelta",
     "ModelUsage",
+    "OllamaCloudProvider",
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "OpenAIProvider",
+    "OpenRouterProvider",
     "ProviderErrorCode",
     "ProviderFailureDiagnostic",
     "ProviderFailurePhase",

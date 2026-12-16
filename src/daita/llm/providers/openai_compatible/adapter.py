@@ -97,6 +97,9 @@ class _StreamedToolCall:
 class OpenAICompatibleProvider:
     """Translate canonical requests to one explicitly configured chat endpoint."""
 
+    # Keep `reasoning_details` and send them back unchanged on later requests.
+    _replays_reasoning_details = False
+
     def __init__(
         self,
         model: str,
@@ -410,7 +413,10 @@ class OpenAICompatibleProvider:
                 ProviderErrorCode.CONTENT_BLOCKED,
                 f"{self.provider} blocked the response",
             )
-        content = _optional_text(_field(message, "content", None), "content")
+        content = _field(message, "content", None)
+        if isinstance(content, str) and not content.strip():
+            content = None  # Ollama sends empty text beside a tool call.
+        content = _optional_text(content, "content")
         raw_calls = _field(message, "tool_calls", ())
         if raw_calls is None:
             raw_calls = ()
@@ -482,13 +488,23 @@ class OpenAICompatibleProvider:
             provider_id=self.provider_id,
             provider_response_id=response_id,
             provider_metadata={
-                _CONTINUATION_KEY: {"provider_id": self.provider_id},
+                _CONTINUATION_KEY: self._continuation(
+                    _field(message, "reasoning_details", None)
+                ),
                 "pricing_dimensions": {
                     "response_model": response_model,
                     "service_tier": service_tier,
                 },
             },
         )
+
+    def _continuation(self, reasoning_details: object) -> dict[str, object]:
+        continuation: dict[str, object] = {"provider_id": self.provider_id}
+        if self._replays_reasoning_details and reasoning_details:
+            continuation["reasoning_details"] = _sequence(
+                reasoning_details, "reasoning details"
+            )
+        return continuation
 
     def _decode_usage(self, value: object) -> ModelUsage:
         """Decode compatible usage; fixed providers may refine native semantics."""
@@ -522,6 +538,33 @@ class OpenAICompatibleProvider:
                 quantities=_billable_quantities(usage),
             ),
         )
+
+
+def _merged_reasoning_details(details: Sequence[object]) -> list[dict[str, object]]:
+    """Join streamed fragments of one reasoning block, keeping order and fields."""
+
+    merged: list[dict[str, object]] = []
+    for item in details:
+        if not isinstance(item, Mapping):
+            raise ValueError("reasoning detail must be an object")
+        detail = dict(item)
+        last = merged[-1] if merged else None
+        text_key = {"reasoning.text": "text", "reasoning.summary": "summary"}.get(
+            str(detail.get("type"))
+        )
+        if (
+            text_key is None
+            or last is None
+            or last.get("type") != detail["type"]
+            or last.get("index") != detail.get("index")
+            or last.get("signature")  # The signature closes a block.
+        ):
+            merged.append(detail)
+            continue
+        joined = f"{last.get(text_key) or ''}{detail.get(text_key) or ''}"
+        last.update({key: value for key, value in detail.items() if value is not None})
+        last[text_key] = joined
+    return merged
 
 
 def _decode_usage(value: object) -> ModelUsage:
@@ -610,6 +653,9 @@ def _normalize_error(error: Exception, provider: str) -> ModelProviderError:
     )
     code_value = _lenient_field(error, "code")
     code = code_value if isinstance(code_value, str) else None
+    if status is None and type(code_value) is int and 400 <= code_value < 600:
+        # Errors inside a stream arrive after HTTP 200 with the status as code.
+        status = code_value
     name = type(error).__name__.lower()
     if (
         isinstance(error, (asyncio.TimeoutError, TimeoutError))

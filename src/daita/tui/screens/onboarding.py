@@ -11,7 +11,6 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
 
-from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
     AuthenticationMode,
@@ -88,6 +87,8 @@ class ModelSetupScreen(Screen[bool]):
         self._reasoning_effort: str | None = None
         self._subscription_prompt: tuple[str, str] | None = None
         self._busy = False
+        # The local model whose warning, if any, has been shown.
+        self._checked_local: tuple[str, str | None] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="onboard", classes="control-panel"):
@@ -113,7 +114,7 @@ class ModelSetupScreen(Screen[bool]):
                 placeholder="AWS profile (optional; blank uses the default)",
                 id="model-profile",
             )
-            yield Button("Choose from account", id="discover-models")
+            yield Button("Choose from available models", id="discover-models")
             yield Button("Model thinking: hidden", id="model-thinking")
             yield Input(placeholder="Context window tokens", id="model-context")
             yield Input(placeholder="Max output tokens", id="model-output")
@@ -241,6 +242,18 @@ class ModelSetupScreen(Screen[bool]):
             else:
                 if api_key is None:
                     raise ValueError("An API key is required for this provider.")
+            if (
+                definition is not None
+                and definition.authentication is AuthenticationMode.LOCAL
+                and self._checked_local != (model, base_url)
+            ):
+                # A typed model has not been through the list, which checks it.
+                warning = await self._access_warning(provider, base_url, model)
+                self._checked_local = (model, base_url)
+                if warning is not None:
+                    raise ValueError(
+                        f"{warning} To use it anyway, select Validate and save again."
+                    )
             await self.app.controller.configure_model(  # type: ignore[attr-defined]
                 provider=provider,
                 model=model,
@@ -435,6 +448,9 @@ class ModelSetupScreen(Screen[bool]):
         definition = provider_definition(provider)
         if definition is not None and definition.model_discovery is not None:
             self._apply_provider_selection(provider, None)
+            if definition.endpoint is not EndpointMode.REQUIRED:
+                await self._choose_discovered_model()
+                return
             self.query_one("#model-help", Static).update(
                 "Enter an AWS region, then choose a model from your account."
             )
@@ -460,12 +476,17 @@ class ModelSetupScreen(Screen[bool]):
             return
         base_url = _endpoint(provider, self.query_one("#model-base-url", Input).value)
         error = self.query_one("#onboard-error", Label)
-        if base_url is None:
+        definition = provider_definition(provider)
+        if (
+            base_url is None
+            and definition is not None
+            and definition.endpoint is EndpointMode.REQUIRED
+        ):
             error.update("Enter an AWS region first.")
             return
         help_text = self.query_one("#model-help", Static)
         error.update("")
-        help_text.update("Listing the models this account can use…")
+        help_text.update("Listing the available models…")
         self._set_busy(True)
         try:
             rows = await self.app.controller.discover_models(  # type: ignore[attr-defined]
@@ -489,6 +510,11 @@ class ModelSetupScreen(Screen[bool]):
             help_text.update("No usable models were listed. Type a model ID instead.")
             return
         by_id = {row.model_id: row for row in rows}
+        # A local server reports a model's real limits only once it is loaded.
+        local = (
+            definition is not None
+            and definition.authentication is AuthenticationMode.LOCAL
+        )
         chosen = await self.app._await_modal(  # type: ignore[attr-defined]
             SelectionScreen(
                 title=f"Select a model ({len(rows)} available)",
@@ -502,7 +528,7 @@ class ModelSetupScreen(Screen[bool]):
                                 row.vendor,
                                 row.model_id,
                                 "older model" if row.older else "",
-                                _limits_label(row.limits_from),
+                                "" if local else _limits_label(row.limits_from),
                             )
                             if part
                         ),
@@ -515,19 +541,35 @@ class ModelSetupScreen(Screen[bool]):
             return
         row = by_id[chosen[0]]
         self._apply_provider_selection(provider, row.model_id)
-        self.query_one("#model-base-url", Input).value = base_url
+        self.query_one("#model-base-url", Input).value = base_url or ""
+        warning: str | None = None
+        if local:
+            help_text.update("Loading the model to check its context window…")
+            self._set_busy(True)
+            try:
+                warning = await self._access_warning(provider, base_url, row.model_id)
+                self._checked_local = (row.model_id, base_url)
+                loaded = await self.app.controller.discover_models(  # type: ignore[attr-defined]
+                    provider=provider, base_url=base_url
+                )
+                row = {item.model_id: item for item in loaded}.get(row.model_id, row)
+            except Exception:
+                pass  # The limit fields stay for the person to fill in.
+            finally:
+                if self.is_mounted:
+                    self._set_busy(False)
         for selector, value in (
             ("#model-context", row.context_window_tokens),
             ("#model-output", row.max_output_tokens),
         ):
             if value is not None:
                 self.query_one(selector, Input).value = str(value)
-        await self._choose_reasoning(provider)
+        await self._choose_reasoning(provider, row.reasoning_efforts)
         if row.limits_from is None:
-            note = "enter its context window and output limit from its Bedrock page"
+            note = "enter its context window and output limit from its model page"
             self.query_one("#model-context", Input).focus()
-        elif row.limits_from == MODELS_DEV_SOURCE:
-            note = "limits filled in from models.dev; check them before saving"
+        elif ":" not in row.limits_from:  # A published source, not a reviewed model.
+            note = f"limits filled in from {row.limits_from}; check them before saving"
         else:
             note = "limits filled in from Daita's reviewed model"
         help_text.update(
@@ -538,15 +580,8 @@ class ModelSetupScreen(Screen[bool]):
                 fallback="model",
             )
         )
-        try:
-            warning = await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
-                provider=provider,
-                base_url=base_url,
-                model=row.model_id,
-                profile=self._profile_name(),
-            )
-        except Exception:
-            warning = None  # Advisory only.
+        if not local:
+            warning = await self._access_warning(provider, base_url, row.model_id)
         if warning is not None and self.is_mounted:
             error.update(
                 sanitize_terminal_text(
@@ -554,12 +589,28 @@ class ModelSetupScreen(Screen[bool]):
                 )
             )
 
+    async def _access_warning(
+        self, provider: str, base_url: str | None, model: str
+    ) -> str | None:
+        try:
+            return await self.app.controller.model_access_warning(  # type: ignore[attr-defined]
+                provider=provider,
+                base_url=base_url,
+                model=model,
+                profile=self._profile_name(),
+            )
+        except Exception:
+            return None  # Advisory only.
+
     def _profile_name(self) -> str | None:
         field = self.query_one("#model-profile", Input)
         return (field.value.strip() or None) if field.display else None
 
-    async def _choose_reasoning(self, provider: str) -> None:
-        levels = reasoning_efforts(provider, self._model)
+    async def _choose_reasoning(
+        self, provider: str, levels: tuple[str, ...] | None = None
+    ) -> None:
+        if levels is None:
+            levels = reasoning_efforts(provider, self._model)
         if levels:
             effort = await self.app._await_modal(  # type: ignore[attr-defined]
                 SelectionScreen(
@@ -590,8 +641,8 @@ class ModelSetupScreen(Screen[bool]):
 def _limits_label(source: str | None) -> str:
     if source is None:
         return "enter limits"
-    if source == MODELS_DEV_SOURCE:
-        return "limits from models.dev"
+    if ":" not in source:
+        return f"limits from {source}"
     return "reviewed limits"
 
 
