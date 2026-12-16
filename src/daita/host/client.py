@@ -556,7 +556,7 @@ class RemoteAgent:
         return typing.cast(ModelRoute, route)
 
     async def discover_models(
-        self, *, provider: str, base_url: str, profile: str | None = None
+        self, *, provider: str, base_url: str | None = None, profile: str | None = None
     ) -> tuple[DiscoveredModel, ...]:
         return typing.cast(
             "tuple[DiscoveredModel, ...]",
@@ -567,7 +567,7 @@ class RemoteAgent:
         self,
         *,
         provider: str,
-        base_url: str,
+        base_url: str | None = None,
         model: str,
         profile: str | None = None,
     ) -> str | None:

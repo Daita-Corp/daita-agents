@@ -1221,10 +1221,10 @@ async def test_attaching_a_source_confirms_the_connection_or_says_it_could_not(
 @pytest.mark.tui_driven
 async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-    requests: list[tuple[str, str, str | None]] = []
+    requests: list[tuple[str, str | None, str | None]] = []
 
     async def discover_models(
-        *, provider: str, base_url: str, profile: str | None = None
+        *, provider: str, base_url: str | None = None, profile: str | None = None
     ):
         requests.append((provider, base_url, profile))
         return (
@@ -1239,7 +1239,11 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
         )
 
     async def model_access_warning(
-        *, provider: str, base_url: str, model: str, profile: str | None = None
+        *,
+        provider: str,
+        base_url: str | None = None,
+        model: str,
+        profile: str | None = None,
     ):
         return "AWS reports no agreement for this model yet."
 
@@ -1289,6 +1293,64 @@ async def test_bedrock_setup_lists_account_models_and_prefills_reviewed_limits()
         assert setup.query_one("#model-context", Input).value == "1000000"
         assert setup.query_one("#model-output", Input).value == "128000"
         assert "no agreement" in str(setup.query_one("#onboard-error", Label).render())
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_openrouter_setup_lists_models_before_asking_for_a_key():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+
+    async def discover_models(
+        *, provider: str, base_url: str | None = None, profile: str | None = None
+    ):
+        assert (provider, base_url) == ("openrouter", None)
+        return (
+            DiscoveredModel(
+                model_id="z-ai/glm-5.4",
+                name="GLM 5.4",
+                vendor="Z.ai",
+                limits_from="OpenRouter",
+                context_window_tokens=1_048_576,
+                max_output_tokens=128_000,
+                reasoning_efforts=("low", "high"),
+            ),
+        )
+
+    async def model_access_warning(**_: object) -> None:
+        return None
+
+    async with app.run_test(size=(90, 40)) as pilot:
+        app.controller.discover_models = discover_models  # type: ignore[method-assign]
+        app.controller.model_access_warning = model_access_warning  # type: ignore[method-assign]
+        await app.push_screen(ModelSetupScreen())
+        await pilot.pause()
+        setup = app.screen
+        assert isinstance(setup, ModelSetupScreen)
+
+        async def pick(title: str, needle: str) -> None:
+            await settle_until(
+                pilot,
+                lambda: isinstance(app.screen, SelectionScreen)
+                and title in str(app.screen.query_one("#picker-title", Label).render()),
+            )
+            options = app.screen.query_one("#picker-options", OptionList)
+            app.screen.query_one("#picker-filter", Input).value = needle
+            await settle_until(pilot, lambda: options.option_count == 1)
+            assert await pilot.click(options, offset=(2, 0)) is True
+
+        assert await pilot.click("#choose-provider") is True
+        await pick("provider", "openrouter")
+        await pick("Select a model", "glm")
+        # Only the levels this model reports, not every level the provider has.
+        await pick("reasoning", "high")
+        await settle_until(pilot, lambda: app.screen is setup)
+
+        assert setup.query_one("#model-secret", Input).display is True
+        assert setup.query_one("#model-id", Input).value == "z-ai/glm-5.4"
+        assert setup.query_one("#model-context", Input).value == "1048576"
+        assert setup.query_one("#model-output", Input).value == "128000"
+        assert setup._reasoning_effort == "high"
+        assert "OpenRouter" in str(setup.query_one("#model-help", Static).render())
         app.exit(0)
 
 

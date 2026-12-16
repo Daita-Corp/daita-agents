@@ -361,7 +361,7 @@ class PresentationController:
         )
 
     async def discover_models(
-        self, *, provider: str, base_url: str, profile: str | None = None
+        self, *, provider: str, base_url: str | None = None, profile: str | None = None
     ) -> Any:
         return await self.require_agent().discover_models(
             provider=provider, base_url=base_url, profile=profile
@@ -371,7 +371,7 @@ class PresentationController:
         self,
         *,
         provider: str,
-        base_url: str,
+        base_url: str | None = None,
         model: str,
         profile: str | None = None,
     ) -> str | None:

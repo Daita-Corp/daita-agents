@@ -11,7 +11,6 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
 
-from ...llm.discovery import MODELS_DEV_SOURCE
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
     AuthenticationMode,
@@ -113,7 +112,7 @@ class ModelSetupScreen(Screen[bool]):
                 placeholder="AWS profile (optional; blank uses the default)",
                 id="model-profile",
             )
-            yield Button("Choose from account", id="discover-models")
+            yield Button("Choose from available models", id="discover-models")
             yield Button("Model thinking: hidden", id="model-thinking")
             yield Input(placeholder="Context window tokens", id="model-context")
             yield Input(placeholder="Max output tokens", id="model-output")
@@ -435,6 +434,9 @@ class ModelSetupScreen(Screen[bool]):
         definition = provider_definition(provider)
         if definition is not None and definition.model_discovery is not None:
             self._apply_provider_selection(provider, None)
+            if definition.endpoint is not EndpointMode.REQUIRED:
+                await self._choose_discovered_model()
+                return
             self.query_one("#model-help", Static).update(
                 "Enter an AWS region, then choose a model from your account."
             )
@@ -460,12 +462,17 @@ class ModelSetupScreen(Screen[bool]):
             return
         base_url = _endpoint(provider, self.query_one("#model-base-url", Input).value)
         error = self.query_one("#onboard-error", Label)
-        if base_url is None:
+        definition = provider_definition(provider)
+        if (
+            base_url is None
+            and definition is not None
+            and definition.endpoint is EndpointMode.REQUIRED
+        ):
             error.update("Enter an AWS region first.")
             return
         help_text = self.query_one("#model-help", Static)
         error.update("")
-        help_text.update("Listing the models this account can use…")
+        help_text.update("Listing the available models…")
         self._set_busy(True)
         try:
             rows = await self.app.controller.discover_models(  # type: ignore[attr-defined]
@@ -515,19 +522,19 @@ class ModelSetupScreen(Screen[bool]):
             return
         row = by_id[chosen[0]]
         self._apply_provider_selection(provider, row.model_id)
-        self.query_one("#model-base-url", Input).value = base_url
+        self.query_one("#model-base-url", Input).value = base_url or ""
         for selector, value in (
             ("#model-context", row.context_window_tokens),
             ("#model-output", row.max_output_tokens),
         ):
             if value is not None:
                 self.query_one(selector, Input).value = str(value)
-        await self._choose_reasoning(provider)
+        await self._choose_reasoning(provider, row.reasoning_efforts)
         if row.limits_from is None:
-            note = "enter its context window and output limit from its Bedrock page"
+            note = "enter its context window and output limit from its model page"
             self.query_one("#model-context", Input).focus()
-        elif row.limits_from == MODELS_DEV_SOURCE:
-            note = "limits filled in from models.dev; check them before saving"
+        elif ":" not in row.limits_from:  # A published source, not a reviewed model.
+            note = f"limits filled in from {row.limits_from}; check them before saving"
         else:
             note = "limits filled in from Daita's reviewed model"
         help_text.update(
@@ -558,8 +565,11 @@ class ModelSetupScreen(Screen[bool]):
         field = self.query_one("#model-profile", Input)
         return (field.value.strip() or None) if field.display else None
 
-    async def _choose_reasoning(self, provider: str) -> None:
-        levels = reasoning_efforts(provider, self._model)
+    async def _choose_reasoning(
+        self, provider: str, levels: tuple[str, ...] | None = None
+    ) -> None:
+        if levels is None:
+            levels = reasoning_efforts(provider, self._model)
         if levels:
             effort = await self.app._await_modal(  # type: ignore[attr-defined]
                 SelectionScreen(
@@ -590,8 +600,8 @@ class ModelSetupScreen(Screen[bool]):
 def _limits_label(source: str | None) -> str:
     if source is None:
         return "enter limits"
-    if source == MODELS_DEV_SOURCE:
-        return "limits from models.dev"
+    if ":" not in source:
+        return f"limits from {source}"
     return "reviewed limits"
 
 

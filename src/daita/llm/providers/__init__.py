@@ -8,6 +8,7 @@ from .grok import GrokProvider
 from .ollama import OllamaProvider
 from .openai import OpenAIProvider, OpenAIResponsesProvider
 from .openai_compatible import OpenAICompatibleProvider
+from .openrouter import OpenRouterProvider
 from .subscription_cli import (
     ClaudeCodeSubscriptionProvider,
     GrokBuildSubscriptionProvider,
@@ -26,4 +27,5 @@ __all__ = [
     "OpenAICompatibleProvider",
     "OpenAIProvider",
     "OpenAIResponsesProvider",
+    "OpenRouterProvider",
 ]

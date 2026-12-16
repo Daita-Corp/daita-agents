@@ -82,6 +82,16 @@ so whenever tools are offered) is split from the answer, including mid-stream th
 `show_model_thinking` is on (the **Model thinking** switch in model setup, shown for
 definitions with `separates_thinking`).
 
+OpenRouter (`providers/openrouter.py`) specializes the compatible chat adapter. It
+keeps a reply's `reasoning_details` in the message's continuation metadata and sends
+them back unchanged to the same model, joining only streamed fragments of one block,
+because reasoning models need them across tool calls. It asks for prompt caching only
+for Claude, sends a pinned level as `reasoning.effort`, and records the charge each
+reply reports, except on a bring-your-own-key request, whose vendor charge is not
+included and so stays unknown. It supplies no advance prices, so cost-limited
+requests are refused. Its endpoint is an optional override rather than fixed, so a
+route saved earlier as a custom provider named `openrouter` keeps loading.
+
 The router owns model retries. API SDK retries are disabled on owned clients and
 on borrowed-client request views without changing or closing the caller's client.
 Every retried attempt receives the remaining logical-request allowance. Unknown

@@ -5,6 +5,14 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
+- **OpenRouter is a built-in provider.** Choose OpenRouter in model setup and pick
+  from its live list of models that can call tools, with limits and reasoning
+  levels filled in, then paste an OpenRouter API key. Replies report what they
+  cost. A model already saved as a custom provider named `openrouter` keeps
+  working. See [OpenRouter](docs/OPENROUTER.md).
+- **Custom endpoints report mid-reply errors correctly.** An error sent after a
+  reply has started, such as a rate limit or an empty balance, is now named as
+  such instead of as an unavailable provider.
 - **Routine runs ask before writes.** A routine's write to a source or MCP
   action now asks a person at the time, as a job's main run does, instead of
   being refused at once. The card names the routine and shows in the terminal

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ...._json import canonical_json
+from ...._json import canonical_json, thaw_json
 from ...errors import ModelProviderError, ProviderErrorCode
 from ...models import (
     CanonicalMessage,
@@ -55,6 +55,11 @@ def _chat_messages(
             }
             if native_calls:
                 native_message["tool_calls"] = native_calls
+            continuation = message.provider_metadata.get(_CONTINUATION_KEY)
+            if same_origin and isinstance(continuation, Mapping):
+                details = continuation.get("reasoning_details")
+                if details:
+                    native_message["reasoning_details"] = thaw_json(details)
             result.append(native_message)
             continue
         if message.role is MessageRole.TOOL:
