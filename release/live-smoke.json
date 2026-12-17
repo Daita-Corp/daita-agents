@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:2a2fa1299ec0d6cad0b8a2ee1d49d1e665d183b1d97a063516e461772d4609ce",
-  "recorded_on": "2026-12-15",
+  "surface_digest": "sha256:6e0687e37401a2b076a8f84775a20b8660f3955eea360024e8425210b9f5a8b0",
+  "recorded_on": "2026-12-17",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
