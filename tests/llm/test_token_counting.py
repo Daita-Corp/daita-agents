@@ -427,6 +427,7 @@ async def test_anthropic_requests_mark_the_cacheable_prefix_and_count_the_same_r
         if model == "claude-sonnet-5-5":
             binding = body["thinking"]["block_binding"]
             assert binding["prefix_mismatch_behavior"] == "drop_block"
+            assert body["thinking"]["display"] == "summarized"
             assert "thinking-binding-controls-2026-08-01" in beta
         else:
             assert "thinking" not in body
