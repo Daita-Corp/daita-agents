@@ -176,7 +176,8 @@ administrator who has already subscribed the account.
   checked before the request is sent. Other models are checked against the
   usage they report.
 - Claude models cache the system prompt, tools and conversation. Amazon Nova
-  models cache the system prompt only. Cached tokens count toward input tokens.
+  models cache the system prompt only. Cached tokens count toward input tokens,
+  and a cache read counts at a tenth toward token limits.
 
 ## Troubleshooting
 

@@ -958,9 +958,9 @@ class JobSupervisor:
             and usage.total_tokens == 0
         )
         return (
-            max(usage.total_tokens, self._per_run_max_tokens)
+            max(usage.budget_tokens, self._per_run_max_tokens)
             if unknown
-            else usage.total_tokens
+            else usage.budget_tokens
         )
 
 

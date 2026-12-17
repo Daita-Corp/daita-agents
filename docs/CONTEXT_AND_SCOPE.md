@@ -87,7 +87,8 @@ human-only recovery remain unchanged.
 
 Core instructions and admitted context are frozen when a run starts. Each model
 step adds procedure guidance for its current callable tools and its remaining
-cumulative token allowance. Optional discovery and prior conversation continuity
+cumulative token allowance, which charges cache reads at a tenth of their
+tokens. Optional discovery and prior conversation continuity
 receive a conservative footprint allowance derived from that run limit, separate
 from mandatory instructions, current input, and pinned schemas. The complete
 projection still fits the model input window. This bounds optional context without

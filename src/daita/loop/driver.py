@@ -661,6 +661,7 @@ class AgentLoop:
         sensitivity = run.history_sensitivity
         previous_request_input_tokens: int | None = None
         request_input_growth_tokens: int | None = None
+        request_cache_read_tokens = 0
         noted_warnings: set[str] = set()
         run_route: object | None = None if prepared is None else prepared.run_route
         limits = (
@@ -751,7 +752,7 @@ class AgentLoop:
                     tool_context=step_tool_projection,
                     previous_request_input_tokens=previous_request_input_tokens,
                     remaining_tokens=max(
-                        0, limits.max_total_tokens - usage.total_tokens
+                        0, limits.max_total_tokens - usage.budget_tokens
                     ),
                     remaining_steps=limits.max_steps - step + 1,
                 )
@@ -859,6 +860,7 @@ class AgentLoop:
                     else None
                 )
                 previous_request_input_tokens = response.request_input_tokens
+                request_cache_read_tokens = response.usage.cache_read_tokens
                 assistant = _assistant_message(response)
                 if self._observer is not None:
                     assert model_duration_ms is not None
@@ -1039,12 +1041,13 @@ class AgentLoop:
                         )
                         run_note = build_run_note(
                             remaining_tokens=max(
-                                0, limits.max_total_tokens - usage.total_tokens
+                                0, limits.max_total_tokens - usage.budget_tokens
                             ),
                             remaining_steps=limits.max_steps - step,
                             request_input_tokens=previous_request_input_tokens,
                             request_input_growth_tokens=request_input_growth_tokens,
                             response_output_tokens=response.usage.output_tokens,
+                            request_cache_read_tokens=request_cache_read_tokens,
                             new_warnings=(
                                 *(
                                     item
@@ -1650,7 +1653,7 @@ class AgentLoop:
             assert estimate.amount_usd is not None
             if estimate.amount_usd >= cost_limit:
                 return "cost_limit_reached"
-        if usage.total_tokens >= limits.max_total_tokens:
+        if usage.budget_tokens >= limits.max_total_tokens:
             return "token_limit_reached"
         return None
 
