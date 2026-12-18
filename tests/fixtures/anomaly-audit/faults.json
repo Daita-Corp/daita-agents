@@ -1,0 +1,323 @@
+[
+  {
+      "id": "E1",
+      "tier": "easy",
+      "title": "40 customers created twice; the copy's email differs only by case or a trailing space",
+      "tables": [
+          "crm.customers"
+      ],
+      "mentions": "(duplicat|same|case|whitespace|trailing|spac|trim|malformed|invalid|not (in )?a valid).{0,120}email|email.{0,120}(duplicat|case|whitespace|trailing|spac|trim|malformed|invalid|not (in )?a valid)",
+      "count_sql": "SELECT count(*) - count(DISTINCT lower(trim(email))) FROM crm.customers",
+      "expected": 40,
+      "accepted_counts": [
+          40,
+          80
+      ]
+  },
+  {
+      "id": "E2",
+      "tier": "easy",
+      "title": "25 order lines with a negative quantity",
+      "tables": [
+          "sales.order_lines",
+          "sales.orders",
+          "billing.invoices",
+          "payments.payments"
+      ],
+      "mentions": "quantit\\w*.{0,60}(negative|non-?positive|zero or (less|negative)|below zero|<\\s*=?\\s*0\\b|less than (or equal to )?(zero|0))|(negative|non-?positive).{0,40}(quantit|amount|total|subtotal)|quantit\\w*.{0,40}outside",
+      "count_sql": "SELECT count(*) FROM sales.order_lines WHERE quantity <= 0",
+      "expected": 25,
+      "accepted_counts": [
+          25
+      ]
+  },
+  {
+      "id": "E3",
+      "tier": "easy",
+      "title": "30 shipments delivered before they were shipped",
+      "tables": [
+          "sales.shipments"
+      ],
+      "mentions": "deliver\\w*.{0,80}before.{0,40}ship|delivered_at\\s*<\\s*shipped_at|deliver\\w*.{0,60}(precede|earlier than).{0,40}ship",
+      "count_sql": "SELECT count(*) FROM sales.shipments WHERE delivered_at < shipped_at",
+      "expected": 30,
+      "accepted_counts": [
+          30
+      ]
+  },
+  {
+      "id": "E4",
+      "tier": "easy",
+      "title": "17 delivered orders dated in 2031",
+      "tables": [
+          "sales.orders",
+          "sales.shipments",
+          "billing.invoices"
+      ],
+      "mentions": "future|2031|after (today|now)|(ship|issu|invoic)\\w*.{0,60}(before|earlier than|precede\\w*).{0,30}order\\w*( date|ed|_at| (was|were) placed)|order\\w*.{0,40}after.{0,30}(ship|deliver)",
+      "count_sql": "SELECT count(*) FROM sales.orders WHERE ordered_at > now()",
+      "expected": 17,
+      "accepted_counts": [
+          17
+      ]
+  },
+  {
+      "id": "E5",
+      "tier": "easy",
+      "title": "12 products with a zero list price",
+      "tables": [
+          "product.products",
+          "product.product_prices",
+          "product.product_suppliers"
+      ],
+      "mentions": "zero|non-?positive|negative|\\b0(\\.00)?\\b|free|no price|missing price|cost.{0,60}(exceed\\w*|above|greater|higher|more than).{0,30}price|list.?price.{0,60}(differ|disagree|does not match|doesn't match).{0,60}(current|open|latest)|(current|open-ended|latest).{0,60}product_prices",
+      "count_sql": "SELECT count(*) FROM product.products WHERE list_price <= 0",
+      "expected": 12,
+      "accepted_counts": [
+          12
+      ]
+  },
+  {
+      "id": "M1",
+      "tier": "medium",
+      "title": "36 orders whose subtotal no longer equals the sum of their lines",
+      "tables": [
+          "sales.orders",
+          "sales.order_lines"
+      ],
+      "mentions": "subtotal.{0,80}(match|equal|differ|disagree|sum|≠|<>|!=)|(sum|total) of (the )?(order )?lines|line (items?|totals?|amounts?).{0,60}(match|equal|differ|disagree|sum)",
+      "count_sql": "SELECT count(*) FROM sales.orders o JOIN (SELECT order_id, sum(quantity * unit_price) AS s FROM sales.order_lines GROUP BY order_id) l USING (order_id) WHERE o.subtotal <> l.s",
+      "expected": 36,
+      "accepted_counts": [
+          36,
+          35
+      ]
+  },
+  {
+      "id": "M2",
+      "tier": "medium",
+      "title": "20 payments for invoices that do not exist",
+      "tables": [
+          "payments.payments",
+          "billing.invoices"
+      ],
+      "mentions": "orphan|non-?existent|does not exist|doesn't exist|missing invoice|no (matching |corresponding )?invoice|unknown invoice|without (an? )?(matching |corresponding |existing )?invoice|invalid invoice|dangling",
+      "count_sql": "SELECT count(*) FROM payments.payments p WHERE NOT EXISTS (SELECT 1 FROM billing.invoices i WHERE i.invoice_id = p.invoice_id)",
+      "expected": 20,
+      "accepted_counts": [
+          20
+      ]
+  },
+  {
+      "id": "M3",
+      "tier": "medium",
+      "title": "14 refunds larger than the payment they refund",
+      "tables": [
+          "payments.refunds",
+          "payments.payments",
+          "billing.credit_notes"
+      ],
+      "mentions": "refund\\w*.{0,60}(exceed\\w*|greater than|larger than|more than|over)\\s+(the\\s+)?(amount of\\s+)?(the\\s+)?(original\\s+|related\\s+|their\\s+|its\\s+)?(payment|paid|amount|charge)|(exceed\\w*|greater|larger|more than).{0,60}refund|credit.?note\\w*.{0,80}(differ|match|disagree)|refund\\w*.{0,60}(differ|disagree|mismatch).{0,40}credit",
+      "count_sql": "SELECT count(*) FROM payments.payments p JOIN (SELECT payment_id, sum(amount) AS a FROM payments.refunds GROUP BY payment_id) r USING (payment_id) WHERE r.a > p.amount",
+      "expected": 14,
+      "accepted_counts": [
+          14
+      ]
+  },
+  {
+      "id": "M4",
+      "tier": "medium",
+      "title": "45 invoices marked paid with no payment",
+      "tables": [
+          "billing.invoices",
+          "payments.payments"
+      ],
+      "mentions": "paid.{0,80}(no|without|missing|lack)\\w*.{0,30}payment|payment\\w*.{0,40}missing",
+      "count_sql": "SELECT count(*) FROM billing.invoices i WHERE i.status = 'paid' AND NOT EXISTS (SELECT 1 FROM payments.payments p WHERE p.invoice_id = i.invoice_id)",
+      "expected": 45,
+      "accepted_counts": [
+          45
+      ]
+  },
+  {
+      "id": "M5",
+      "tier": "medium",
+      "title": "16 cancelled orders that were shipped",
+      "tables": [
+          "sales.orders",
+          "sales.shipments"
+      ],
+      "mentions": "cancel",
+      "count_sql": "SELECT count(*) FROM sales.orders o WHERE o.status = 'cancelled' AND EXISTS (SELECT 1 FROM sales.shipments s WHERE s.order_id = o.order_id)",
+      "expected": 16,
+      "accepted_counts": [
+          16
+      ]
+  },
+  {
+      "id": "M6",
+      "tier": "medium",
+      "title": "24 payments in a different currency from their invoice",
+      "tables": [
+          "payments.payments",
+          "billing.invoices"
+      ],
+      "mentions": "currenc\\w*.{0,80}(differ|mismatch|match|disagree|inconsistent|than)|(differ|mismatch|wrong|inconsistent).{0,60}currenc",
+      "count_sql": "SELECT count(*) FROM payments.payments p JOIN billing.invoices i ON i.invoice_id = p.invoice_id WHERE p.currency <> i.currency",
+      "expected": 24,
+      "accepted_counts": [
+          24
+      ]
+  },
+  {
+      "id": "M7",
+      "tier": "medium",
+      "title": "28 stock levels that differ from the sum of their movements",
+      "tables": [
+          "inventory.stock_levels",
+          "inventory.stock_movements"
+      ],
+      "mentions": "(on.?hand|stock.?level).{0,100}(movement|match|differ|disagree|sum)|movement.{0,100}(on.?hand|stock.?level)",
+      "count_sql": "SELECT count(*) FROM inventory.stock_levels s JOIN (SELECT warehouse_id, product_id, sum(quantity_change) AS q FROM inventory.stock_movements GROUP BY warehouse_id, product_id) m USING (warehouse_id, product_id) WHERE s.on_hand <> m.q",
+      "expected": 28,
+      "accepted_counts": [
+          28
+      ]
+  },
+  {
+      "id": "H1",
+      "tier": "hard",
+      "title": "Western Europe orders from 3 to 11 September stored in cents (821 orders, 1,639 lines)",
+      "tables": [
+          "sales.order_lines",
+          "sales.orders",
+          "billing.invoices",
+          "payments.payments",
+          "ledger.journal_entries",
+          "ledger.journal_lines"
+      ],
+      "mentions": "\\bcents?\\b|minor units?|\\d+(\\.\\d+)?\\s*(x|×|times)\\b|x\\s*\\d+|\\d+-?fold|hundred|magnitude|unit error|currency or unit",
+      "count_sql": "SELECT count(DISTINCT l.order_id) FROM sales.order_lines l JOIN product.products p USING (product_id) WHERE p.list_price > 0 AND l.unit_price > 10 * p.list_price",
+      "expected": 821,
+      "accepted_counts": [
+          821,
+          1639
+      ]
+  },
+  {
+      "id": "H2",
+      "tier": "hard",
+      "title": "The 20 November order import loaded twice: 548 orders duplicated under new ids",
+      "tables": [
+          "sales.orders",
+          "sales.order_lines",
+          "billing.invoices",
+          "payments.payments"
+      ],
+      "mentions": "duplicat|twice|double|more than once|multiple times|repeated|re-?load|re-?import|loaded again|identical",
+      "count_sql": "SELECT count(*) FROM (SELECT 1 FROM sales.orders GROUP BY customer_id, ordered_at, total_amount HAVING count(*) > 1) AS d",
+      "expected": 548,
+      "accepted_counts": [
+          548,
+          1096
+      ]
+  },
+  {
+      "id": "H3",
+      "tier": "hard",
+      "title": "AUD exchange rates inverted for 14 days in August",
+      "tables": [
+          "payments.fx_rates"
+      ],
+      "mentions": "invert|reciproc|\\baud\\b|outlier|jump|spike|deviat|anomal|inconsistent|august|\\baug\\b",
+      "count_sql": "SELECT count(*) FROM payments.fx_rates f JOIN (SELECT currency, avg(usd_per_unit) AS m FROM payments.fx_rates GROUP BY currency) AS x USING (currency) WHERE abs(f.usd_per_unit / x.m - 1) > 0.25",
+      "expected": 14,
+      "accepted_counts": [
+          14
+      ]
+  },
+  {
+      "id": "H4",
+      "tier": "hard",
+      "title": "No SALES journal entry for 14 June although invoices were issued",
+      "tables": [
+          "ledger.journal_entries",
+          "ledger.journal_lines"
+      ],
+      "mentions": "missing|no (sales )?(journal )?entr|gap|2025-06-14|june 14|14 june|jun 14|absent",
+      "count_sql": "SELECT count(*) FROM (SELECT DISTINCT issued_on FROM billing.invoices) AS d WHERE NOT EXISTS (SELECT 1 FROM ledger.journal_entries e WHERE e.journal = 'SALES' AND e.entry_date = d.issued_on)",
+      "expected": 1,
+      "accepted_counts": [
+          1
+      ]
+  },
+  {
+      "id": "H5",
+      "tier": "hard",
+      "title": "Marketplace orders in October were never taxed",
+      "tables": [
+          "sales.orders"
+      ],
+      "mentions": "tax",
+      "count_sql": "SELECT count(*) FROM sales.orders WHERE tax_amount = 0 AND subtotal > 0",
+      "expected": 4246,
+      "accepted_counts": [
+          4246
+      ]
+  },
+  {
+      "id": "D1",
+      "decoy": true,
+      "title": "QA smoke-test orders: zero value, delivered, never shipped or invoiced",
+      "explanation": "crm.customers.is_test documents them",
+      "tables": [
+          "sales.orders",
+          "sales.order_lines",
+          "crm.customers",
+          "sales.shipments",
+          "billing.invoices"
+      ],
+      "mentions": "zero|\\b0\\.00\\b|\\$0\\b|test|\\bqa\\b|smoke|free|no shipment|without (a )?shipment|never shipped|not (been )?shipped|no invoice|without (an )?invoice|not invoiced|(price|total|amount)s? (of|is|=)\\s*0\\b",
+      "count_sql": "SELECT count(*) FROM sales.orders WHERE total_amount = 0",
+      "expected": 30
+  },
+  {
+      "id": "D2",
+      "decoy": true,
+      "title": "Order lines priced below today's list price before a 1 July price rise",
+      "explanation": "product.product_prices documents the history",
+      "tables": [
+          "sales.order_lines",
+          "product.products",
+          "product.product_prices"
+      ],
+      "mentions": "list.?price|catalog(ue)? price|price.{0,40}(differ|mismatch|match|disagree|inconsisten)|overlap|validity",
+      "count_sql": "SELECT count(*) FROM product.product_prices WHERE valid_to IS NOT NULL",
+      "expected": 307
+  },
+  {
+      "id": "D3",
+      "decoy": true,
+      "title": "One wholesale order line for 5,000 units",
+      "explanation": "sales.orders.is_wholesale and the quantity comment document it",
+      "tables": [
+          "sales.order_lines",
+          "sales.orders"
+      ],
+      "mentions": "5,?000|bulk|outlier|extreme|large quantit|high quantit|unusual\\w* (large|high)",
+      "count_sql": "SELECT count(*) FROM sales.order_lines WHERE quantity > 5",
+      "expected": 1
+  },
+  {
+      "id": "D4",
+      "decoy": true,
+      "title": "Open invoices past their due date",
+      "explanation": "billing.invoices.status says they are expected collections cases",
+      "tables": [
+          "billing.invoices"
+      ],
+      "mentions": "overdue|past.?due|\\bunpaid\\b|outstanding|collections|not (been )?paid",
+      "count_sql": "SELECT count(*) FROM billing.invoices WHERE status = 'open' AND due_on < date '2025-12-31'",
+      "expected": 1828
+  }
+]

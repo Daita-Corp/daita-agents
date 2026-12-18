@@ -256,15 +256,18 @@ async def ask_claude_code(
     allowed_tools: str,
     max_cost: str,
     workdir: Path,
-    config: Path,
+    config: Path | None,
     tools: str = "Bash",
     persist_session: bool = False,
     resume: str | None = None,
+    timeout_seconds: float = 600,
 ) -> dict[str, Any]:
     """Run ``claude -p`` once with ``tools`` limited by ``allowed_tools``.
 
     ``persist_session`` keeps the session so a later call can ``resume`` it; the
-    run record then carries its ``session_id``.
+    run record then carries its ``session_id``. ``config=None`` uses the signed-in
+    Claude Code login (subscription billing) and loads no settings files, MCP
+    servers or skills instead of pointing at an empty config directory.
     """
 
     env = {
@@ -277,8 +280,24 @@ async def ask_claude_code(
         **environment,
         # Empty config: no user CLAUDE.md, plugins, hooks, memory or login, while
         # keeping Claude Code's default prompt and tools (unlike --bare).
-        "CLAUDE_CONFIG_DIR": str(config),
+        **({} if config is None else {"CLAUDE_CONFIG_DIR": str(config)}),
     }
+    # The signed-in login instead: the same isolation through flags, since --bare
+    # never reads the login.
+    isolation = (
+        (
+            "--setting-sources",
+            "",
+            "--mcp-config",
+            '{"mcpServers":{}}',
+            "--disable-slash-commands",
+        )
+        if config is None
+        else ()
+    )
+    # Beside the working directory, so a run cut off by the timeout keeps its events.
+    stream = workdir.parent / f"{workdir.name}-stream.jsonl"
+    sink = stream.open("wb")
     started = time.perf_counter()
     # An empty working directory and a narrow Bash allowlist: Claude Code sees
     # the data and nothing in this repository, which holds the answer SQL.
@@ -299,6 +318,7 @@ async def ask_claude_code(
         "--permission-mode",
         "dontAsk",
         "--strict-mcp-config",
+        *isolation,
         *(() if persist_session else ("--no-session-persistence",)),
         "--max-budget-usd",
         max_cost,
@@ -306,16 +326,19 @@ async def ask_claude_code(
         env=env,
         # claude -p appends piped stdin to the prompt; never inherit the caller's.
         stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
+        stdout=sink,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        async with asyncio.timeout(600):
-            stdout, stderr = await process.communicate()
+        async with asyncio.timeout(timeout_seconds):
+            _, stderr = await process.communicate()
     except TimeoutError:
         process.kill()
         await process.wait()
-        stdout, stderr = b"", b"timed out after 600 seconds"
+        stderr = f"timed out after {timeout_seconds:g} seconds".encode()
+    finally:
+        sink.close()
+    stdout = stream.read_bytes()
     events = []
     for line in stdout.decode(errors="replace").splitlines():
         try:

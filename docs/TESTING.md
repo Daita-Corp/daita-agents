@@ -918,6 +918,15 @@ DAITA_RUN_LIVE_CROSS_SOURCE_COMPARISON=1 \
 
 Reports go to the ignored `live-evidence/cross-source/` and stay out of git.
 
+`tests/live/anomaly_audit` asks a live agent to audit a 34-table, 1.6-million-row
+order-to-cash PostgreSQL database with 17 planted faults (easy, medium and hard)
+and 4 documented decoys, under a vague and a guided prompt, and reports which
+faults it found and counted, which decoys it flagged, and its steps, tokens and
+tool use. Its oracle (`DAITA_RUN_ANOMALY_AUDIT=1`) is free; the audit also needs
+`DAITA_RUN_LIVE_ANOMALY_AUDIT=1` and runs on the Claude Code subscription with
+`DAITA_LIVE_BILLING=subscription DAITA_LIVE_SUBSCRIPTION=claude-code`. See its
+[README](../tests/live/anomaly_audit/README.md).
+
 ### Combined-query soak
 
 `tests/slow/data/test_combined_query_soak.py` runs combined `data_query` calls
