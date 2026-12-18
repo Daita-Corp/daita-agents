@@ -549,6 +549,10 @@ def _validate_conversation_id(value: str) -> None:
         raise ValueError("conversation_id must match [A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
+class _Closable(Protocol):
+    async def close(self) -> None: ...
+
+
 class _DeclarationSet(Protocol):
     @property
     def capabilities(self) -> tuple[Capability, ...]: ...
@@ -5719,7 +5723,7 @@ class EmbeddedAgent:
             except BaseException as error:
                 if first_error is None:
                     first_error = error
-        for store in (
+        stores: tuple[_Closable, ...] = (
             self._memory_store,
             self._skill_store,
             *(
@@ -5729,7 +5733,8 @@ class EmbeddedAgent:
             ),
             self._artifact_store,
             *((self._store,) if self._close_state else ()),
-        ):
+        )
+        for store in stores:
             try:
                 await store.close()
             except BaseException as error:

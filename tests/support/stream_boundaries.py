@@ -114,7 +114,7 @@ DELTA = {
     "content_index": 0,
     "item_id": "msg_local",
 }
-COMPLETED = {
+COMPLETED: dict[str, Any] = {
     "type": "response.completed",
     "response": {
         "id": "resp_local",

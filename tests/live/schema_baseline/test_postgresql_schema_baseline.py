@@ -1552,9 +1552,9 @@ def _hard_markdown(report: Mapping[str, Any]) -> list[str]:
     for name, system in systems.items():
         block = system["hard_summary"]["schema_change"]
         correct = sum(item["correct"] for item in block["questions"].values())
-        runs = sum(item["runs"] for item in block["questions"].values())
+        run_count = sum(item["runs"] for item in block["questions"].values())
         lines.append(
-            f"| {name} | {correct}/{runs} | {block['failed_sql_calls']} "
+            f"| {name} | {correct}/{run_count} | {block['failed_sql_calls']} "
             f"| {block['turns']} |"
         )
     return lines
