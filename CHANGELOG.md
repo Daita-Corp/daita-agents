@@ -5,6 +5,11 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
+- **Claude calls no longer stop mid-tool-call as stalled.** Anthropic held back
+  each tool argument until it was complete and sent thinking without text, so a
+  large batch of queries or a long think could leave the stream silent for 30
+  seconds or more, and Daita ended the call. Tool arguments and thinking
+  summaries now stream as the model writes them.
 - **Cached input counts at a tenth toward token limits.** A run rereads its
   cached instructions and conversation on every turn, and that reread costs about
   a tenth of fresh input. Run, routine and job token limits used to charge it in

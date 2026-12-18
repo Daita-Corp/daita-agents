@@ -142,6 +142,7 @@ async def test_actual_sdk_preserves_union_schema_and_single_budgeted_attempt(
         payload = payloads[0]
         if kind == "anthropic":
             assert payload["tools"][0]["input_schema"] == schema
+            assert payload["tools"][0]["eager_input_streaming"] is True
             cap = payload["max_tokens"]
         elif kind == "gemini":
             assert (

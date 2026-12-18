@@ -472,6 +472,9 @@ class AnthropicMessagesProvider:
         if self.model in _PRESERVED_THINKING_MODELS:
             arguments["thinking"] = {
                 "type": "adaptive",
+                # Summaries stream as the model thinks; the default omits the
+                # text, leaving no progress for the stall window to see.
+                "display": "summarized",
                 "block_binding": {"prefix_mismatch_behavior": "drop_block"},
             }
             arguments["extra_headers"] = {
@@ -493,6 +496,9 @@ class AnthropicMessagesProvider:
                     "input_schema": FrozenJsonObject.from_mapping(
                         tool.input_schema
                     ).to_dict(),
+                    # Without it the API holds each argument back until it is
+                    # complete: a silent gap as long as the argument takes to write.
+                    "eager_input_streaming": True,
                 }
                 for tool in request.tools
             ]
