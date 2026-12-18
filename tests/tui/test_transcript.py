@@ -258,6 +258,32 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
                 == "Streaming answer with **details**"
             )
 
+            # A retried call drops only its own text, not an earlier call's.
+            def second_call(kind: AgentEventKind, **data: object) -> ObserverEvent:
+                return ObserverEvent(
+                    AgentEvent(
+                        kind=kind,
+                        occurred_at=datetime.now(UTC),
+                        run_id="run-live",
+                        conversation_id="conversation-live",
+                        data=FrozenJsonObject.from_mapping(
+                            {"model_call_index": 2, **data}
+                        ),
+                    )
+                )
+
+            delta_kind = AgentEventKind.MODEL_TEXT_DELTA
+            await app.on_observer_event(second_call(delta_kind, text=" half"))
+            await app.on_observer_event(
+                second_call(AgentEventKind.MODEL_TEXT_DISCARDED)
+            )
+            await app.on_observer_event(second_call(delta_kind, text=" whole"))
+            await pilot.pause()
+            assert (
+                transcript.query_one("#block-assistant-partial", Static).content
+                == "Streaming answer with **details** whole"
+            )
+
             completed = AgentEvent(
                 kind=AgentEventKind.MODEL_COMPLETED,
                 occurred_at=datetime.now(UTC),

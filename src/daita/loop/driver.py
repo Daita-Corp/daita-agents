@@ -43,6 +43,7 @@ from ..llm.models import (
     ModelSensitivity,
     ModelStreamCompleted,
     ModelStreamEvent,
+    ModelStreamRestarted,
     ModelTextDelta,
     ModelToolCallDelta,
     ModelUsage,
@@ -1623,6 +1624,13 @@ class AgentLoop:
                             )
                         elif isinstance(event, ModelToolCallDelta):
                             pass
+                        elif isinstance(event, ModelStreamRestarted):
+                            if self._observer is not None:
+                                self._emit(
+                                    AgentEventKind.MODEL_TEXT_DISCARDED,
+                                    run,
+                                    {"model_call_index": model_call_index},
+                                )
                         elif isinstance(event, ModelStreamCompleted):
                             completed = event.response
                         else:

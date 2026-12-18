@@ -915,4 +915,11 @@ class ModelStreamCompleted:
             raise TypeError("stream completion response must be ModelResponse")
 
 
-ModelStreamEvent = ModelTextDelta | ModelToolCallDelta | ModelStreamCompleted
+@dataclass(frozen=True, slots=True)
+class ModelStreamRestarted:
+    """The attempt stalled and is replayed: discard the text streamed so far."""
+
+
+ModelStreamEvent = (
+    ModelTextDelta | ModelToolCallDelta | ModelStreamRestarted | ModelStreamCompleted
+)

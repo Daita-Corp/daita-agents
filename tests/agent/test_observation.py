@@ -178,6 +178,7 @@ def test_event_contract_is_immutable_bounded_and_deeply_frozen():
         AgentEventKind.ADMISSION_UPDATED,
         AgentEventKind.RUN_STARTED,
         AgentEventKind.MODEL_TEXT_DELTA,
+        AgentEventKind.MODEL_TEXT_DISCARDED,
         AgentEventKind.MODEL_COMPLETED,
         AgentEventKind.MODEL_FAILED,
         AgentEventKind.TOOL_STARTED,

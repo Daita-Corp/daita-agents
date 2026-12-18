@@ -16,6 +16,13 @@ their format.
   full. A run is refused a request only when that request would really overrun
   what is left. If the cache misses, the run can end over its limit by the
   difference.
+- **A model call that stalls partway through its reply is retried.** Daita only
+  retried a stalled call when nothing had been streamed yet, so one stall after a
+  few words or part of a tool call failed the whole run. It now retries those
+  too, within the same retry limit, and the terminal app replaces the partial
+  text. Runs with a dollar cap still do not retry, because a stalled call does
+  not report its cost. Observers get a new `model.text_discarded` event: drop the
+  text streamed so far for that model call.
 - **Claude calls no longer stop mid-tool-call as stalled.** Anthropic held back
   each tool argument until it was complete and sent thinking without text, so a
   large batch of queries or a long think could leave the stream silent for 30
@@ -26,8 +33,7 @@ their format.
   a tenth of fresh input. Run, routine and job token limits used to charge it in
   full, so a run stopped after about six turns of investigation under the default
   200,000. They now charge cache reads at a tenth, so the same limit allows
-  several times more turns on providers that cache. A request is still admitted
-  only if its full input fits what is left, so no run goes over its limit.
+  several times more turns on providers that cache.
   Routes that report no cache reads are charged as before.
 
 ## 1.3.9 (2026-12-16)
