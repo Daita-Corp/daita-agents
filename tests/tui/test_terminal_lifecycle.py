@@ -40,7 +40,7 @@ from tests.tui._support import (
         ("timeout", "first_progress", "before returning a response"),
         ("timeout", "idle_progress", "stopped responding"),
         ("timeout", None, "timed out"),
-        ("token_limit_reached", None, "226,575 tokens used"),
+        ("token_limit_reached", None, "226,575 tokens charged"),
         ("token_budget_insufficient", None, "remaining token budget"),
         ("cost_limit_reached", None, "cost limit"),
     ),

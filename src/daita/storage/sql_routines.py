@@ -279,9 +279,9 @@ def _subrun_charges(
         )
         amount = estimate.amount_usd or Decimal("0")
         tokens += (
-            usage.total_tokens
+            usage.budget_tokens
             if known
-            else max(usage.total_tokens, scope.per_run_max_tokens)
+            else max(usage.budget_tokens, scope.per_run_max_tokens)
         )
         cost += amount if known else max(amount, cost_limit)
     return tokens, cost
@@ -1349,7 +1349,7 @@ def finalize_occurrence(
                 ):
                     sensitivity = block.sensitivity
         estimate = result.usage.cost_estimate
-        charged_tokens = result.usage.total_tokens
+        charged_tokens = result.usage.budget_tokens
         charged_cost = estimate.amount_usd or Decimal("0")
         dollar_capped = scope.per_run_max_cost_usd is not None
         # A rate-limit or out-of-credits rejection bills nothing for the request.
@@ -1387,7 +1387,7 @@ def finalize_occurrence(
                         contract_failure_code or "routine_run_usage_incomplete"
                     )
                 successful = False
-        if result.usage.total_tokens > scope.per_run_max_tokens or (
+        if result.usage.budget_tokens > scope.per_run_max_tokens or (
             scope.per_run_max_cost_usd is not None
             and charged_cost > scope.per_run_max_cost_usd
         ):

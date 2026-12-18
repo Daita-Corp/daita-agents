@@ -288,6 +288,9 @@ class CanonicalMessage:
         object.__setattr__(self, "provider_metadata", provider_metadata)
 
 
+CACHE_READ_BUDGET_DIVISOR = 10
+
+
 @dataclass(frozen=True, slots=True)
 class ModelUsage:
     """Normalized usage; reasoning and cache counts are subsets, not totals."""
@@ -318,6 +321,17 @@ class ModelUsage:
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    @property
+    def budget_tokens(self) -> int:
+        """Tokens charged to token limits: cache reads count at a tenth.
+
+        A cached read costs about a tenth of fresh input, so a run that rereads
+        its cached prefix each turn is charged for what it adds, not for
+        repeating itself.
+        """
+        cached = min(self.cache_read_tokens, self.input_tokens)
+        return self.total_tokens - cached + -(-cached // CACHE_READ_BUDGET_DIVISOR)
 
 
 # Cost codes that mean the attempt's token counts themselves are unknown, as
@@ -605,7 +619,7 @@ class ModelRequest:
             if cost <= 0:
                 reason = ProviderErrorCode.COST_LIMIT_REACHED
         if tokens is not None:
-            tokens -= usage.total_tokens
+            tokens -= usage.budget_tokens
             if tokens <= 0 and reason is None:
                 reason = ProviderErrorCode.TOKEN_LIMIT_REACHED
         if (

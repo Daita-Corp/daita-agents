@@ -20,6 +20,7 @@ from ..capabilities import (
 )
 from ..llm.errors import ProviderFailureDiagnostic
 from ..llm.models import (
+    CACHE_READ_BUDGET_DIVISOR,
     CanonicalMessage,
     MessageRole,
     ModelSensitivity,
@@ -358,6 +359,7 @@ def build_run_note(
     request_input_tokens: int | None,
     request_input_growth_tokens: int | None,
     response_output_tokens: int,
+    request_cache_read_tokens: int = 0,
     new_warnings: tuple[str, ...] = (),
     job_continues: bool = False,
 ) -> str | None:
@@ -366,7 +368,10 @@ def build_run_note(
     Stored with the batch's last result and never rewritten, so nothing per-step
     edits a provider's cached history. The forecast is advisory and measured: this
     request plus its continuation, each repeating the latest growth and allowing
-    twice the latest output. Unseen schemas and results can grow faster.
+    twice the latest output. This request is charged as budgets charge it, its
+    cached share (the latest request's cache-read rate) at a tenth; the
+    continuation must still be admitted at its full input. Unseen schemas and
+    results can grow faster.
     ``job_continues`` marks a job's main run, which a new run picks up after this
     one, so pressure asks it to save progress rather than answer.
     """
@@ -375,7 +380,17 @@ def build_run_note(
     if request_input_tokens is not None:
         growth = request_input_growth_tokens or 0
         output = max(_FORECAST_OUTPUT_FLOOR, 2 * response_output_tokens)
-        forecast = 2 * request_input_tokens + 3 * growth + 2 * output
+        following = request_input_tokens + growth
+        cached = (
+            following
+            * min(request_cache_read_tokens, request_input_tokens)
+            // request_input_tokens
+            if request_input_tokens
+            else 0
+        )
+        charge = following - cached + -(-cached // CACHE_READ_BUDGET_DIVISOR)
+        # With nothing cached: 2 * input + 3 * growth + 2 * output.
+        forecast = charge + output + following + growth + output
         if forecast > remaining_tokens:
             parts.append(
                 f"Run status from Daita: {remaining_tokens} tokens are left in this "

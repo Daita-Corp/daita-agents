@@ -1039,10 +1039,10 @@ class AgentContextBuilder:
         core = cast(TextBlock, snapshot.static_messages[0].content[0]).text
         if remaining_tokens is not None:
             core += (
-                "\n\nThis run has a token budget. Requests consume input plus output; "
-                "tool results require another request. Use bounded results and avoid "
-                "redundant discovery/inspection. Once the requested work is evidenced, "
-                "answer from its receipts."
+                "\n\nThis run has a token budget. Requests consume input plus output, "
+                "cached input at a tenth; tool results require another request. Use "
+                "bounded results and avoid redundant discovery/inspection. Once the "
+                "requested work is evidenced, answer from its receipts."
             )
         if remaining_steps is not None and (
             type(remaining_steps) is not int or remaining_steps < 0
