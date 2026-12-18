@@ -7,6 +7,7 @@ from daita.capability_runtime import CapabilityRuntime
 from daita.domains.analysis.domain import AnalysisCapabilityDomain
 from daita.hosting.execution_governor import RunAdmissionCoordinator
 from daita.llm.errors import ContextWindowExceeded
+from daita.llm.models import ModelUsage
 from daita.loop.models import build_run_note
 from tests.support.conversations import _carries_messages
 from tests.support.kernel import (
@@ -213,6 +214,29 @@ def test_a_run_note_appears_only_when_it_matters():
         )
         is None
     )
+
+
+def test_cache_reads_count_at_a_tenth_toward_token_budgets():
+    usage = ModelUsage(
+        input_tokens=50_000, output_tokens=1_000, cache_read_tokens=45_000
+    )
+    assert usage.total_tokens == 51_000
+    assert usage.budget_tokens == 5_000 + 4_500 + 1_000
+    assert ModelUsage(input_tokens=7, cache_read_tokens=7).budget_tokens == 1
+
+    def note(cache_read: int) -> str | None:
+        return build_run_note(
+            remaining_tokens=70_000,
+            remaining_steps=10,
+            request_input_tokens=40_000,
+            request_input_growth_tokens=2_000,
+            response_output_tokens=150,
+            request_cache_read_tokens=cache_read,
+        )
+
+    # Uncached, the next round trip needs 90,096 as before; mostly cached, 56,076.
+    assert "90096" in str(note(0))
+    assert note(36_000) is None
 
 
 async def test_optional_context_uses_run_allowance_without_rejecting_mandatory_input():

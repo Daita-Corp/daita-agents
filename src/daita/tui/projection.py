@@ -782,7 +782,8 @@ def run_failure_notice(result: LoopExit, transcript: Transcript | None = None) -
     elif result.reason == "token_limit_reached":
         reason = (
             "The run reached its cumulative model-token limit "
-            f"({result.usage.total_tokens:,} tokens used) before completing its answer."
+            f"({result.usage.budget_tokens:,} tokens charged, cache reads at a "
+            "tenth) before completing its answer."
         )
     elif result.reason == "token_budget_insufficient":
         reason = "The remaining token budget was too small for the next model request."

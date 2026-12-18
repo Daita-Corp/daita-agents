@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Home revision unchanged (4). No home is migrated, and stored records keep
+their format.
+
+- **Cached input counts at a tenth toward token limits.** A run rereads its
+  cached instructions and conversation on every turn, and that reread costs about
+  a tenth of fresh input. Run, routine and job token limits used to charge it in
+  full, so a run stopped after about six turns of investigation under the default
+  200,000. They now charge cache reads at a tenth, so the same limit allows
+  several times more turns on providers that cache. A request is still admitted
+  only if its full input fits what is left, so no run goes over its limit.
+  Routes that report no cache reads are charged as before.
+
 ## 1.3.9 (2026-12-16)
 
 Home revision unchanged (4). No home is migrated, and stored records keep
