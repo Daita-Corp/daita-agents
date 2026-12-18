@@ -390,7 +390,8 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
             and model.steps
             and model.steps[0].text == "Created the approved routine."
         ):
-            model.steps.pop(0)
+            # The run then gets one reply without tools.
+            model.steps[0] = response(text="Stopped at the limit.")
             raise ModelProviderError(
                 ProviderErrorCode.TOKEN_BUDGET_INSUFFICIENT,
                 "Fixture: next request cannot fit after committed creation.",
@@ -443,7 +444,7 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
             assert result.kind is LoopExitKind.FAILED
             assert (
                 result.reason == "token_budget_insufficient"
-                and result.final_text is None
+                and result.final_text == "Stopped at the limit."
             )
             projected = project_conversation(
                 (ConversationRun(0, transcript, result),),
@@ -859,7 +860,9 @@ async def test_committed_mcp_effect_survives_budget_stop_without_replay(tmp_path
         )
         assert result.kind is LoopExitKind.FAILED
         assert (result.final_text is None) is (stop == "admission")
-        assert len(scenario.provider.requests) == 4 and not model.steps
+        # The admission stop still asks for one reply without tools.
+        assert len(scenario.provider.requests) == (5 if stop == "admission" else 4)
+        assert not model.steps
         assert result.usage.total_tokens == (
             360 if stop == "admission" else scenario.limits.max_total_tokens + 370
         )

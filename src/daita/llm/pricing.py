@@ -722,7 +722,7 @@ def bound_request_output(
         ProviderFailurePhase,
         token_count_error,
     )
-    from .models import ModelUsage
+    from .models import CACHE_READ_BUDGET_DIVISOR, ModelUsage
 
     def deny(code: ProviderErrorCode) -> None:
         raise ModelProviderError(
@@ -743,10 +743,16 @@ def bound_request_output(
     if input_tokens is not None and (type(input_tokens) is not int or input_tokens < 0):
         raise token_count_error(invalid=True)
     output = maximum_output_tokens
+    cached = min(request.expected_cache_read_tokens, input_tokens or 0)
     if request.max_total_tokens is not None:
         if request.max_total_tokens == 0:
             deny(ProviderErrorCode.TOKEN_LIMIT_REACHED)
-        output = min(output, request.max_total_tokens - (input_tokens or 0))
+        # Charged as budgets charge it. On a cache miss the request costs more
+        # than admitted, and the run can end over its limit by that difference.
+        charged_input = (
+            (input_tokens or 0) - cached + -(-cached // CACHE_READ_BUDGET_DIVISOR)
+        )
+        output = min(output, request.max_total_tokens - charged_input)
     if output <= 0:
         deny(ProviderErrorCode.TOKEN_BUDGET_INSUFFICIENT)
     cost = request.max_estimated_cost_usd
@@ -805,7 +811,13 @@ def bound_request_output(
             * multiplier
         )
         output_rate = rates["output_tokens"] * multiplier
-        remaining_cost = cost - input_rate * input_tokens
+        cache_rate = rates.get("input_cache_read_tokens")
+        input_cost = (
+            input_rate * input_tokens
+            if cache_rate is None
+            else input_rate * (input_tokens - cached) + cache_rate * multiplier * cached
+        )
+        remaining_cost = cost - input_cost
         if remaining_cost <= 0:
             deny(ProviderErrorCode.COST_BUDGET_INSUFFICIENT)
         if output_rate:

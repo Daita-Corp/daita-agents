@@ -77,6 +77,7 @@ from ..run_modes import (
 from .analysis import AnalysisEvidence
 from .models import (
     CONTEXT_THRESHOLD_REASON,
+    FINAL_ANSWER_REASONS,
     JOB_ORIGINS,
     ConversationRun,
     LoopExit,
@@ -89,6 +90,7 @@ from .models import (
     ToolBatchOutcome,
     Transcript,
     build_run_note,
+    final_answer_note,
     validate_completed_transcript,
 )
 from .session import RunCancellationToken, RunSession, RunSessionOptions
@@ -662,6 +664,7 @@ class AgentLoop:
         previous_request_input_tokens: int | None = None
         request_input_growth_tokens: int | None = None
         request_cache_read_tokens = 0
+        cached_prefix_tokens = 0
         noted_warnings: set[str] = set()
         run_route: object | None = None if prepared is None else prepared.run_route
         limits = (
@@ -692,6 +695,102 @@ class AgentLoop:
                 artifact_deliveries=tuple(artifact_deliveries),
                 sensitivity=sensitivity,
                 **details,
+            )
+
+        async def final_answer(
+            reason: str,
+            steps: int,
+            fallback_text: str | None = None,
+            **details: Any,
+        ) -> LoopExit:
+            """End at a limit with one more reply, without tools, from the work so far."""
+            nonlocal usage, messages
+            if (
+                reason not in FINAL_ANSWER_REASONS
+                or bounds is None
+                or messages[-1].role is not MessageRole.TOOL
+                or self._wall_time_exhausted(started, limits, session)
+            ):
+                return await finish(
+                    LoopExitKind.FAILED,
+                    reason,
+                    steps,
+                    final_text=fallback_text,
+                    **details,
+                )
+            text = fallback_text
+            try:
+                amended = replace(
+                    messages[-1],
+                    run_note=_with_note(
+                        messages[-1].run_note,
+                        final_answer_note(
+                            reason, job_continues=run.origin is RunOrigin.JOB
+                        ),
+                    ),
+                )
+                await writer.amend_note(amended)
+                messages = (*messages[:-1], amended)
+                step_messages = messages[current_start:]
+                # Tools stay in the request so its cached prefix still matches;
+                # a tool call in the reply is dropped.
+                request = self._context_builder.project(
+                    context_snapshot,
+                    step_messages,
+                    step=steps + 1,
+                    tool_context=self._tools.project(tool_catalog, step_messages),
+                    previous_request_input_tokens=previous_request_input_tokens,
+                    remaining_tokens=0,
+                    remaining_steps=1,
+                )
+                bounds.begin_step()
+                deadline = bounds.deadline()
+                # No token or cost allowance: this reply is what a run may take
+                # beyond its limit, bounded by the model's output cap.
+                request = replace(
+                    request,
+                    deadline=deadline,
+                    attempt_deadline=None,
+                    call_policy=self._model_call_policy,
+                )
+                response = await self._model_response(
+                    request,
+                    run,
+                    model_call_index=steps + 1,
+                    deadline=deadline,
+                    run_route=run_route,
+                )
+                bounds.end_step()
+                usage = _add_usage(usage, response.usage)
+                if response.text:
+                    text = response.text
+                    await writer.append(
+                        CanonicalMessage(
+                            role=MessageRole.ASSISTANT,
+                            content=(TextBlock(response.text),),
+                            provider_id=response.provider_id,
+                            provider_metadata=(
+                                {}
+                                if response.tool_calls
+                                else response.provider_metadata
+                            ),
+                        ),
+                        position=writer.next_position,
+                    )
+            except ModelProviderError as error:
+                usage = _add_usage(usage, error.usage)
+            except (
+                TimeoutError,
+                ContextWindowExceeded,
+                ContextEvidencePressureExceeded,
+                ToolSurfaceLimitExceeded,
+                ToolCatalogLimitExceeded,
+                ToolManifestLimitExceeded,
+                RequestSensitivityUnavailable,
+            ):
+                pass  # The run still ends on its limit, with what it had.
+            return await finish(
+                LoopExitKind.FAILED, reason, steps, final_text=text, **details
             )
 
         try:
@@ -769,14 +868,11 @@ class AgentLoop:
                         deadline=deadline,
                         attempt_deadline=None,
                         call_policy=self._model_call_policy,
+                        expected_cache_read_tokens=cached_prefix_tokens,
                     ).remaining_after(usage)
                 except ModelProviderError as error:
                     # Admission consumed nothing; retained usage is already cumulative.
-                    return await finish(
-                        LoopExitKind.FAILED,
-                        error.code.value,
-                        step - 1,
-                    )
+                    return await final_answer(error.code.value, step - 1)
                 if run_route is None:
                     try:
                         run_route = _begin_run_route(self._model, request)
@@ -828,6 +924,14 @@ class AgentLoop:
                             error_code=error.code.value,
                             provider_id=error.provider_id,
                         )
+                    if error.code.value in FINAL_ANSWER_REASONS:
+                        usage = _add_usage(usage, error.usage)
+                        return await final_answer(
+                            error.code.value,
+                            step - 1,
+                            provider_id=error.provider_id or self._model.provider_id,
+                            provider_failure=error.diagnostic,
+                        )
                     raise
                 except BaseException as error:
                     # Cancellation and the outer deadline can interrupt a billed
@@ -861,6 +965,9 @@ class AgentLoop:
                 )
                 previous_request_input_tokens = response.request_input_tokens
                 request_cache_read_tokens = response.usage.cache_read_tokens
+                cached_prefix_tokens = (
+                    response.usage.cache_read_tokens + response.usage.cache_write_tokens
+                )
                 assistant = _assistant_message(response)
                 if self._observer is not None:
                     assert model_duration_ms is not None
@@ -918,11 +1025,8 @@ class AgentLoop:
                             position=writer.next_position,
                         )
                         messages = (*messages, result_message)
-                    return await finish(
-                        LoopExitKind.FAILED,
-                        budget_reason,
-                        step,
-                        final_text=response.text,
+                    return await final_answer(
+                        budget_reason, step, fallback_text=response.text
                     )
 
                 if (
@@ -1115,11 +1219,7 @@ class AgentLoop:
                         step,
                     )
 
-            return await finish(
-                LoopExitKind.FAILED,
-                "step_limit_reached",
-                limits.max_steps,
-            )
+            return await final_answer("step_limit_reached", limits.max_steps)
         except asyncio.CancelledError:
             await self._finish_best_effort(
                 run,

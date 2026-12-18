@@ -450,7 +450,7 @@ async def test_post_tool_model_retry_reuses_result_without_reexecuting_tool():
     )
 
 
-async def test_step_limit_stops_without_an_additional_model_call():
+async def test_step_limit_ends_with_one_reply_without_tools():
     provider = MockModelProvider(
         (
             response_with_calls("one"),
@@ -472,8 +472,9 @@ async def test_step_limit_stops_without_an_additional_model_call():
 
     assert result.kind is LoopExitKind.FAILED
     assert result.reason == "step_limit_reached"
-    assert result.final_text is None
-    assert len(provider.requests) == 1
+    assert result.final_text == "partial answer"
+    assert len(provider.requests) == 2
+    assert "step limit" in (provider.requests[1].messages[-1].run_note or "")
     assert [call.id for call in tools.calls] == ["one"]
 
 
@@ -503,6 +504,11 @@ async def test_usage_exhaustion_precedes_tools_and_success(
                     cost_estimate=CostEstimate.complete(Decimal(cost)),
                 ),
             ),
+            ModelResponse(
+                finish_reason=FinishReason.STOP,
+                text="Final answer",
+                usage=ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0"))),
+            ),
         ),
         complete_pricing=True,
     )
@@ -531,7 +537,11 @@ async def test_usage_exhaustion_precedes_tools_and_success(
     assert result.usage.total_tokens == tokens
     assert result.usage.cost_estimate.amount_usd == Decimal(cost)
     assert tools.calls == []
-    assert len(provider.requests) == 1
+    # Blocked tool calls are answered with errors, then one reply without tools.
+    assert len(provider.requests) == (2 if tool_response else 1)
+    assert result.final_text == (
+        "Final answer" if tool_response else "Partial evidence"
+    )
     transcript = await transcripts.load("run-budget")
     results = [
         block
