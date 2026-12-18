@@ -36,6 +36,8 @@ class AgentEventKind(str, Enum):
     ADMISSION_UPDATED = "admission.updated"
     RUN_STARTED = "run.started"
     MODEL_TEXT_DELTA = "model.text_delta"
+    # The call stalled and is retried: discard its text deltas so far.
+    MODEL_TEXT_DISCARDED = "model.text_discarded"
     MODEL_COMPLETED = "model.completed"
     MODEL_FAILED = "model.failed"
     TOOL_STARTED = "tool.started"

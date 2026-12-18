@@ -47,6 +47,8 @@ from .models import (
     ModelSensitivity,
     ModelStreamCompleted,
     ModelStreamEvent,
+    ModelStreamRestarted,
+    ModelTextDelta,
     ModelUsage,
 )
 from .pricing import (
@@ -573,7 +575,7 @@ class ModelRouter:
         )
 
     async def stream(self, request: ModelRequest) -> AsyncIterator[ModelStreamEvent]:
-        """Route one canonical stream without retrying after visible progress."""
+        """Route one canonical stream; after output, only a stall is replayed."""
 
         async with closing_stream(self._stream(request, None)) as events:
             async for event in events:
@@ -593,7 +595,12 @@ class ModelRouter:
         request: ModelRequest,
         route: RunRoute | None,
     ) -> AsyncIterator[ModelStreamEvent]:
-        """Keep completion and all visible progress terminal for retry purposes."""
+        """Replay an attempt that failed before output, or that stalled.
+
+        A stall after output is replayed too: nothing acts on a reply before its
+        completion. When text was already passed on, ModelStreamRestarted tells
+        the consumer to discard it before the next attempt streams.
+        """
         self._require_open()
         request = materialize_request(request, attempt=False)
         total_attempts = 0
@@ -601,6 +608,7 @@ class ModelRouter:
         attempt_usage: list[ModelUsage] = []
         attempts = _AttemptLog()
         in_flight = False
+        text_streamed = False
         candidates = self._candidates if route is None else self._run_candidates(route)
         try:
             for registration in candidates:
@@ -612,6 +620,9 @@ class ModelRouter:
                     attempt_request = self._admit_attempt(
                         request, attempt_usage, total_attempts, last_error
                     )
+                    if text_streamed:
+                        text_streamed = False
+                        yield ModelStreamRestarted()
                     total_attempts += 1
                     emitted = False
                     completed = False
@@ -649,6 +660,8 @@ class ModelRouter:
                                             attempts=attempts.records(),
                                         )
                                         break
+                                    if isinstance(event, ModelTextDelta):
+                                        text_streamed = True
                                     yield event
                         if completed:
                             if route is not None:
@@ -680,7 +693,11 @@ class ModelRouter:
                             attempt_usage.append(_attempt_usage(error))
                             attempts.finish(_attempt_outcome(error), attempt_usage[-1])
                         _require_recoverable_usage(
-                            request, error, attempt_usage, terminal=emitted
+                            request,
+                            error,
+                            attempt_usage,
+                            emitted=emitted,
+                            completed=completed,
                         )
                         if not await self._wait_for_retry(
                             request, error, attempt, attempt_usage, total_attempts
@@ -849,12 +866,21 @@ def _require_recoverable_usage(
     error: ModelProviderError,
     usage: list[ModelUsage],
     *,
-    terminal: bool = False,
+    emitted: bool = False,
+    completed: bool = False,
 ) -> None:
+    emitted = emitted or error.canonical_emitted
     if (
-        terminal
+        completed
         or error.terminal_observed
-        or error.canonical_emitted
+        # A stalled reply never completed, so nothing acted on its output. Its
+        # usage is unreported, so a dollar cap still ends the request.
+        or (
+            emitted
+            and not (
+                _unreported_stall(error) and request.max_estimated_cost_usd is None
+            )
+        )
         or error.cleanup_unresolved
         or error.code
         in {
@@ -869,7 +895,7 @@ def _require_recoverable_usage(
         )
         and error.usage.cost_estimate.status is not CostEstimateStatus.COMPLETE
         and not (
-            request.max_estimated_cost_usd is None and _failed_before_output(error)
+            request.max_estimated_cost_usd is None and _failed_without_result(error)
         )
     ):
         raise _aggregate_failure(error, usage) from None
@@ -878,13 +904,13 @@ def _require_recoverable_usage(
 _STALL_TIMEOUT_CODES = frozenset({FIRST_PROGRESS_TIMEOUT, IDLE_PROGRESS_TIMEOUT})
 
 
-def _failed_before_output(error: ModelProviderError) -> bool:
-    """A transient failure that ended an attempt before any model output.
+def _failed_without_result(error: ModelProviderError) -> bool:
+    """A transient failure that left no completed output for the run to act on.
 
-    The caller has already excluded visible or terminal output and unresolved
-    cleanup. Rate limits, unavailable providers (5xx and dropped connections),
-    silent stalls and unsent transport timeouts produced nothing the run could
-    observe, so replaying the identical request is safe. Their consumption may
+    The caller has already excluded terminal output, unresolved cleanup and any
+    output before a failure other than a stall. Rate limits, unavailable
+    providers (5xx and dropped connections), stalls and unsent transport
+    timeouts are safe to replay with the identical request. Their consumption may
     be unreported: without a dollar cap the token limit can be exceeded by at
     most one unmeasured attempt per replay within the bounded retry policy, and
     a dollar-capped request replays only when the attempt proved zero usage.
@@ -909,10 +935,11 @@ def _failed_before_output(error: ModelProviderError) -> bool:
 
 
 def _unreported_stall(error: ModelProviderError) -> bool:
-    """A stream that went silent before any canonical output reached the caller.
+    """A stream that went silent before it completed.
 
-    Nothing was emitted, no tool ran and cleanup resolved, so replaying the same
-    request is safe. The provider reports no usage for it, so only routes without
+    No tool runs before completion and the caller has checked that cleanup
+    resolved, so replaying the same request is safe even after partial output.
+    The provider reports no final usage for it, so only routes without
     a dollar cap may replay it. The replayed attempt's tokens are never counted
     toward the request's token limit, which can therefore be exceeded by one
     unreported attempt per replay within the bounded retry policy. Routines

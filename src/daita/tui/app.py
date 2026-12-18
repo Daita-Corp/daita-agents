@@ -153,6 +153,7 @@ class DaitaApp(App[int]):
         self._pending_question: str | None = None
         self._partial_identity = "assistant.partial"
         self._partial_text = ""
+        self._partial_call: tuple[object, int] = (None, 0)
         self._context_input_tokens: int | None = None
         self._context_conversation_id: str | None = None
         self._shutting_down = False
@@ -490,6 +491,7 @@ class DaitaApp(App[int]):
         screen.set_submitting(True)
         screen.set_activity("Working", restart=True)
         self._partial_text = ""
+        self._partial_call = (None, 0)
         self._foreground_tools.clear()
         self._foreground_run_id = run["run_id"]
         self._run_task = asyncio.create_task(
@@ -1459,6 +1461,7 @@ class DaitaApp(App[int]):
             self._reset_context_usage()
         screen.set_activity("Thinking", restart=True)
         self._partial_text = ""
+        self._partial_call = (None, 0)
         self._foreground_run_id = None
         self._foreground_tools.clear()
         agent = self.controller.require_agent()
@@ -1669,12 +1672,28 @@ class DaitaApp(App[int]):
         if event.kind is AgentEventKind.MODEL_TEXT_DELTA:
             fragment = event.data.get("text")
             if isinstance(fragment, str) and fragment:
+                call = event.data.get("model_call_index")
+                if call != self._partial_call[0]:
+                    self._partial_call = (call, len(self._partial_text))
                 self._partial_text += fragment
                 screen.replace_partial(
                     self._partial_identity,
                     render_model_answer(self._partial_text),
                 )
                 screen.set_activity("Writing answer")
+            return
+        if event.kind is AgentEventKind.MODEL_TEXT_DISCARDED:
+            streamed_call, start = self._partial_call
+            if streamed_call == event.data.get("model_call_index"):
+                self._partial_text = self._partial_text[:start]
+                if self._partial_text:
+                    screen.replace_partial(
+                        self._partial_identity,
+                        render_model_answer(self._partial_text),
+                    )
+                else:
+                    screen.remove_block(self._partial_identity)
+                screen.set_activity("Retrying a stalled reply")
             return
         if event.kind is AgentEventKind.MODEL_COMPLETED:
             context_input_tokens = event.data.get("context_input_tokens")

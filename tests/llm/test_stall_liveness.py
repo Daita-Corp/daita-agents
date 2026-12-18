@@ -12,7 +12,11 @@ import pytest
 
 from daita.llm import ModelCallPolicy
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
-from daita.llm.models import ModelStreamCompleted
+from daita.llm.models import (
+    ModelStreamCompleted,
+    ModelStreamRestarted,
+    ModelTextDelta,
+)
 from daita.llm.routing import ModelRouter, RetryPolicy
 from tests.llm._call_policy_support import request
 from tests.llm._routing_support import registration
@@ -114,6 +118,31 @@ def anthropic_thinking():
     return body
 
 
+def anthropic_stalls_midway(block: Mapping[str, object], delta: Mapping[str, object]):
+    """Stream one fragment and go silent; the next request completes."""
+
+    complete = anthropic_thinking()
+    calls = 0
+
+    async def body():
+        nonlocal calls
+        calls += 1
+        answer = complete()
+        if calls > 1:
+            async for chunk in answer:
+                yield chunk
+            return
+        yield await anext(answer)
+        await answer.aclose()
+        start = {"type": "content_block_start", "index": 0, "content_block": block}
+        yield sse(start, "content_block_start")
+        fragment = {"type": "content_block_delta", "index": 0, "delta": delta}
+        yield sse(fragment, "content_block_delta")
+        await asyncio.Event().wait()
+
+    return body
+
+
 def silent():
     async def body():
         await asyncio.Event().wait()
@@ -181,6 +210,40 @@ async def test_silent_stream_still_stalls_and_replays():
     assert diagnostic is not None and diagnostic.attempt is not None
     assert diagnostic.code == "first_progress"
     assert diagnostic.attempt["total_attempt_number"] == 2
+
+
+@pytest.mark.parametrize(
+    "block,delta,discards",
+    [
+        (
+            {"type": "text", "text": ""},
+            {"type": "text_delta", "text": "half an ans"},
+            True,
+        ),
+        (
+            {"type": "tool_use", "id": "toolu_offline", "name": "lookup", "input": {}},
+            {"type": "input_json_delta", "partial_json": '{"query": "sel'},
+            False,
+        ),
+    ],
+    ids=["text", "tool_arguments"],
+)
+async def test_stall_partway_through_a_reply_replays(block, delta, discards):
+    events, generations = await run("anthropic", anthropic_stalls_midway(block, delta))
+
+    assert len(generations) == 2
+    completed = events[-1]
+    assert isinstance(completed, ModelStreamCompleted)
+    assert completed.response.text == "done"
+    assert any(isinstance(event, ModelStreamRestarted) for event in events) is discards
+    # What a consumer shows after honouring the restart is exactly the answer.
+    shown = ""
+    for event in events:
+        if isinstance(event, ModelStreamRestarted):
+            shown = ""
+        elif isinstance(event, ModelTextDelta):
+            shown += event.text
+    assert shown == "done"
 
 
 async def test_endless_keepalives_are_bounded_by_the_attempt_deadline():

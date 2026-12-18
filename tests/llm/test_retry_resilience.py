@@ -37,6 +37,8 @@ from daita.llm.routing import (
     ModelRouter,
     RetryPolicy,
 )
+from daita.loop import AgentLoop, RunInput
+from daita.observation import AgentEvent, AgentEventKind
 from daita.security import SecretReference, SecretResolutionError
 from tests.llm._routing_support import (
     lookup_response,
@@ -52,6 +54,7 @@ from tests.llm._token_counting_support import (
     is_count,
     provider_at,
 )
+from tests.support.loop import NOW, ScriptedTools, TranscriptContext
 from tests.support.workspace import workspace_for
 
 
@@ -182,6 +185,68 @@ async def test_silent_stall_never_replays_under_a_dollar_cap(stream):
         assert len(provider.requests) == 1
     finally:
         await router.close()
+
+
+@pytest.mark.parametrize(
+    "failure,limits",
+    [
+        (stalled("idle_progress"), {"max_estimated_cost_usd": Decimal("1")}),
+        (ModelProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE), {}),
+    ],
+    ids=["dollar_cap", "not_a_stall"],
+)
+async def test_failure_after_output_is_not_replayed(failure, limits):
+    provider = MockStreamingModelProvider(((ModelTextDelta("half"), failure),))
+    router = ModelRouter((registration(provider, streaming=True),), sleep=no_wait)
+    try:
+        with pytest.raises(ModelProviderError) as caught:
+            await invoke(
+                router, replace(request(), max_total_tokens=1_000, **limits), True
+            )
+        assert caught.value.code is failure.code
+        assert len(provider.requests) == 1
+    finally:
+        await router.close()
+
+
+async def test_run_discards_streamed_text_before_a_stalled_reply_is_retried():
+    answer = ModelResponse(finish_reason=FinishReason.STOP, text="Full answer.")
+    provider = MockStreamingModelProvider(
+        (
+            (ModelTextDelta("Half an"), stalled("idle_progress")),
+            (ModelTextDelta("Full answer."), ModelStreamCompleted(answer)),
+        )
+    )
+    router = ModelRouter(
+        (registration(provider, streaming=True, tools=True),), sleep=no_wait
+    )
+    events: list[AgentEvent] = []
+    loop = AgentLoop(
+        model=router,
+        context_builder=TranscriptContext(),
+        tools=ScriptedTools({}),
+        clock=lambda: NOW,
+        observer=events.append,
+        stream_model_calls=True,
+    )
+    try:
+        result = await loop.run(
+            RunInput(
+                id="run-stall", agent_id="agent-1", message="question", created_at=NOW
+            )
+        )
+    finally:
+        await router.close()
+
+    assert result.final_text == "Full answer."
+    shown = ""
+    for event in events:
+        if event.kind is AgentEventKind.MODEL_TEXT_DISCARDED:
+            assert event.data["model_call_index"] == 1
+            shown = ""
+        elif event.kind is AgentEventKind.MODEL_TEXT_DELTA:
+            shown += str(event.data["text"])
+    assert shown == "Full answer."
 
 
 @pytest.mark.parametrize("stream", [False, True])
