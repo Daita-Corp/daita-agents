@@ -5,6 +5,17 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
+- **A run that reaches a limit still answers.** At its token, cost, step or
+  tool-call limit a run now gets one more reply, without tools, and gives what it
+  found and what it did not get to check. Before, it stopped with no answer and
+  the work was lost. The run still ends as failed with the same reason. That
+  reply is the one request a run may take beyond its limit.
+- **Token and cost limits admit a request by what it will cost.** Input the
+  provider is expected to read from its cache is counted at a tenth toward token
+  limits and at the cache rate toward cost limits, where it used to count in
+  full. A run is refused a request only when that request would really overrun
+  what is left. If the cache misses, the run can end over its limit by the
+  difference.
 - **Claude calls no longer stop mid-tool-call as stalled.** Anthropic held back
   each tool argument until it was complete and sent thinking without text, so a
   large batch of queries or a long think could leave the stream silent for 30

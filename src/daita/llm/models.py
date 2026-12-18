@@ -503,6 +503,9 @@ class ModelRequest:
     # Code-owned allowance for this logical request, including routed attempts.
     max_total_tokens: int | None = None
     max_estimated_cost_usd: Decimal | None = None
+    # Input expected to be read from the provider's cache: what the previous
+    # request in the run cached. Admission charges it as budgets do.
+    expected_cache_read_tokens: int = 0
     # Runtime-only absolute monotonic deadline; never sent to a provider API.
     deadline: float | None = None
     call_policy: ModelCallPolicy = ModelCallPolicy()
@@ -555,6 +558,11 @@ class ModelRequest:
             type(self.max_total_tokens) is not int or self.max_total_tokens < 0
         ):
             raise ValueError("model-request token allowance must be non-negative")
+        if (
+            type(self.expected_cache_read_tokens) is not int
+            or self.expected_cache_read_tokens < 0
+        ):
+            raise ValueError("model-request expected cache reads must be non-negative")
         if self.max_estimated_cost_usd is not None and (
             not isinstance(self.max_estimated_cost_usd, Decimal)
             or not self.max_estimated_cost_usd.is_finite()

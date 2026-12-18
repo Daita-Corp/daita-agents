@@ -430,7 +430,7 @@ async def test_only_one_load_succeeds_and_same_response_cannot_use_new_surface()
     assert executors[1].execute_calls == 0
 
 
-async def test_terminal_step_load_does_not_create_an_extra_model_request(
+async def test_load_on_the_last_step_is_followed_only_by_the_final_reply(
     tmp_path,
 ) -> None:
     profile = ModelProfile(
@@ -470,6 +470,7 @@ async def test_terminal_step_load_does_not_create_an_extra_model_request(
         result = await agent.run("Prepare a document tool.")
         assert result.kind is LoopExitKind.FAILED
         assert result.reason == "step_limit_reached"
-        assert len(provider.requests) == 1
+        assert result.final_text is not None
+        assert len(provider.requests) == 2
     finally:
         await agent.close()

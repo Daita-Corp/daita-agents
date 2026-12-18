@@ -40,7 +40,10 @@ async def test_tool_call_response_bound_rejects_batch_before_execution():
     store = InMemoryTranscriptStore()
     loop = AgentLoop(
         model=MockModelProvider(
-            (ModelResponse(finish_reason=FinishReason.TOOL_CALLS, tool_calls=calls),)
+            (
+                ModelResponse(finish_reason=FinishReason.TOOL_CALLS, tool_calls=calls),
+                ModelResponse(finish_reason=FinishReason.STOP, text="Stopped early."),
+            )
         ),
         context_builder=_Context(),
         tools=_NoTools(),
@@ -62,8 +65,10 @@ async def test_tool_call_response_bound_rejects_batch_before_execution():
         MessageRole.ASSISTANT,
         MessageRole.TOOL,
         MessageRole.TOOL,
+        MessageRole.ASSISTANT,
     )
-    for message in messages[2:]:
+    assert result.final_text == "Stopped early."
+    for message in messages[2:4]:
         block = message.content[0]
         assert isinstance(block, ToolResultBlock)
         error = block.output["error"]
@@ -115,6 +120,7 @@ async def test_tool_call_run_bound_counts_across_responses():
                     finish_reason=FinishReason.TOOL_CALLS,
                     tool_calls=(ToolCall(id="second", name="lookup"),),
                 ),
+                ModelResponse(finish_reason=FinishReason.STOP, text="Stopped early."),
             )
         ),
         context_builder=_Context(),
@@ -130,6 +136,7 @@ async def test_tool_call_run_bound_counts_across_responses():
 
     assert result.kind is LoopExitKind.FAILED
     assert result.reason == "tool_calls_per_run_exceeded"
+    assert result.final_text == "Stopped early."
     assert [call.id for call in tools.calls] == ["first"]
 
 

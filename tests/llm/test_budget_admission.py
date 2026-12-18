@@ -319,3 +319,21 @@ async def test_router_accounts_failed_attempts_before_another_request(stream, un
             assert provider.requests[1].max_estimated_cost_usd == Decimal("0.07")
     finally:
         await router.close()
+
+
+def test_admission_charges_expected_cache_reads_at_a_tenth():
+    from daita.llm.pricing import bound_request_output
+
+    # 81,000 input with 70,000 expected from cache is charged 11,000 + 7,000.
+    cached = request(max_total_tokens=20_000, expected_cache_read_tokens=70_000)
+    assert (
+        bound_request_output(cached, input_tokens=81_000, maximum_output_tokens=8_192)
+        == 2_000
+    )
+    with pytest.raises(ModelProviderError) as refused:
+        bound_request_output(
+            request(max_total_tokens=20_000),
+            input_tokens=81_000,
+            maximum_output_tokens=8_192,
+        )
+    assert refused.value.code is ProviderErrorCode.TOKEN_BUDGET_INSUFFICIENT

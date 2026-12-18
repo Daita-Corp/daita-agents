@@ -346,9 +346,43 @@ class RunInput:
 
 
 LAST_REQUEST_NOTE = (
-    "Run status from Daita: this is the last model request in this run. A tool "
-    "call now cannot be followed by a model answer."
+    "Run status from Daita: this is the last model request with tools in this "
+    "run. After it you answer without tools."
 )
+# Limits that end a run with one more model reply, without tools, so the work
+# done so far reaches the caller. That reply is the one request a run may take
+# beyond its limit.
+FINAL_ANSWER_REASONS = frozenset(
+    {
+        "token_limit_reached",
+        "token_budget_insufficient",
+        "cost_limit_reached",
+        "cost_budget_insufficient",
+        "step_limit_reached",
+        "tool_calls_per_response_exceeded",
+        "tool_calls_per_run_exceeded",
+    }
+)
+
+
+def final_answer_note(reason: str, *, job_continues: bool = False) -> str:
+    """Tell the model the run is out of budget and its next reply is the last."""
+
+    limit = reason.split("_")[0]
+    limit = {"tool": "tool-call", "step": "step"}.get(limit, limit)
+    return (
+        f"Run status from Daita: this run has reached its {limit} limit. Tools "
+        "will not run again; a tool call now is ignored. Reply now without tools: "
+        + (
+            "say what this run finished and what is left, so the job's next run "
+            "can pick it up."
+            if job_continues
+            else "give what you found, with its evidence, and say what you did not "
+            "get to check."
+        )
+    )
+
+
 _FORECAST_OUTPUT_FLOOR = 2_048
 
 
@@ -369,9 +403,8 @@ def build_run_note(
     edits a provider's cached history. The forecast is advisory and measured: this
     request plus its continuation, each repeating the latest growth and allowing
     twice the latest output. This request is charged as budgets charge it, its
-    cached share (the latest request's cache-read rate) at a tenth; the
-    continuation must still be admitted at its full input. Unseen schemas and
-    results can grow faster.
+    cached share (the latest request's cache-read rate) at a tenth, and so is
+    the continuation. Unseen schemas and results can grow faster.
     ``job_continues`` marks a job's main run, which a new run picks up after this
     one, so pressure asks it to save progress rather than answer.
     """
@@ -381,16 +414,19 @@ def build_run_note(
         growth = request_input_growth_tokens or 0
         output = max(_FORECAST_OUTPUT_FLOOR, 2 * response_output_tokens)
         following = request_input_tokens + growth
-        cached = (
-            following
-            * min(request_cache_read_tokens, request_input_tokens)
-            // request_input_tokens
-            if request_input_tokens
-            else 0
-        )
-        charge = following - cached + -(-cached // CACHE_READ_BUDGET_DIVISOR)
+
+        def charge(tokens: int) -> int:
+            cached = (
+                tokens
+                * min(request_cache_read_tokens, request_input_tokens)
+                // request_input_tokens
+                if request_input_tokens
+                else 0
+            )
+            return tokens - cached + -(-cached // CACHE_READ_BUDGET_DIVISOR)
+
         # With nothing cached: 2 * input + 3 * growth + 2 * output.
-        forecast = charge + output + following + growth + output
+        forecast = charge(following) + output + charge(following + growth) + output
         if forecast > remaining_tokens:
             parts.append(
                 f"Run status from Daita: {remaining_tokens} tokens are left in this "

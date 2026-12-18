@@ -326,11 +326,15 @@ async def test_the_token_limit_fails_the_job_and_raising_it_continues(
         output_tokens=0,
         cost_estimate=CostEstimate.complete(Decimal("0")),
     )
-    # Each run spends half the job's allowance and stops at its own limit.
+    free = ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0")))
+    # Each run spends half the job's allowance, stops at its own limit and
+    # gives one reply without tools.
     model.script(
         main=[
             replace(reply(ToolCall("n1", "checklist_write", PLAN)), usage=heavy),
+            replace(reply(text="Stopped at the limit."), usage=free),
             replace(reply(ToolCall("n2", "checklist_write", PLAN)), usage=heavy),
+            replace(reply(text="Stopped at the limit."), usage=free),
             reply(text="Finished."),
         ]
     )
