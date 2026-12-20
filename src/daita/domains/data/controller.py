@@ -1269,6 +1269,8 @@ class DataCapabilityDomain:
         access = await self._read_access_in_run(run, source_id)
         schemas = await self._catalog.source_schemas(run.agent_id, source_id)
         reads: list[CheckedRead] = []
+        unparsed: list[dict[str, object]] = []
+        first_error: CapabilityInputError | None = None
         for index, (sql, parameters) in enumerate(statements):
             result = validate_read(
                 sql,
@@ -1298,13 +1300,26 @@ class DataCapabilityDomain:
                 }
                 if "statements" in arguments:
                     details["statement_index"] = index
-                raise CapabilityInputError(
+                error = CapabilityInputError(
                     "sql_validation_failed",
                     "The SQL read is invalid. Correct all reported issues before "
                     "retrying.",
                     details,
                     recovery=_CORRECT_SQL,
                 )
+                if result.analysis is not None or len(statements) == 1:
+                    raise error
+                # Text that does not parse is reported in its own place and never
+                # runs; a statement policy refuses still refuses the whole call.
+                first_error = first_error or error
+                unparsed.append(
+                    {
+                        "index": index,
+                        "code": result.issues[0].code,
+                        "message": result.issues[0].message,
+                    }
+                )
+                continue
             if operation is SourceOperation.TABULAR_EXPORT and not result.resource_ids:
                 raise CapabilityInputError(
                     "export_requires_table",
@@ -1327,8 +1342,12 @@ class DataCapabilityDomain:
                     ),
                 )
             )
+        if not reads and first_error is not None:
+            raise first_error
         prepared = dict(arguments)
         prepared["_adapter_id"] = adapter_id
+        if unparsed:
+            prepared["_unparsed"] = tuple(unparsed)
         prepared["_reads"] = tuple(read.to_mapping() for read in reads)
         # The admission policy reads the touched tables here.
         prepared["resource_ids"] = tuple(

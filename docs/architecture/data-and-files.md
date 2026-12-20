@@ -54,7 +54,9 @@ column types, enum values, keys, comments, a partitioned table as one table with
 child count, and row estimates. A schema or folder name lists what it holds, capped
 at 100. A cached description answers only when the source cannot be reached, and says
 so; a table the live source no longer has is unknown even if the catalog remembers
-it. A failing catalog leaves both tools answering from the source.
+it. The query `*` lists every name in scope, up to 200, without columns: backends take
+`search_names` with no words as "all of them". A search asks the source for one hit more
+than its limit, so `truncated` is true whenever something was left out. A failing catalog leaves both tools answering from the source.
 
 Both tools label look-alike tables (`catalog/labels.py`): within one source, tables whose
 core name tokens are similar and whose columns overlap get an advisory `status`
@@ -369,6 +371,12 @@ policy. Checks run only when triggered, share a 1-second budget inside the read'
 deadline, and any failure is dropped; they never change or block a result.
 Multi-statement, combined and folder reads are unchanged. The fan-out check shares
 `select_equalities` in `sql/duckdb_read.py` with the combined-query join checks below.
+
+A multi-statement `data_query` returns one entry per statement. A statement the
+source fails, that the call's deadline leaves no time for, or that does not parse gets a
+`failed` or `not_run` entry with its error, and the call is marked truncated; the others
+keep their results. The call fails as a whole when no statement succeeded, or when the
+read policy or the run's scope refuses any statement that parses.
 
 `data_query` with `inputs` routes to `data.query_combined`, a foreground-only
 read that joins one to sixteen inputs (two to sixteen without a scratchpad). The model names each source by display

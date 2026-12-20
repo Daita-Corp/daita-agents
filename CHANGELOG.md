@@ -5,6 +5,13 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
+- **`catalog_search` can list everything.** The query `*` lists every table, view
+  and file the run can read, up to 200. Searching by words shows only what matches,
+  and a search cut at its limit now says so; it could report the list as whole.
+- **One failed statement no longer loses a `data_query` batch.** A statement that
+  fails, runs out of time or does not parse reports its own error, and the others
+  keep their results. A statement policy refuses, such as a write, still refuses
+  the whole call.
 - **A run that reaches a limit still answers.** At its token, cost, step or
   tool-call limit a run now gets one more reply, without tools, and gives what it
   found and what it did not get to check. Before, it stopped with no answer and

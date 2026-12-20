@@ -383,27 +383,76 @@ async def test_total_deadline_stops_remaining_statements(tmp_path: Path):
     try:
         registry: CapabilityRegistry = agent._embedded._capabilities
         _capability, executor = registry.resolve_execution(DATA_QUERY_CAPABILITY_ID)
-        ticks = iter((0.0, 0.0, 1.0, 20.0, 20.0))
+        # The call's clock passes its deadline once the first statement is done.
+        ticks = iter((0.0, 0.0, 1.0))
         read = checked_read(
             "SELECT record_id FROM table_02",
             resource_id=by_table["table_02"],
             name="table_02",
         ).to_mapping()
-        executor._clock = lambda: next(ticks)  # type: ignore[attr-defined]
-        with pytest.raises(Exception) as limited:
-            await executor.execute(
-                ToolExecution(
-                    run_id="deadline-run",
-                    call_id="deadline-call",
-                    capability_id=DATA_QUERY_CAPABILITY_ID,
-                    arguments={
-                        "source_id": source_id,
-                        "resource_ids": (by_table["table_02"],),
-                        "_adapter_id": "sqlite",
-                        "_reads": (read, read),
-                    },
-                )
+        executor._clock = lambda: next(ticks, 20.0)  # type: ignore[attr-defined]
+        output = await executor.execute(
+            ToolExecution(
+                run_id="deadline-run",
+                call_id="deadline-call",
+                capability_id=DATA_QUERY_CAPABILITY_ID,
+                arguments={
+                    "source_id": source_id,
+                    "resource_ids": (by_table["table_02"],),
+                    "_adapter_id": "sqlite",
+                    "_reads": (read, read),
+                },
             )
-        assert getattr(limited.value, "code", None) == "query_time_limit"
+        )
+        first, second = cast(
+            tuple[Mapping[str, object], ...], output.data["statements"]
+        )
+        assert first["status"] == "completed"
+        assert second["status"] == "not_run"
+        assert cast(Mapping[str, object], second["error"])["code"] == "query_time_limit"
+        assert output.data["truncated"] is True
+    finally:
+        await agent.close()
+
+
+async def test_a_failed_statement_keeps_the_other_results(tmp_path: Path):
+    agent, source_id, _by_table, _database = await _wide_agent(tmp_path)
+    good = {"sql": "SELECT count(*) AS n FROM table_02"}
+    try:
+        mixed = await _call(
+            agent,
+            source_id,
+            {
+                "source": source_id,
+                "statements": (
+                    {"sql": "SELECT FROM WHERE ((("},
+                    good,
+                    {"sql": "SELECT nope FROM table_02"},
+                    good,
+                ),
+            },
+        )
+        data = cast(Mapping[str, object], mixed["data"])
+        statements = cast(tuple[Mapping[str, object], ...], data["statements"])
+        assert [(item["index"], item["status"]) for item in statements] == [
+            (0, "failed"),
+            (1, "completed"),
+            (2, "failed"),
+            (3, "completed"),
+        ]
+        missing = cast(Mapping[str, object], statements[2]["error"])
+        assert "nope" in cast(str, missing["message"])
+        assert data["truncated"] is True
+
+        # With no result to keep, the call fails as a single statement does.
+        none = await _call(
+            agent,
+            source_id,
+            {
+                "source": source_id,
+                "statements": ({"sql": "SELECT nope FROM table_02"},) * 2,
+            },
+        )
+        assert cast(Mapping[str, object], none["error"])["code"] == "query_invalid"
     finally:
         await agent.close()

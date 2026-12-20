@@ -206,7 +206,7 @@ class SQLiteQueryBackend:
     async def search_names(
         self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
     ) -> tuple[Mapping[str, object], ...]:
-        """Match words against table and column names read from sqlite_schema."""
+        """Match words against sqlite_schema names; no words lists every table."""
 
         return await self._lookup(
             agent_id, source_id, lambda connection: _search(connection, words, limit)
@@ -382,7 +382,7 @@ def _search(
         names = [sqlite_identifier_key(str(row[0])) for row in columns]
         named = sum(word in folded for word in words)
         columned = sum(any(word in name for name in names) for word in words)
-        if not named and not columned:
+        if words and not named and not columned:
             continue
         shown = ", ".join(
             f"{row[0]} {row[1] or 'UNKNOWN'}" for row in columns[:SUMMARY_MAX_COLUMNS]

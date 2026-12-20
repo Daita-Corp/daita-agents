@@ -144,7 +144,10 @@ class FetchBackend(Protocol):
 
 @runtime_checkable
 class LiveLookup(Protocol):
-    """Bounded name search and description one source type answers itself."""
+    """Bounded name search and description one source type answers itself.
+
+    ``search_names`` with no words lists every table, view or file.
+    """
 
     async def search_names(
         self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
