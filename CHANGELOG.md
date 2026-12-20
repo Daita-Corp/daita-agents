@@ -5,6 +5,10 @@
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
 
+- **Fireworks is a built-in provider.** Choose Fireworks in model setup and pick
+  from the models that can call tools, with limits and reasoning levels filled in,
+  then paste a Fireworks API key. A model already saved as a custom provider named
+  `fireworks` keeps working. See [Fireworks](docs/FIREWORKS.md).
 - **`catalog_search` can list everything.** The query `*` lists every table, view
   and file the run can read, up to 200. Searching by words shows only what matches,
   and a search cut at its limit now says so; it could report the list as whole.

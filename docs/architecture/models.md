@@ -92,6 +92,12 @@ included and so stays unknown. It supplies no advance prices, so cost-limited
 requests are refused. Its endpoint is an optional override rather than fixed, so a
 route saved earlier as a custom provider named `openrouter` keeps loading.
 
+Fireworks (`providers/fireworks.py`) specializes the same adapter. It keeps a reply's
+`reasoning_content` text in the continuation metadata and sends it back to the same
+model, which Fireworks requires for thinking between tool calls, and sends a pinned
+level as `reasoning_effort`. It supplies no prices, so cost-limited requests are
+refused. Its endpoint is an optional override for the same reason as OpenRouter's.
+
 The router owns model retries. API SDK retries are disabled on owned clients and
 on borrowed-client request views without changing or closing the caller's client.
 Every retried attempt receives the remaining logical-request allowance. Unknown
