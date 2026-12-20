@@ -9,6 +9,9 @@ their format.
   from the models that can call tools, with limits and reasoning levels filled in,
   then paste a Fireworks API key. A model already saved as a custom provider named
   `fireworks` keeps working. See [Fireworks](docs/FIREWORKS.md).
+- **Describing a MySQL table with no foreign keys works live again.** It failed
+  with a SQL error, and `catalog_describe` fell back to the catalog's last
+  description, which can be out of date.
 - **`catalog_search` can list everything.** The query `*` lists every table, view
   and file the run can read, up to 200. Searching by words shows only what matches,
   and a search cut at its limit now says so; it could report the list as whole.

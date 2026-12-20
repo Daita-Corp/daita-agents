@@ -340,6 +340,8 @@ async def table_columns(
     """Each wanted table's columns in order, its primary key marked."""
 
     wanted = set(tables)
+    if not wanted:
+        return {}
     schemas = tuple(sorted({schema for schema, _ in wanted}))
     rows = await execute(
         connection,
@@ -392,6 +394,8 @@ async def table_indexes(
     constrain no column and are left out."""
 
     wanted = set(tables)
+    if not wanted:
+        return {}
     schemas = tuple(sorted({schema for schema, _ in wanted}))
     rows = await execute(
         connection,
