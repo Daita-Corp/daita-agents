@@ -24,6 +24,8 @@ from daita.sources.types.mysql.mysql import (
     health_details,
     mysql_source_from_registration,
     parse_mysql_url,
+    table_columns,
+    table_indexes,
 )
 from daita.sources.types.mysql.mysql_query import MySQLEngine
 from daita.storage.sqlite_records import SourceReadMode, SourceReadScope
@@ -487,3 +489,14 @@ async def test_a_read_with_no_time_of_its_own_uses_the_configured_limit(
         MySQLReadLimits(statement_timeout_seconds=0)
     with pytest.raises(ValueError):
         MySQLReadLimits(statement_timeout_seconds=61)
+
+
+async def test_no_tables_need_no_column_or_index_lookup() -> None:
+    """A table with no foreign keys asks for no related tables' keys."""
+
+    class _Unused:
+        def cursor(self) -> Any:
+            raise AssertionError("nothing to look up")
+
+    assert await table_columns(_Unused(), []) == {}
+    assert await table_indexes(_Unused(), []) == {}
