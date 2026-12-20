@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.10 (2026-12-20)
 
 Home revision unchanged (4). No home is migrated, and stored records keep
 their format.
