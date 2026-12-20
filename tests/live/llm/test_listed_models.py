@@ -43,6 +43,7 @@ pytestmark = [
     [
         _case("openrouter", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-5.5"),
         _case("ollama-cloud", "OLLAMA_API_KEY", "gpt-oss:120b"),
+        _case("fireworks", "FIREWORKS_API_KEY", "accounts/fireworks/models/glm-5p3"),
     ],
 )
 async def test_live_listed_model_is_saved_and_answers_from_a_source(

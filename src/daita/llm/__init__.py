@@ -39,6 +39,7 @@ from .protocols import ModelProvider, StreamingModelProvider
 from .providers import (
     AnthropicProvider,
     BedrockProvider,
+    FireworksProvider,
     GeminiProvider,
     GrokProvider,
     OllamaCloudProvider,
@@ -66,6 +67,7 @@ __all__ = [
     "CostEstimate",
     "CostEstimateStatus",
     "FinishReason",
+    "FireworksProvider",
     "GeminiProvider",
     "GrokProvider",
     "MessageRole",

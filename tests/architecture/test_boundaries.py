@@ -2008,6 +2008,7 @@ def test_provider_definitions_are_the_only_generic_provider_catalog():
         "bedrock",
         "openrouter",
         "ollama-cloud",
+        "fireworks",
     ):
         assert f'provider_name == "{provider}"' not in factory
 

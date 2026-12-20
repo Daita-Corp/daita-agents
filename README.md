@@ -32,7 +32,8 @@ access, budgets, and actions you authorize.
 Daita works with OpenAI, Anthropic, Gemini, Grok,
 [Ollama](docs/OLLAMA.md) on your own computer or in its cloud,
 [Amazon Bedrock](docs/AMAZON_BEDROCK.md) through your own AWS account,
-[OpenRouter](docs/OPENROUTER.md), endpoints compatible with OpenAI's API, and
+[OpenRouter](docs/OPENROUTER.md), [Fireworks](docs/FIREWORKS.md), endpoints
+compatible with OpenAI's API, and
 [supported model subscriptions](docs/SUBSCRIPTION_MODEL_SOURCES.md).
 
 ## Quick start

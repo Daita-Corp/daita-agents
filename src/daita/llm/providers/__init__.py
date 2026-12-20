@@ -3,6 +3,7 @@
 from .anthropic import AnthropicMessagesProvider, AnthropicProvider
 from .bedrock import BedrockProvider
 from .codex import CodexSubscriptionProvider
+from .fireworks import FireworksProvider
 from .gemini import GeminiProvider
 from .grok import GrokProvider
 from .ollama import OllamaCloudProvider, OllamaProvider
@@ -20,6 +21,7 @@ __all__ = [
     "BedrockProvider",
     "ClaudeCodeSubscriptionProvider",
     "CodexSubscriptionProvider",
+    "FireworksProvider",
     "GeminiProvider",
     "GrokBuildSubscriptionProvider",
     "GrokProvider",

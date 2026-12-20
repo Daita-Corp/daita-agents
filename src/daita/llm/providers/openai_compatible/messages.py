@@ -60,6 +60,9 @@ def _chat_messages(
                 details = continuation.get("reasoning_details")
                 if details:
                     native_message["reasoning_details"] = thaw_json(details)
+                reasoning = continuation.get("reasoning_content")
+                if reasoning:
+                    native_message["reasoning_content"] = reasoning
             result.append(native_message)
             continue
         if message.role is MessageRole.TOOL:

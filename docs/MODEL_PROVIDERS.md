@@ -83,6 +83,12 @@ most a third of the window and 128,000 tokens. A row's `reasoning_efforts` holds
 the levels the catalog reports for that model, and the picker offers only those.
 User setup is in [OpenRouter](OPENROUTER.md).
 
+Fireworks discovery reads the `fireworks-ai` entry of models.dev, because Fireworks'
+own list needs an API key and setup lists models before asking for one. It keeps
+models that call tools and lists plain models before routers. A `toggle` reasoning
+option means thinking can be turned off, which requests spell `none`. A custom base
+URL does not change the list. User setup is in [Fireworks](FIREWORKS.md).
+
 Ollama discovery reads the installed models from `/api/tags` and keeps those that
 report the `tools` capability. Ollama publishes the largest context window a model
 supports but may run a far smaller one, and shortens longer prompts without an

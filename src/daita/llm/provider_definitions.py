@@ -382,6 +382,33 @@ class _OpenRouterDiscovery:
         return None  # OpenRouter reports no per-account access before a call.
 
 
+def _fireworks(values: ProviderConstruction) -> ManagedModelProvider:
+    from .providers.fireworks import FireworksProvider
+
+    assert values.base_url is not None
+    return FireworksProvider(
+        values.model,
+        api_key=values.api_key,
+        base_url=values.base_url,
+        max_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
+    )
+
+
+class _FireworksDiscovery:
+    async def list_models(
+        self, base_url: str, profile: str | None
+    ) -> tuple[DiscoveredModel, ...]:
+        from .providers.fireworks import list_models
+
+        return await list_models()
+
+    async def access_warning(
+        self, base_url: str, model: str, profile: str | None
+    ) -> str | None:
+        return None  # Fireworks reports no per-account access before a call.
+
+
 def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
     from .providers.subscription_cli import GrokBuildSubscriptionProvider
 
@@ -572,6 +599,24 @@ PROVIDER_DEFINITIONS = (
         # Every level OpenRouter names; the catalog narrows them per model.
         reasoning_efforts=("none", "minimal", "low", "medium", "high", "xhigh", "max"),
         model_discovery=_OpenRouterDiscovery(),
+    ),
+    ProviderDefinition(
+        "fireworks",
+        "Fireworks",
+        AuthenticationMode.API_KEY,
+        # An override, not fixed, so a route saved earlier as a custom provider
+        # named "fireworks" keeps loading.
+        EndpointMode.OPTIONAL_OVERRIDE,
+        _fireworks,
+        _no_parallel_override,
+        False,
+        False,
+        True,
+        True,
+        default_endpoint="https://api.fireworks.ai/inference/v1",
+        # Every level its API names; the catalog narrows them per model.
+        reasoning_efforts=("none", "low", "medium", "high", "xhigh", "max"),
+        model_discovery=_FireworksDiscovery(),
     ),
 )
 

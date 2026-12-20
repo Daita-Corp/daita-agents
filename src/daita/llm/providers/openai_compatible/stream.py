@@ -53,6 +53,7 @@ async def decode_compatible_stream(
 
     text_fragments: list[str] = []
     reasoning_details: list[object] = []
+    reasoning_content: list[str] = []
     tool_states: dict[int, _StreamedToolCall] = {}
     finish_reason: str | None = None
     usage_value: object | None = None
@@ -135,6 +136,8 @@ async def decode_compatible_stream(
                         if not isinstance(reasoning, str):
                             raise ValueError("reasoning delta must be text")
                         attempt.progress(reasoning)
+                        if field == "reasoning_content":
+                            reasoning_content.append(reasoning)
                 details = _field(delta, "reasoning_details", None)
                 if self._replays_reasoning_details and details:
                     reasoning_details.extend(_sequence(details, "reasoning details"))
@@ -273,7 +276,8 @@ async def decode_compatible_stream(
                 provider_response_id=response_id,
                 provider_metadata={
                     _CONTINUATION_KEY: self._continuation(
-                        _merged_reasoning_details(reasoning_details)
+                        _merged_reasoning_details(reasoning_details),
+                        "".join(reasoning_content),
                     ),
                     "pricing_dimensions": {
                         "response_model": response_model,

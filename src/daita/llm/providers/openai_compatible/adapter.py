@@ -99,6 +99,8 @@ class OpenAICompatibleProvider:
 
     # Keep `reasoning_details` and send them back unchanged on later requests.
     _replays_reasoning_details = False
+    # The same for `reasoning_content`, the plain-text form.
+    _replays_reasoning_content = False
 
     def __init__(
         self,
@@ -489,7 +491,8 @@ class OpenAICompatibleProvider:
             provider_response_id=response_id,
             provider_metadata={
                 _CONTINUATION_KEY: self._continuation(
-                    _field(message, "reasoning_details", None)
+                    _field(message, "reasoning_details", None),
+                    _field(message, "reasoning_content", None),
                 ),
                 "pricing_dimensions": {
                     "response_model": response_model,
@@ -498,12 +501,18 @@ class OpenAICompatibleProvider:
             },
         )
 
-    def _continuation(self, reasoning_details: object) -> dict[str, object]:
+    def _continuation(
+        self, reasoning_details: object, reasoning_content: object
+    ) -> dict[str, object]:
         continuation: dict[str, object] = {"provider_id": self.provider_id}
         if self._replays_reasoning_details and reasoning_details:
             continuation["reasoning_details"] = _sequence(
                 reasoning_details, "reasoning details"
             )
+        if self._replays_reasoning_content and reasoning_content:
+            if not isinstance(reasoning_content, str):
+                raise ValueError("reasoning content must be text")
+            continuation["reasoning_content"] = reasoning_content
         return continuation
 
     def _decode_usage(self, value: object) -> ModelUsage:
