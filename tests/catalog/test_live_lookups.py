@@ -145,6 +145,28 @@ async def test_search_finds_a_table_the_catalog_has_never_seen(tmp_path: Path) -
         await agent.close()
 
 
+async def test_a_star_query_lists_every_table_and_a_cut_search_says_so(
+    tmp_path: Path,
+) -> None:
+    database = _database(tmp_path / "shop.sqlite")
+    agent, _provider = await _agent(
+        tmp_path, _search("*", "all"), _search("id", "cut", limit=1)
+    )
+    try:
+        await agent.attach(SQLiteSource(database, name="Shop"))
+        listed, cut = await _results(agent)
+        assert set(_hits(listed)) == {
+            "main.customers",
+            "main.orders",
+            "main.secrets",
+            "main.open_orders",
+        }
+        assert _data(listed)["truncated"] is False
+        assert _data(cut)["truncated"] is True
+    finally:
+        await agent.close()
+
+
 async def test_search_matches_column_names_and_lists_views(tmp_path: Path) -> None:
     database = _database(tmp_path / "shop.sqlite")
     agent, _provider = await _agent(

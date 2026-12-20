@@ -524,6 +524,28 @@ class DataQueryError(DaitaError):
         super().__init__(message, error_code=code)
 
 
+@dataclass(frozen=True, slots=True)
+class _StatementFailure:
+    """Why one of several statements has no result; the others keep theirs."""
+
+    code: str
+    message: str
+    status: str = "failed"
+    details: Mapping[str, object] | None = None
+
+    @classmethod
+    def of(cls, error: DaitaError) -> _StatementFailure:
+        details = getattr(error, "details", None)
+        return cls(
+            error.error_code,
+            str(error),
+            details=details if isinstance(details, Mapping) else None,
+        )
+
+
+_StatementOutcome = tuple["SqlReadResult | _StatementFailure | None", int, str]
+
+
 class DataQueryExecutor:
     """Run read-only statements that passed policy against one relational source.
 
@@ -581,7 +603,9 @@ class DataQueryExecutor:
         remaining_rows, remaining_bytes = (
             save_budget(request) if saving else (self._max_rows, self._max_bytes)
         )
-        results: list[tuple[SqlReadResult | None, int, str]] = []
+        results: list[_StatementOutcome] = []
+        several = len(reads) > 1 or "_unparsed" in request.arguments
+        first_error: DaitaError | None = None
         for read in reads:
             if remaining_rows < 1 or remaining_bytes < 2:
                 # The shared budget is spent; later statements are reported as
@@ -590,30 +614,70 @@ class DataQueryExecutor:
                 continue
             remaining_seconds = deadline - self._clock()
             if remaining_seconds <= 0:
-                raise DataQueryError(
+                late = DataQueryError(
                     "query_time_limit",
                     "The statements exceeded the total read deadline of "
                     f"{policy.query_call_seconds:g} seconds.",
                 )
+                if not several:
+                    raise late
+                first_error = first_error or late
+                results.append(
+                    (_StatementFailure(late.code, str(late), "not_run"), 0, "")
+                )
+                continue
             statement_started = self._clock()
             read_at = self._wall_clock().isoformat()
-            result = await _execute_read(
-                backend,
-                self._request_refresh,
-                agent_id=self._agent_id,
-                source_id=source_id,
-                read=read,
-                max_rows=remaining_rows,
-                max_bytes=remaining_bytes,
-                timeout_seconds=min(policy.query_statement_seconds, remaining_seconds),
-            )
+            try:
+                result = await _execute_read(
+                    backend,
+                    self._request_refresh,
+                    agent_id=self._agent_id,
+                    source_id=source_id,
+                    read=read,
+                    max_rows=remaining_rows,
+                    max_bytes=remaining_bytes,
+                    timeout_seconds=min(
+                        policy.query_statement_seconds, remaining_seconds
+                    ),
+                )
+            except DaitaError as error:
+                if not several:
+                    raise
+                first_error = first_error or error
+                results.append(
+                    (
+                        _StatementFailure.of(error),
+                        _elapsed_ms(statement_started, self._clock()),
+                        "",
+                    )
+                )
+                continue
             elapsed_ms = _elapsed_ms(statement_started, self._clock())
             if not isinstance(result, SqlReadResult) or result.source_id != source_id:
                 raise ValueError("SQL backend returned a different source")
             results.append((result, elapsed_ms, read_at))
             remaining_rows -= result.projection.returned_rows
             remaining_bytes -= result.projection.utf8_bytes
-        executed = tuple(result for result, _, _ in results if result is not None)
+        executed = tuple(
+            result for result, _, _ in results if isinstance(result, SqlReadResult)
+        )
+        if first_error is not None and not executed:
+            raise first_error
+        for item in cast(
+            tuple[Mapping[str, object], ...], request.arguments.get("_unparsed", ())
+        ):
+            # In ascending order, so each lands at the position it was sent in.
+            results.insert(
+                cast(int, item["index"]),
+                (
+                    _StatementFailure(
+                        cast(str, item["code"]), cast(str, item["message"])
+                    ),
+                    0,
+                    "",
+                ),
+            )
         timing = {
             "elapsed_ms": _elapsed_ms(started, self._clock()),
             "statement_timeout_ms": int(policy.query_statement_seconds * 1_000),
@@ -623,7 +687,7 @@ class DataQueryExecutor:
             return await self._save(
                 request, adapter_id, executed[0], results[0][2], timing
             )
-        if len(reads) == 1:
+        if not several:
             data = executed[0].tool_data().to_dict()
             data["adapter_id"] = adapter_id
             data["read_at"] = results[0][2]
@@ -1411,7 +1475,7 @@ def _elapsed_ms(started: float, finished: float) -> int:
 def _multi_statement_data(
     adapter_id: str,
     source_id: str,
-    results: list[tuple[SqlReadResult | None, int, str]],
+    results: list[_StatementOutcome],
     *,
     timing: Mapping[str, int],
     row_limit: int,
@@ -1426,6 +1490,20 @@ def _multi_statement_data(
             statements.append({"index": index, "status": "skipped_budget_spent"})
             reasons.append("budget_spent")
             continue
+        if isinstance(result, _StatementFailure):
+            statements.append(
+                {
+                    "index": index,
+                    "status": result.status,
+                    "error": {
+                        "code": result.code,
+                        "message": result.message,
+                        **({"details": result.details} if result.details else {}),
+                    },
+                }
+            )
+            reasons.append(f"statement_{result.status}")
+            continue
         touched.update(result.resource_ids)
         names.update(result.resource_names)
         payload = result.tool_data().to_dict()
@@ -1437,7 +1515,7 @@ def _multi_statement_data(
         payload["status"] = "completed"
         statements.append(payload)
         reasons.extend(result.projection.truncation_reasons)
-    executed = [result for result, _, _ in results if result is not None]
+    executed = [result for result, _, _ in results if isinstance(result, SqlReadResult)]
     fingerprint = canonical_json([result.sql_fingerprint for result in executed])
     return {
         "adapter_id": adapter_id,

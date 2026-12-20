@@ -189,18 +189,16 @@ class MySQLEngine:
         words: tuple[str, ...],
         limit: int,
     ) -> tuple[Mapping[str, object], ...]:
-        if not words:
-            return ()
         patterns = [f"%{_like_literal(word)}%" for word in words]
-        matches = ", ".join(
-            "(LOWER(t.TABLE_NAME) LIKE LOWER(%s)), EXISTS (SELECT 1 FROM information_schema.COLUMNS "
+        matches = "".join(
+            ", (LOWER(t.TABLE_NAME) LIKE LOWER(%s)), EXISTS (SELECT 1 FROM information_schema.COLUMNS "
             "AS c WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA "
             "AND c.TABLE_NAME = t.TABLE_NAME AND LOWER(c.COLUMN_NAME) LIKE LOWER(%s))"
             for _ in words
         )
         rows = await session.fetch(
             "SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.TABLE_TYPE, t.TABLE_ROWS, "
-            f"t.TABLE_COMMENT, {matches} FROM information_schema.TABLES AS t "
+            f"t.TABLE_COMMENT{matches} FROM information_schema.TABLES AS t "
             f"WHERE t.TABLE_SCHEMA IN ({placeholders(len(schemas))}) "
             f"AND t.TABLE_TYPE IN {_TABLE_TYPES} LIMIT 100000",
             (*[item for pattern in patterns for item in (pattern, pattern)], *schemas),
@@ -210,7 +208,7 @@ class MySQLEngine:
         for row in rows:
             flags = [bool(item) for item in row[5:]]
             named, columned = sum(flags[0::2]), sum(flags[1::2])
-            if named + columned == 0:
+            if words and named + columned == 0:
                 continue
             exact = int(str(row[1]).lower() in lowered)
             estimate = _estimate(row)

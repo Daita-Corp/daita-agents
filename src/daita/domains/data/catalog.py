@@ -10,6 +10,7 @@ from typing import cast
 
 from ..._json import FrozenJsonObject
 from ...catalog.models import (
+    CATALOG_LIST_ALL_QUERY,
     CATALOG_SCHEMA_TOOL_DEFAULT_RELATIONSHIPS,
     CatalogResource,
     CatalogSchemaRequest,
@@ -503,7 +504,10 @@ class CatalogDataView:
         readable = await self._service_readable(request.agent_id, request.source_ids)
         result = await self._service.search(request, readable_resource_ids=readable)
         matched = [
-            hit for hit in result.hits if "unmatched_fallback" not in hit.match_reasons
+            hit
+            for hit in result.hits
+            if request.query == CATALOG_LIST_ALL_QUERY
+            or "unmatched_fallback" not in hit.match_reasons
         ]
         names = await self.resource_names(
             request.agent_id,

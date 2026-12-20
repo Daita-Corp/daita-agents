@@ -734,7 +734,7 @@ class RelationalReadBackend:
     async def search_names(
         self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
     ) -> tuple[Mapping[str, object], ...]:
-        """Match words against table and column names in the configured schemas."""
+        """Match words against table and column names; no words lists every one."""
 
         async def work(
             session: RelationalSession, schemas: tuple[str, ...]

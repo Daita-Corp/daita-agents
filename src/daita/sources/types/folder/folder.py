@@ -755,7 +755,7 @@ class FolderBackend:
     async def search_names(
         self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
     ) -> tuple[Mapping[str, object], ...]:
-        """Match words against the current listing of this folder's data files."""
+        """Match words against this folder's data files; no words lists every one."""
 
         backend, admitted, paths = await self._lookup_backend(agent_id, source_id)
         result = await backend.search(
@@ -774,7 +774,7 @@ class FolderBackend:
         return tuple(
             {"name": path, "kind": "file", "columns": None, "row_estimate": None}
             for _, path in sorted(
-                (item for item in scored if item[0]),
+                (item for item in scored if item[0] or not words),
                 key=lambda item: (-item[0], item[1]),
             )[:limit]
         )

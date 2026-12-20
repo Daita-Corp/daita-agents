@@ -128,7 +128,7 @@ SELECT m.nspname, m.relname, m.relkind, m.estimate,
   greatest(pg_stat_get_last_analyze_time(m.oid),
            pg_stat_get_last_autoanalyze_time(m.oid)) AS last_analyzed
 FROM matched AS m
-WHERE m.named + m.columned > 0
+WHERE m.named + m.columned > 0 OR cardinality($2::text[]) = 0
 ORDER BY m.exact DESC, m.named DESC, m.columned DESC, m.estimate DESC NULLS LAST,
          m.nspname, m.relname
 LIMIT $4"""
@@ -1043,7 +1043,7 @@ class PostgreSQLQueryBackend:
     async def search_names(
         self, *, agent_id: str, source_id: str, words: tuple[str, ...], limit: int
     ) -> tuple[Mapping[str, object], ...]:
-        """Match words against relation and column names in the configured schemas."""
+        """Match words against relation and column names; no words lists every one."""
 
         async def work(
             connection: Any, schemas: tuple[str, ...]

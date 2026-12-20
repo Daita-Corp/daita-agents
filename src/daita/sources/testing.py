@@ -574,6 +574,12 @@ async def _live_lookup(run: _Run) -> None:
     )
     _expect(found, "a name search finds orders")
     _expect(len(found) <= 5, "a name search honours its limit")
+    listed = await backend.search_names(
+        agent_id=run.agent.id, source_id=run.source_id, words=(), limit=100
+    )
+    _expect(
+        len(listed) >= len(run.fixture.tables), "a search with no words lists them all"
+    )
     name = found[0].get("name")
     _expect(isinstance(name, str), "each match carries its name")
     described = await backend.describe_name(

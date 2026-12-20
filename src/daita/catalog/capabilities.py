@@ -28,6 +28,7 @@ from ..errors import DaitaError
 from ..scope import EffectiveSourceScope
 from .labels import TableFacts, TableLabel, column_names, core_tokens, label_tables
 from .models import (
+    CATALOG_LIST_ALL_QUERY,
     CATALOG_MAX_LIMIT,
     CATALOG_TOOL_DEFAULT_LIMIT,
     CATALOG_TOOL_QUERY_MAX_CHARACTERS,
@@ -47,6 +48,8 @@ CATALOG_DESCRIBE_EVIDENCE_KIND = "catalog.description"
 
 _NAME_MAX_CHARACTERS = 1_024
 _MAX_QUERY_WORDS = 8
+# A listing shows names without columns, so it can hold more than a search.
+_MAX_LISTED = 200
 _COMMON_WORDS = frozenset(
     "all and are for from how many much per the was what which with".split()
 )
@@ -58,6 +61,19 @@ _MAX_LOOK_ALIKE_HITS = 8
 _MAX_LOOK_ALIKES = 2
 # What a label's extra reads may raise; the answer then goes out unlabelled.
 _LABEL_FAILURES = (*_LOOKUP_FAILURES, CatalogStoreError, ValueError)
+
+# What the model reads; the capability's own text is part of a contract digest that
+# retained bindings revalidate, so it stays as it was.
+_SEARCH_DESCRIPTION = (
+    "Find tables, views and files by words in their table or column names, in the "
+    "live source and the catalog together. A search shows only what its words match; "
+    f'query "{CATALOG_LIST_ALL_QUERY}" lists every name you can read, up to '
+    f"{_MAX_LISTED}. Hits give full name, kind, leading columns, row estimate and "
+    "dialect. Look-alike tables carry a status (canonical, likely_stale, deprecated, "
+    "unknown) with evidence; advice, not a rule. A hit is a candidate, not a choice. "
+    'Limits: no rows; up to 50 hits. Example: {"query": "customer invoices"}. '
+    "Mistakes: searching again for a name you already have."
+)
 
 RefreshRequest = Callable[[str, tuple[str, ...]], None]
 
@@ -155,8 +171,13 @@ class CatalogSearchExecutor:
         self._request_refresh = request_refresh
 
     async def execute(self, request: ToolExecution) -> ToolOutput:
-        query = _string_argument(request, "query")
-        limit = _integer_argument(request, "limit", CATALOG_TOOL_DEFAULT_LIMIT)
+        query = _string_argument(request, "query").strip()
+        listing = query == CATALOG_LIST_ALL_QUERY
+        limit = (
+            _MAX_LISTED
+            if listing
+            else _integer_argument(request, "limit", CATALOG_TOOL_DEFAULT_LIMIT)
+        )
         kinds = _string_tuple_argument(request, "kinds", ())
         named = request.arguments.get("source_id")
         scope = request.source_scope
@@ -169,21 +190,21 @@ class CatalogSearchExecutor:
             ),
         )
         dialects = {source_id: dialect for source_id, _, dialect in sources}
-        words = _query_words(query)
+        words = () if listing else _query_words(query)
         unreachable: list[str] = []
 
         async def live_hits(
             source_id: str, adapter_id: str
         ) -> tuple[tuple[str, Mapping[str, object]], ...]:
             backend = self._live.get(adapter_id)
-            if backend is None or not words:
+            if backend is None or not (words or listing):
                 return ()
             try:
                 found = await backend.search_names(
                     agent_id=self._agent_id,
                     source_id=source_id,
                     words=words,
-                    limit=limit,
+                    limit=limit + 1,  # one more says whether there are more
                 )
             except _LOOKUP_FAILURES:
                 unreachable.append(source_id)
@@ -243,15 +264,25 @@ class CatalogSearchExecutor:
         }
         missed: dict[str, list[str]] = {}
         for (source_id, name), hit in merged.items():
-            if hit["seen_live"] and (source_id, name) not in in_catalog:
+            # A listing can pass the catalog search's own limit; it proves nothing.
+            if hit["seen_live"] and not listing and (source_id, name) not in in_catalog:
                 missed.setdefault(source_id, []).append(name)
         if catalog_failed:  # unreadable, so rebuilt whole from its source
             missed = {source_id: [] for source_id, _, _ in sources}
         for source_id, names in missed.items():
             if source_id != session:
                 self._request_refresh(source_id, tuple(names))
-        await self._label(merged)
-        hits = list(merged.values())
+        if listing:
+            hits = [
+                {
+                    key: hit.get(key)
+                    for key in ("source_id", "name", "kind", "row_estimate")
+                }
+                for _, hit in sorted(merged.items())
+            ]
+        else:
+            await self._label(merged)
+            hits = list(merged.values())
         return ToolOutput(
             kind=CATALOG_SEARCH_EVIDENCE_KIND,
             data={
@@ -718,7 +749,7 @@ def catalog_declarations(
             ToolView(
                 name="catalog_search",
                 capability_id=search.id,
-                description=search.description,
+                description=_SEARCH_DESCRIPTION,
                 presentation=ToolPresentation(
                     toolbox_id=ToolboxId.SOURCES,
                     load_mode=ToolLoadMode.PINNED,
