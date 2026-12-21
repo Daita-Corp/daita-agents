@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The `/` and `@` menu is lighter.** It opens under the message box as a plain
+  list of five rows, with an arrow on the selected one and a counter for the rest.
+  The border, key hints and group labels are gone; Help still groups the commands.
+
 ## 1.3.10 (2026-12-21)
 
 Home revision unchanged (4). No home is migrated, and stored records keep

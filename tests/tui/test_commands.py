@@ -50,6 +50,14 @@ def test_every_advertised_slash_root_is_the_recognized_builtin_set():
     }
 
 
+def _marked_rows(listing: OptionList) -> list[int]:
+    return [
+        index
+        for index, option in enumerate(listing.options)
+        if str(option.prompt).startswith("→")
+    ]
+
+
 @pytest.mark.tui_driven
 async def test_typed_command_palette_navigates_and_inserts_without_submitting(
     start_host: StartHost,
@@ -82,21 +90,16 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 await pilot.press("ctrl+1")
                 await pilot.pause()
                 assert popup.display is True
-                assert popup.styles.border_left[0] == "solid"
                 assert popup.styles.background.ansi == -1
-                assert (
-                    listing.get_component_styles(
-                        "option-list--option-highlighted"
-                    ).text_style.reverse
-                    is True
-                )
                 assert listing.highlighted == 0
+                assert _marked_rows(listing) == [0]
                 assert popup.selected_insertion() == "/save"
                 assert listing.option_count == len(SLASH_COMMAND_COMPLETIONS)
 
                 for _ in range(len(SLASH_COMMAND_COMPLETIONS) - 1):
                     popup.move_highlight(1)
                 assert popup.selected_insertion() == "/agent delete"
+                assert _marked_rows(listing) == [len(SLASH_COMMAND_COMPLETIONS) - 1]
                 assert listing.scroll_offset.y > 0
                 for _ in range(len(SLASH_COMMAND_COMPLETIONS) - 1):
                     popup.move_highlight(-1)
@@ -140,7 +143,7 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 assert popup.display is True
                 assert composer.region.height >= 3
                 assert listing.region.height >= 1
-                assert popup.region.y < composer.region.y
+                assert popup.region.y >= composer.region.bottom
                 app.exit(0)
             finally:
                 app.exit(0)
@@ -369,12 +372,3 @@ async def test_multi_selection_shows_literal_marks_and_continue_button():
         assert await pilot.click(button) is True
         await pilot.pause()
     assert app.return_value == ("core",)
-
-
-def test_menu_groups_label_every_row():
-    from daita.tui.commands import COMMAND_GROUPS, completion_group
-
-    for group, commands in COMMAND_GROUPS:
-        assert all(completion_group(display) == group for _i, display, _d in commands)
-    assert completion_group("@sales") == "Source"
-    assert completion_group("/weekly-report") == "Skill"
