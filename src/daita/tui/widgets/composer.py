@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events
 from textual.message import Message
@@ -9,7 +12,6 @@ from textual.reactive import reactive
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from ..commands import completion_group
 from ..models import MAX_COMPOSER_CHARACTERS
 from ..sanitization import sanitize_terminal_text
 
@@ -32,12 +34,13 @@ class Composer(TextArea):
     ]
 
     can_focus = True
+    # The class closes the gap between the composer and the menu below it.
+    completion_active = reactive(False, toggle_class="-completing")
 
     def __init__(self) -> None:
         super().__init__("", id="composer", language=None)
         self.compact = True
         self._escape_armed = False
-        self.completion_active = False
         self.disabled_reason = ""
 
     def on_mount(self) -> None:
@@ -153,70 +156,93 @@ class ComposerCompletionMoved(Message):
         self.delta = -1 if delta < 0 else 1
 
 
+def _completion_row(shown: str, description: str) -> tuple[str, str]:
+    """Split one completion into its name and its description, safe to display."""
+
+    if shown.startswith("/"):
+        # An argument hint reads as part of the description, not of the name.
+        name, *hint = re.split(r" (?=[<\[])", shown, maxsplit=1)
+        shown, description = name, " — ".join((*hint, description))
+    return (
+        sanitize_terminal_text(
+            shown, maximum=160, preserve_lines=False, fallback="command"
+        ),
+        sanitize_terminal_text(
+            description, maximum=320, preserve_lines=False, fallback=""
+        ),
+    )
+
+
 class CompletionPopup(Static):
     """Contextual slash, skill, and source completions."""
 
     MAX_MATCHES = 100
+    # Matches the list's max-height in daita.tcss.
+    VISIBLE_ROWS = 5
+    MAX_NAME_WIDTH = 32
 
     matches: reactive[tuple[tuple[str, str, str], ...]] = reactive(())
 
     def compose(self):
-        yield Static(
-            "Up/Down choose  ·  Tab/Enter insert  ·  Esc close",
-            id="completion-title",
-            markup=False,
-        )
         yield OptionList(id="completion-list")
+        yield Static(id="completion-count", markup=False)
 
     def update_matches(self, matches: tuple[tuple[str, str, str], ...]) -> None:
         listing = self.query_one(OptionList)
         listing.clear_options()
         self.matches = matches[: self.MAX_MATCHES]
-        previous_group = None
-        for index, (_insertion, shown, description) in enumerate(self.matches):
-            group = completion_group(shown)
-            # Name each group once, on its first row.
-            label = Text(
-                (group if group != previous_group else "").upper().ljust(8),
-                style="bold",
-            )
-            previous_group = group
-            label.append(
-                sanitize_terminal_text(
-                    shown,
-                    maximum=160,
-                    preserve_lines=False,
-                    fallback="command",
-                ),
-                style="bold",
-            )
-            label.append("  ")
-            label.append(
-                sanitize_terminal_text(
-                    description,
-                    maximum=320,
-                    preserve_lines=False,
-                    fallback="",
-                ),
-                style="dim",
-            )
-            listing.add_option(Option(label, id=f"completion-{index}"))
-        listing.highlighted = 0 if self.matches else None
+        self._rows = [_completion_row(*match[1:]) for match in self.matches]
+        self._name_width = min(
+            self.MAX_NAME_WIDTH,
+            max((cell_len(name) for name, _description in self._rows), default=0),
+        )
+        listing.add_options(
+            Option(self._row_label(index), id=f"completion-{index}")
+            for index in range(len(self.matches))
+        )
+        self.query_one("#completion-count").display = (
+            len(self.matches) > self.VISIBLE_ROWS
+        )
         self.display = bool(self.matches)
+        if self.matches:
+            self._highlight(0)
 
     def dismiss(self) -> None:
         self.update_matches(())
 
     def move_highlight(self, delta: int) -> None:
+        if self.matches:
+            current = self.query_one(OptionList).highlighted or 0
+            self._highlight((current + delta) % len(self.matches))
+
+    def _highlight(self, index: int) -> None:
         listing = self.query_one(OptionList)
-        if not self.matches:
-            return
-        current = listing.highlighted
-        if current is None:
-            listing.highlighted = 0
-            return
-        listing.highlighted = (current + delta) % len(self.matches)
-        listing.scroll_to_highlight()
+        previous = listing.highlighted
+        if previous is not None:
+            listing.replace_option_prompt_at_index(previous, self._row_label(previous))
+        listing.replace_option_prompt_at_index(
+            index, self._row_label(index, selected=True)
+        )
+        listing.highlighted = index
+        # Keep the selection mid-list, so the rows move and the marker stays put.
+        listing.scroll_to(
+            y=index - listing.size.height // 2, animate=False, immediate=True
+        )
+        self.query_one("#completion-count", Static).update(
+            f"  ({index + 1}/{len(self.matches)})"
+        )
+
+    def _row_label(self, index: int, *, selected: bool = False) -> Text:
+        name, description = self._rows[index]
+        column = Text(name)
+        column.truncate(self._name_width, overflow="ellipsis", pad=True)
+        return Text.assemble(
+            "→ " if selected else "  ",
+            column,
+            "  ",
+            (description, "" if selected else "dim"),
+            style="bold" if selected else "",
+        )
 
     def insertion_at(self, index: int) -> str | None:
         if not 0 <= index < len(self.matches):

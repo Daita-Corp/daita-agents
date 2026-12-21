@@ -14,7 +14,7 @@ SKILL_DESCRIPTION_PLACEHOLDER = "Describe when the agent should use this skill."
 SKILL_INSTRUCTIONS_PLACEHOLDER = "Write the reusable procedure here."
 
 # Advertised commands in menu order, grouped by what the user is doing.
-# Each group's commands stay together so the popup can label the group once.
+# The help screen shows each group under its own heading.
 COMMAND_GROUPS = (
     (
         "Answer",
@@ -108,25 +108,12 @@ COMMAND_GROUPS = (
 SLASH_COMMAND_COMPLETIONS = tuple(
     command for _group, commands in COMMAND_GROUPS for command in commands
 )
-_COMMAND_GROUP_BY_DISPLAY = {
-    display: group
-    for group, commands in COMMAND_GROUPS
-    for _insertion, display, _description in commands
-}
 # Answer actions offered under each completed answer, in display order.
 NEXT_STEPS = (
     ("/save", "Save as document"),
     ("/schedule", "Run on a schedule"),
     ("/learn", "Teach this"),
 )
-
-
-def completion_group(display: str) -> str:
-    """Name the menu group of one completion row."""
-
-    if display.startswith("@"):
-        return "Source"
-    return _COMMAND_GROUP_BY_DISPLAY.get(display, "Skill")
 
 
 UNADVERTISED_SOURCE_COMMANDS = frozenset(

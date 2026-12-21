@@ -144,8 +144,8 @@ class ChatScreen(Screen[None]):
                         )
                 yield ActivityBar()
                 yield NoticeBar()
-                yield CompletionPopup(id="completions")
                 yield Composer()
+                yield CompletionPopup(id="completions")
             yield Footer(show_command_palette=False, compact=True)
 
     @property
