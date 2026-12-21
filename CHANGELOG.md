@@ -15,6 +15,9 @@
   it. A short window hides the card until it is taller.
 - **Approval cards are smaller.** A card is as tall as what it shows, with one
   line of keys, `y approve once  n deny`, instead of boxed buttons.
+- **The `/` and `@` menu is lighter.** It opens under the message box as a plain
+  list of five rows, with an arrow on the selected one and a counter for the rest.
+  The border, key hints and group labels are gone; Help still groups the commands.
 
 ## 1.3.10 (2026-12-21)
 

@@ -320,6 +320,10 @@ ChatScreen.-narrow #main-tabs Tab {
     border: heavy $border;
 }
 
+#composer.-completing {
+    margin-bottom: 0;
+}
+
 #transcript {
     height: 1fr;
     padding: 0 1;
@@ -376,29 +380,34 @@ ToolCard CollapsibleTitle:focus {
 
 #completions {
     height: auto;
-    max-height: 12;
-    border: solid $border;
+    margin-bottom: 1;
     display: none;
-}
-
-#completion-title {
-    height: 2;
-    padding: 0 1;
-    color: $text-muted;
-    border-bottom: solid $border;
-    text-style: bold;
 }
 
 #completion-list {
     height: auto;
-    max-height: 9;
-    padding: 0 1;
+    max-height: 5;
+    padding: 0;
     border: none;
+    scrollbar-size-vertical: 0;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
+#completion-list > .option-list--option,
+#completion-list > .option-list--option-highlighted {
+    padding: 0;
+}
+
+/* The arrow and bold text in the row mark the selection. */
 #completion-list > .option-list--option-highlighted {
     color: $foreground;
-    text-style: bold reverse;
+    text-style: none;
+}
+
+#completion-count {
+    height: 1;
+    text-style: dim;
 }
 
 ModalScreen {
