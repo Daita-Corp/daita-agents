@@ -340,7 +340,11 @@ an `ApprovalHandler`. In the host that handler opens an interaction
 (`host/interactions.py`) any connected client can answer, and a desktop
 notification goes out when nobody watches. Scheduled and job runs ask the same
 way; the `ApprovalRequest.requester` names the routine or job so the card can
-say what asked, while the notification text never carries titles or data. A
+say what asked, while the notification text never carries titles or data. In the
+TUI a card with a requester never takes focus while the person may be typing: it
+takes the keyboard only once the message box is empty and has not changed for
+`KEYS_AFTER_SECONDS`, `F2` or a click answers it sooner, `Esc` puts it aside
+without answering or dismissing it, and the chat's own card goes first. A
 denial is an ordinary tool result the model continues from. An interaction
 that expires (24 hours) or is dismissed interrupts the run: a routine
 occurrence then finishes as failed, and a job waits; both show as *Needs you*

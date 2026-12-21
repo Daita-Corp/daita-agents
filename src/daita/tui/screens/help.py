@@ -24,6 +24,7 @@ _KEYS = (
     ("Ctrl-O", "Show or hide the steps behind answers"),
     ("Ctrl-C", "Copy selection, or cancel the run"),
     ("Ctrl-1…4", "Chat, Sources, Work, Artifacts"),
+    ("F2", "Answer an approval you put aside or that waits on your draft"),
     ("F6", "Move focus to the tabs"),
     ("PgUp/PgDn", "Scroll; Ctrl-Home start, Ctrl-End latest"),
     ("Work tab", "Arrows move, Enter opens, d dismisses a result"),

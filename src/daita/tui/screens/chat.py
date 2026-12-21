@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -16,8 +17,8 @@ from textual.widgets import Button, Footer, OptionList, Static, Tab, Tabs, TextA
 from daita import ApprovalDecision, ApprovalRequest, SecretApproval
 
 from ..commands import NEXT_STEPS
-from ..models import TranscriptBlock
-from ..widgets.approval import ApprovalPanel
+from ..models import MIN_APPROVAL_ROWS, TranscriptBlock
+from ..widgets.approval import KEYS_AFTER_SECONDS, ApprovalPanel
 from ..widgets.command_center import (
     CommandCenterNavigate,
     CommandSections,
@@ -95,6 +96,7 @@ class ChatScreen(Screen[None]):
         Binding("ctrl+4", "section('artifacts')", show=False, priority=True),
         Binding("f6", "focus_tabs", "Tabs", priority=True),
         Binding("f1", "help", "Help", priority=True),
+        Binding("f2", "review_approval", "Review approval", priority=True),
         Binding("escape", "focus_conversation", "Chat", show=False),
         Binding("ctrl+o", "toggle_tools", "Steps", priority=True),
         Binding("ctrl+end", "follow", "Latest", priority=True),
@@ -108,6 +110,7 @@ class ChatScreen(Screen[None]):
         super().__init__()
         self._accepted_completion_text: str | None = None
         self.section = "chat"
+        self._typed_at = 0.0
 
     def compose(self) -> ComposeResult:
         with Vertical(id="chat"):
@@ -151,17 +154,18 @@ class ChatScreen(Screen[None]):
     @property
     def active_bindings(self) -> dict[str, ActiveBinding]:
         # Retain every shortcut while showing only the current task's hints.
+        # F2 is bound only while a routine's or job's card waits.
         bindings = super().active_bindings
         leading = (
             ("y", "n", "escape")
             if "y" in bindings
             else (
-                ("enter", "ctrl+o", "f6", "f1")
+                ("f2", "enter", "ctrl+o", "f6", "f1")
                 if self.section == "chat"
                 else (
-                    ("enter", "d", "escape", "f1")
+                    ("f2", "enter", "d", "escape", "f1")
                     if self.section == "work"
-                    else ("enter", "escape", "f1")
+                    else ("f2", "enter", "escape", "f1")
                 )
             )
         )
@@ -181,10 +185,13 @@ class ChatScreen(Screen[None]):
     def on_resize(self) -> None:
         if self.is_mounted:
             self._apply_layout()
+            self.query_one(ApprovalPanel).fit_window()
 
     def on_screen_resume(self) -> None:
         # Resume follows mount, on first show and after every dialog closes.
         self.daita_app.chat_resumed.set()
+        self.query_one(ApprovalPanel).fit_window()  # resized behind a dialog
+        self._offer_card()
 
     def _apply_layout(self) -> None:
         self.set_class(self.app.size.width < 80, "-narrow")
@@ -200,7 +207,7 @@ class ChatScreen(Screen[None]):
         self.action_section((event.tab.id or "tab-chat").removeprefix("tab-"))
 
     def action_section(self, section: str) -> None:
-        if self.query_one(ApprovalPanel).active:
+        if self.query_one(ApprovalPanel).blocking:
             self.query_one(Tabs).active = "tab-chat"
             self.action_focus_conversation()
             return
@@ -222,6 +229,8 @@ class ChatScreen(Screen[None]):
             sections.current = f"section-{section}"
             self.dismiss_completions()
         self.query_one(Composer).display = is_chat
+        if is_chat:
+            self._offer_card()
         if is_chat and self.composer().text:
             self.run_worker(self._refresh_completions(), name="completion-refresh")
         if not self.query_one(Tabs).has_focus:
@@ -237,13 +246,13 @@ class ChatScreen(Screen[None]):
             self.query_one(f"#command-{self.section}", OptionList).focus()
 
     def action_focus_tabs(self) -> None:
-        if self.query_one(ApprovalPanel).active:
+        if self.query_one(ApprovalPanel).blocking:
             self.action_focus_conversation()
         else:
             self.query_one(Tabs).focus()
 
     def action_help(self) -> None:
-        if self.query_one(ApprovalPanel).active:
+        if self.query_one(ApprovalPanel).blocking:
             self.action_focus_conversation()
             return
         self.app.push_screen(HelpScreen())
@@ -252,15 +261,41 @@ class ChatScreen(Screen[None]):
         if self.section != "chat":
             self._show_section("chat")
         panel = self.query_one(ApprovalPanel)
-        if panel.active:
-            target = (
-                "#approval-inline-no"
-                if panel.query_one("#approval-inline-no").display
-                else "#approval-inline-close"
-            )
-            panel.query_one(target, Button).focus()
+        if panel.blocking:
+            panel.review()
         else:
             self.query_one(Composer).focus()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "review_approval":
+            return any(panel.background for panel in self.query(ApprovalPanel))
+        return super().check_action(action, parameters)
+
+    def action_review_approval(self) -> None:
+        if self.section != "chat":
+            self._show_section("chat")
+        if not self.query_one(ApprovalPanel).review():
+            self.notify("Make this window taller to review the approval.")
+
+    def _offer_card(self) -> None:
+        """Check, once typing pauses, whether a waiting card may take the keys."""
+
+        if self.query_one(ApprovalPanel).background:
+            self.set_timer(KEYS_AFTER_SECONDS, self._take_card)
+
+    def _take_card(self) -> None:
+        panel = self.query_one(ApprovalPanel)
+        composer = self.query_one(Composer)
+        if (
+            panel.background
+            and not panel.put_aside
+            and not panel.has_focus_within
+            and self.section == "chat"
+            and self.app.screen is self
+            and not composer.text
+            and time.monotonic() - self._typed_at >= KEYS_AFTER_SECONDS
+        ):
+            panel.review()
 
     def show_next_steps(self, visible: bool) -> None:
         self.query_one("#next-steps").display = visible
@@ -279,7 +314,7 @@ class ChatScreen(Screen[None]):
 
     def on_command_center_navigate(self, event: CommandCenterNavigate) -> None:
         event.stop()
-        if self.query_one(ApprovalPanel).active:
+        if self.query_one(ApprovalPanel).blocking:
             self.action_focus_conversation()
             return
         self.run_worker(
@@ -295,7 +330,7 @@ class ChatScreen(Screen[None]):
         self, event: WorkBoardView.DismissRequested
     ) -> None:
         event.stop()
-        if self.query_one(ApprovalPanel).active:
+        if self.query_one(ApprovalPanel).blocking:
             self.action_focus_conversation()
             return
         self.run_worker(
@@ -307,10 +342,12 @@ class ChatScreen(Screen[None]):
 
     async def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area is self.query_one(Composer):
+            self._typed_at = time.monotonic()
+            self._offer_card()
             await self._refresh_completions()
 
     async def _refresh_completions(self) -> None:
-        if self.section != "chat" or self.query_one(ApprovalPanel).active:
+        if self.section != "chat" or self.query_one(ApprovalPanel).blocking:
             return
         composer = self.query_one(Composer)
         prefix = composer.text
@@ -323,7 +360,7 @@ class ChatScreen(Screen[None]):
         if (
             composer.text != prefix
             or self.section != "chat"
-            or self.query_one(ApprovalPanel).active
+            or self.query_one(ApprovalPanel).blocking
         ):
             return
         popup = self.query_one(CompletionPopup)
@@ -496,6 +533,8 @@ class ChatScreen(Screen[None]):
         self,
         request: ApprovalRequest,
     ) -> ApprovalDecision | SecretApproval | None:
+        if request.requester is not None:
+            return await self._request_background_approval(request)
         self._show_section("chat")
         self._show_conversation(True)
         tabs = self.query_one(Tabs)
@@ -509,6 +548,28 @@ class ChatScreen(Screen[None]):
             composer.disabled = was_disabled
             if not was_disabled:
                 self.action_focus_conversation()
+            self._offer_card()
+
+    async def _request_background_approval(
+        self, request: ApprovalRequest
+    ) -> ApprovalDecision | SecretApproval | None:
+        """Show a routine's or job's card without taking the keyboard."""
+
+        panel = self.query_one(ApprovalPanel)
+        self._show_conversation(True)
+        if self.section != "chat" or self.app.size.height < MIN_APPROVAL_ROWS:
+            self.notify("A routine or job needs your approval in Chat.")
+        self.call_after_refresh(self.refresh_bindings)
+        self.call_later(self._offer_card)  # once the card below is open
+        try:
+            return await panel.request(request)
+        finally:
+            self.refresh_bindings()
+            # Answering disables the focused button, which can leave no focus.
+            if self.section == "chat" and (
+                self.focused is None or panel.has_focus_within
+            ):
+                self.query_one(Composer).focus()
 
     def _show_conversation(self, has_blocks: bool) -> None:
         self.query_one("#welcome-region", Vertical).display = not has_blocks
@@ -516,15 +577,22 @@ class ChatScreen(Screen[None]):
         self.query_one(TranscriptView).display = has_blocks
 
     def set_submitting(self, submitting: bool) -> None:
-        if self.query_one(ApprovalPanel).active and not submitting:
+        if self.query_one(ApprovalPanel).blocking and not submitting:
             return
         if submitting:
             self.dismiss_completions()
         composer = self.query_one(Composer)
         was_disabled = composer.disabled
         composer.set_submitting(submitting)
-        if not submitting and was_disabled and self.section == "chat":
+        if (
+            not submitting
+            and was_disabled
+            and self.section == "chat"
+            and not self.query_one(ApprovalPanel).has_focus_within
+        ):
             self.action_focus_conversation()
+        if not submitting:
+            self._offer_card()
 
     def composer(self) -> Composer:
         return self.query_one(Composer)

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Typing no longer answers a routine's or job's approval card.** The card took
+  the keyboard as it opened, so the next `y` or `n` in a message you were writing
+  approved or denied the write. Now it takes the keyboard only once your message
+  box is empty and you have stopped typing for half a second; until then your
+  keys stay in your message, and `F2` or a click answers it sooner. A card from
+  your own chat is shown first.
+- **`Esc` no longer ends a routine's or job's request.** Pressing it, or having a
+  window under 15 rows, dismissed the request in every window and interrupted the
+  run. `Esc` now puts the card aside: you are back in your message, the request
+  stays open until it is answered or its 10 minutes run out, and `F2` returns to
+  it. A short window hides the card until it is taller.
+- **Approval cards are smaller.** A card is as tall as what it shows, with one
+  line of keys, `y approve once  n deny`, instead of boxed buttons.
 - **The `/` and `@` menu is lighter.** It opens under the message box as a plain
   list of five rows, with an arrow on the selected one and a counter for the rest.
   The border, key hints and group labels are gone; Help still groups the commands.
