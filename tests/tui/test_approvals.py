@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from textual.widgets import Input
 
 from daita import SecretApproval
+from daita.tui.widgets.approval import KEYS_AFTER_SECONDS
 from tests.tui._support import (
     CAPABILITY_LABELS,
     App,
@@ -282,3 +285,167 @@ async def test_approval_that_needs_a_key_takes_it_privately():
         assert field.display is False
         await pilot.press("y")
         assert await plain is ApprovalDecision.APPROVE
+
+
+def _background_request(title: str = "Nightly load") -> ApprovalRequest:
+    return ApprovalRequest(
+        run_id="run-routine",
+        call_id="call-routine",
+        tool_name="data_write",
+        capability_id="data.write",
+        arguments=FrozenJsonObject.from_mapping({"name": "safe"}),
+        reason="update one row",
+        requester=title,
+    )
+
+
+# Long enough for a background card to take the keyboard of an idle chat.
+_SETTLED = KEYS_AFTER_SECONDS + 0.3
+
+
+@pytest.mark.tui_driven
+async def test_a_background_card_takes_the_keyboard_only_when_nobody_is_typing():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        panel, composer = chat.query_one(ApprovalPanel), chat.query_one(Composer)
+        await pilot.press(*"what ran ")
+        answer = asyncio.create_task(app.handle_approval(_background_request()))
+        await pilot.pause()
+        assert panel.display is True
+        await pilot.press(*"yesterday now")
+        await pilot.pause(_SETTLED)
+        # A draft keeps the keyboard, however long the card waits.
+        assert composer.text == "what ran yesterday now"
+        assert chat.focused is composer
+        assert not answer.done()
+
+        # Sending disables the message box; that must not hand keys to the card.
+        chat.set_submitting(True)
+        composer.clear()
+        await pilot.pause()
+        await pilot.press("y")
+        assert not answer.done()
+        chat.set_submitting(False)
+        await pilot.pause()
+
+        # With nothing typed, the card takes the keyboard and y answers it.
+        await pilot.pause(_SETTLED)
+        assert panel.has_focus_within
+        await pilot.press("y")
+        await pilot.pause()
+        assert await answer is ApprovalDecision.APPROVE
+        assert panel.display is False
+        assert chat.focused is composer
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_keys_typed_as_a_card_opens_stay_in_the_message():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        composer = chat.query_one(Composer)
+        answer = asyncio.create_task(app.handle_approval(_background_request()))
+        await pilot.pause()
+        await pilot.press(*"yes")
+        await pilot.pause(_SETTLED)
+        assert composer.text == "yes"
+        assert not answer.done()
+
+        # Clearing the draft lets the card take the keyboard.
+        composer.clear()
+        await pilot.pause(_SETTLED)
+        await pilot.press("n")
+        await pilot.pause()
+        assert await answer is ApprovalDecision.DENY
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_escape_and_a_small_window_leave_a_background_request_open():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        panel, composer = chat.query_one(ApprovalPanel), chat.query_one(Composer)
+        answer = asyncio.create_task(app.handle_approval(_background_request()))
+        await pilot.pause(_SETTLED)
+        assert panel.has_focus_within
+
+        # Put aside, the card stays open and stops taking the keyboard.
+        await pilot.press("escape")
+        await pilot.pause(_SETTLED)
+        assert not answer.done()
+        assert panel.display is True
+        assert chat.focused is composer
+        await pilot.press("y")
+        assert composer.text == "y"
+        composer.clear()
+
+        # Too short to read the change: the card hides, and comes back.
+        await pilot.resize_terminal(100, 12)
+        await pilot.pause()
+        assert panel.display is False
+        await pilot.press("f2", "y")
+        await pilot.pause()
+        assert not answer.done()
+        assert composer.text == "y"
+        composer.clear()
+        await pilot.resize_terminal(100, 32)
+        await pilot.pause()
+        assert panel.display is True
+
+        await pilot.press("f2", "n")
+        await pilot.pause()
+        assert await answer is ApprovalDecision.DENY
+
+        # Nobody can approve what cannot be shown, so closing that card ends it.
+        unreviewable = replace(
+            _background_request(),
+            arguments=FrozenJsonObject.from_mapping({"password": "hidden-secret"}),
+        )
+        closed = asyncio.create_task(app.handle_approval(unreviewable))
+        await pilot.pause(_SETTLED)
+        await pilot.press("enter")
+        await pilot.pause()
+        with pytest.raises(asyncio.CancelledError):
+            await closed
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_a_background_card_gives_way_to_the_chats_own_card():
+    own = replace(_background_request(), run_id="run-chat", requester=None)
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        chat.action_section("work")
+        await pilot.pause()
+        panel = chat.query_one(ApprovalPanel)
+        background = asyncio.create_task(app.handle_approval(_background_request()))
+        await pilot.pause(_SETTLED)
+        # Another tab keeps the keyboard; the card waits in Chat.
+        assert chat.section == "work"
+        assert not panel.has_focus_within
+
+        mine = asyncio.create_task(app.handle_approval(own))
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        assert await mine is ApprovalDecision.DENY
+        assert not background.done()
+
+        # Back in an idle Chat, the routine's card takes the keyboard.
+        await pilot.pause(_SETTLED)
+        assert panel.display is True and panel.has_focus_within
+        await pilot.press("y")
+        await pilot.pause()
+        assert await background is ApprovalDecision.APPROVE
+        app.exit(0)

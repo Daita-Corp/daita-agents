@@ -96,7 +96,9 @@ the last 24 hours). Its tab counts the items that need you. On the board, the
 arrow keys move between and within columns, `Enter` opens a card, and `d` dismisses
 a result. Opening a card shows its existing detail screen; closing it returns to
 your chat draft. `F1` shows the full controls.
-Approvals bring Chat into focus and stay above the composer until resolved.
+An approval your chat needs brings Chat into focus and stays above the composer
+until resolved. One a routine or job needs appears there too, but waits until you
+stop typing and your message box is empty; `F2` answers it sooner.
 
 ## Authority stays explicit
 

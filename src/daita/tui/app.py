@@ -39,6 +39,7 @@ from .commands import (
 from .controller import PresentationController, summarize_sources
 from .models import (
     MAX_COMPOSER_CHARACTERS,
+    MIN_APPROVAL_ROWS,
     MIN_READY_ROWS,
     MIN_USABLE_COLUMNS,
     PickerOption,
@@ -246,20 +247,30 @@ class DaitaApp(App[int]):
     async def handle_approval(
         self, request: ApprovalRequest
     ) -> ApprovalDecision | SecretApproval:
-        if self._shutting_down:
-            raise asyncio.CancelledError
-        async with self._approval_lock:
-            # A question opened before the chat (or behind a dialog) waits for it;
-            # another window may answer meanwhile, which cancels this wait.
-            while (screen := self.chat()) is None or not screen.is_mounted:
-                self.chat_resumed.clear()
-                await self.chat_resumed.wait()
-            if self.size.height < 15:
-                raise RuntimeError("terminal is too small to review this change")
-            decision = await screen.request_approval(request)
-        if decision is None:
-            raise asyncio.CancelledError
-        return decision
+        background = request.requester is not None
+        if not background:
+            # This chat's own run goes before a waiting routine or job card,
+            # unless the person is reading that card now.
+            for open_screen in self.screen_stack:
+                for panel in open_screen.query(ApprovalPanel):
+                    if panel.background and not panel.has_focus_within:
+                        panel.give_way()
+        while not self._shutting_down:
+            async with self._approval_lock:
+                # A question opened before the chat (or behind a dialog) waits for
+                # it; another window may answer meanwhile, which cancels this wait.
+                while (screen := self.chat()) is None or not screen.is_mounted:
+                    self.chat_resumed.clear()
+                    await self.chat_resumed.wait()
+                if not background and self.size.height < MIN_APPROVAL_ROWS:
+                    raise RuntimeError("terminal is too small to review this change")
+                decision = await screen.request_approval(request)
+            if decision is not None:
+                return decision
+            if not background:
+                break
+            # Put aside, not answered: queue again behind any other open card.
+        raise asyncio.CancelledError
 
     async def _bootstrap(self) -> None:
         try:
@@ -778,7 +789,7 @@ class DaitaApp(App[int]):
         if (
             chat is None
             or self.controller.agent is None
-            or chat.query_one(ApprovalPanel).active
+            or chat.query_one(ApprovalPanel).blocking
             or (self._run_task is not None and not self._run_task.done())
         ):
             return
@@ -809,7 +820,7 @@ class DaitaApp(App[int]):
         if (
             chat is None
             or self.controller.agent is None
-            or chat.query_one(ApprovalPanel).active
+            or chat.query_one(ApprovalPanel).blocking
         ):
             return
         try:
