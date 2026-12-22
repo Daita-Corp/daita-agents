@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.3.11 (2026-12-21)
+
+Home revision unchanged (4). No home is migrated, and stored records keep
+their format.
 
 - **Typing no longer answers a routine's or job's approval card.** The card took
   the keyboard as it opened, so the next `y` or `n` in a message you were writing
