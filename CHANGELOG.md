@@ -20,7 +20,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   3). The upgrade moves an agent's saved limits only where they still equal the old
   defaults; limits you changed are kept, and hold the raised ones down where they
   must not exceed them. A call that stays silent past the window still ends and is
-  retried, so a dead connection now takes up to 3 minutes to notice.
+  retried, so a dead connection now takes up to 3 minutes to notice. The limit on
+  the whole run still applies, and is 5 minutes in chat by default, so a chat ends
+  there even while a model call has time left.
 - **Python callers that shorten a model call must set the quiet windows too.**
   `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
   default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are
