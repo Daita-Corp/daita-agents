@@ -84,7 +84,7 @@ def _seed_revision_3_graph(home: Path, agent_id: str) -> str:
     terminal_at = GRAPH_NOW + timedelta(seconds=3)
     with sqlite3.connect(home / "state.db") as connection:
         undo_revision_4_schema(connection)
-        connection.execute("DELETE FROM agent_home_migrations WHERE revision = 4")
+        connection.execute("DELETE FROM agent_home_migrations WHERE revision > 3")
         jobs = {
             job_id: admit_graph(
                 connection, graph_admission(job_id=job_id, agent_id=agent_id)

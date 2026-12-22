@@ -26,6 +26,7 @@ from daita.routines.models import (
     IntervalSchedule,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
+    RoutineSkipKind,
     RoutineState,
     ScheduledRoutine,
     text_digest,
@@ -849,7 +850,7 @@ async def test_repeated_approval_refusals_pause_the_routine_as_needs_you(
     assert persisted.state is RoutineState.NEEDS_ATTENTION
 
 
-async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_logged(
+async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_recorded(
     tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
     clock = [NOW]
@@ -866,6 +867,11 @@ async def test_a_slot_due_while_the_previous_run_is_going_is_skipped_and_logged(
     assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
     assert persisted.next_due_at is not None and persisted.next_due_at > finished_at
     assert "skipped them" in caplog.text
+    assert (persisted.missed_slots, persisted.overlapped_slots) == (0, 2)
+    assert [(item.scheduled_for, item.kind) for item in persisted.recent_skips] == [
+        (NOW + timedelta(hours=2), RoutineSkipKind.OVERLAPPED),
+        (NOW + timedelta(hours=1), RoutineSkipKind.OVERLAPPED),
+    ]
 
 
 async def test_a_routine_waiting_for_a_slot_keeps_its_claim_and_holds_up_no_other(

@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+**Home revision 5.** Opening an agent upgrades its home from any earlier revision
+and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
+upgraded home; it says the home is newer and leaves it unchanged.
+
+- **A routine now records the scheduled times it skipped.** Times missed while the
+  host was down, and times that came while the previous run was still going, were
+  only logged. `routine_inspect`, `daita routines inspect` and the routine's page
+  now show how many there were and the latest 20 with their times. For 7 days
+  after the last one, the routine's card in `/work` and `daita host status` say so
+  too. The records start empty: times skipped before the upgrade are not in them.
+  After downtime the latest missed time still runs late, as before, and only the
+  older ones count as skipped.
+- **A model that thinks quietly is no longer cut off after 30 seconds.** A call may
+  now go 180 seconds without output (was 30, or 60 before the first output), one
+  attempt may take 15 minutes (was 2) and a call with its retries 20 minutes (was
+  3). The upgrade moves an agent's saved limits only where they still equal the old
+  defaults; limits you changed are kept, and hold the raised ones down where they
+  must not exceed them. A call that stays silent past the window still ends and is
+  retried, so a dead connection now takes up to 3 minutes to notice.
+- **Python callers that shorten a model call must set the quiet windows too.**
+  `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
+  default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are
+  180 and may not exceed the attempt. Set both to 90 or less.
+
 ## 1.3.11 (2026-12-21)
 
 Home revision unchanged (4). No home is migrated, and stored records keep

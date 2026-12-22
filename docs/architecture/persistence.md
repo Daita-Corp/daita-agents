@@ -9,8 +9,13 @@ Where durable state lives, how its format is versioned, and the release contract
 
 ## Current home revision
 
-The current agent-home format is **revision 4**, extending released revision 3
-with bounded foreground analytical evidence, retained artifact computation
+The current agent-home format is **revision 5**. It keeps revision 4's tables and
+adds each routine's skipped-slot counts and latest skipped slots to its stored
+record, and moves saved model call limits still at their old defaults to the new
+ones. Revision 5 is unreleased: later changes for the same release amend its
+migration instead of adding another.
+
+Revision 4 extended released revision 3 with bounded foreground analytical evidence, retained artifact computation
 provenance, agent-owned declared catalog links and per-resource catalog storage.
 Revision 4's migration converts each stored source snapshot into rows of
 `catalog_resources`, `catalog_relationships` and `catalog_search`, one state row
@@ -21,7 +26,7 @@ row also holds the keeper's saved progress (probe tokens, last probe, change and
 check times, missed count, last error code and `keep_current`); the keeper commits new
 tokens in the same transaction as the read they matched, so a pass cut short is read
 again, and it rewrites an unchanged state row at most every 10 minutes. Its interval,
-failure count and next due time are memory only. Released revisions 1 through 3 and their migrations remain immutable. Revision 4 is the
+failure count and next due time are memory only. Released revisions 1 through 4 and their migrations remain immutable. Revision 5 is the
 sole current runnable format; legacy decoders remain migration-only.
 
 ## State boundary, migrations and releases
@@ -56,7 +61,7 @@ database, persisted records, model configuration, memory, user profile, skills,
 artifacts, and other durable files that must change together. It is independent
 of the package version and Git tag.
 
-Production home revisions 1 through 3 are frozen. The registry is ordered and append-only;
+Production home revisions 1 through 4 are frozen. The registry is ordered and append-only;
 released migration IDs, checksums, implementations, target schemas, historical
 decoders, and golden fixtures never change. `CURRENT_HOME_REVISION` derives from
 the last registry entry. A format change appends one owner-local home migration

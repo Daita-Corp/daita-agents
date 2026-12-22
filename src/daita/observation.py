@@ -30,6 +30,8 @@ class SupervisorStatus:
     failure_code: str | None = None
     # Runs in progress, which closing the agent would cut off.
     active_runs: int = 0
+    # Routines that skipped a scheduled time within ROUTINE_SKIP_NOTICE_WINDOW.
+    skipped_routines: int = 0
 
 
 class AgentEventKind(str, Enum):

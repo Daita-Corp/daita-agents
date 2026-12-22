@@ -24,9 +24,13 @@ prices remain in `profiles.py` and `pricing.py`.
 
 One immutable `ModelCallPolicy` in `AgentConfig` and `ModelRequest` governs
 configured and conforming injected providers, both delivery modes, foreground,
-routines, job runs and validation. Defaults are 180 seconds
-per logical request, 120 per attempt, 60 to first substantive progress, 30 idle,
-15 counting, 5 connect, 120 read, 30 write, 5 pool and 5 cleanup. Every logical
+routines, job runs and validation. Defaults are 1,200 seconds
+per logical request, 900 per attempt, 180 to first substantive progress, 180 idle,
+15 counting, 5 connect, 180 read, 30 write, 5 pool and 5 cleanup. Reasoning models
+can work for minutes without streaming output, so the quiet windows are long; the
+read timeout must be at least the idle window, or the transport ends the call
+first. A policy that lowers the attempt below 180 seconds must also lower both
+quiet windows. Every logical
 request intersects its caller/run deadline before setup; retries retain that
 logical deadline and receive a fresh, narrower attempt deadline. Counting has
 its own phase cap (`call_policy.input_count_timeout_seconds`, at most 60).

@@ -138,6 +138,16 @@
         "definition": "Add bounded run-owned child, cell and native cleanup evidence; historical records never authorize computation. Native allocation retains an inherited exclusive closure guard and authenticated launch phases. Durable allocations retain named proof; standalone guards are anonymous. Generation reservations retain capacity for once-only measured or proved non-spawn recovery facts and proof disposal. Recovery appends exact-identity CAS facts without replacing original observations or terminal runs. Add an empty agent-owned declared catalog link table; link currency is computed, never stored. Catalog syncs record whether a bounded discovery was truncated; every historical sync was complete. Retire inactive learning candidates and their review stamps; approved knowledge is unaffected. Routines keep their title, prompt, schedule, named sources, counters and state; their frozen access, grants, routes, sensitivity, budgets, expiry, outcome, precheck, skills and provenance are dropped, and their runs ask before writes. Occurrences drop prechecks, reservations and their copy of the run's scope. MCP tool bindings drop unattended eligibility; every MCP action asks at the time. The task graph is replaced by one checklist-job record per job: finished jobs keep their accepted result, unfinished jobs fail with an upgrade message, result deliveries and receipts keep their job id, graph attention notices are dropped, and the graph tables go. Stored write scopes bind to table and column names, not catalog revisions: update stays update, upsert becomes insert and update, delete is never granted, conflict keys and identity columns go, and a scope whose table left the catalog is dropped. Each saved model route candidate gains a null reasoning effort, which keeps the provider's default. Each source's catalog snapshot becomes one row per resource, relationship and search entry plus a source state row; resource ids and revisions are unchanged, every resource counts as fully described, and the snapshot table goes. Each semantic note whose resource is still at the revision it was saved against gains the native types of the fields it names; other notes keep comparing revisions.",
         "migration_id": "0004_foreground_analysis_evidence",
         "revision": 4
+      },
+      {
+        "affected_paths": [
+          "state.db",
+          "config.json"
+        ],
+        "checksum": "0699d70f83eb831d4490a6cb8332ffa39953b753decbc17f718c1be3bfc7e8ae",
+        "definition": "Each routine gains a count of missed and of overlapped scheduled times and its latest skipped times, all starting empty: earlier skips were only logged. Each saved model call limit still at its old default moves to the new one; a changed limit is kept and caps the raised limits that must not exceed it.",
+        "migration_id": "0005_routine_skips_and_call_window",
+        "revision": 5
       }
     ],
     "sqlite_record_fields": {
@@ -875,6 +885,11 @@
         "created_at",
         "updated_at"
       ],
+      "RoutineSkippedSlot": [
+        "scheduled_for",
+        "kind",
+        "recorded_at"
+      ],
       "RunInput": [
         "id",
         "agent_id",
@@ -919,6 +934,9 @@
         "last_delivery_ids",
         "state",
         "revision",
+        "missed_slots",
+        "overlapped_slots",
+        "recent_skips",
         "created_at",
         "updated_at"
       ],
@@ -2444,8 +2462,8 @@
       }
     }
   },
-  "contract_sha256": "9bd1d06fabb3e19e2615d61bbf02d0ebbee5684e38cf3480ac1d657ac9d606bd",
-  "home_revision": 4,
+  "contract_sha256": "52a6e54ff8142c7e43237f65968d5e19af2abdfbb80f1a0dffcb5607875f774d",
+  "home_revision": 5,
   "minimum_supported_home_revision": 1,
   "snapshot_format": 1
 }

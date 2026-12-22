@@ -19,6 +19,7 @@ from .jobs.models import Job, JobState
 from .routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
     MAX_ROUTINE_ATTEMPTS,
+    ROUTINE_SKIP_NOTICE_WINDOW,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineState,
@@ -216,6 +217,17 @@ def _routine_card(routine: ScheduledRoutineSummary, now: datetime) -> WorkCard |
             summary = f"Needs attention after {failures} consecutive {noun}"
     else:
         return None
+    skipped = routine.missed_slots + routine.overlapped_slots
+    if (
+        routine.last_skip_recorded_at is not None
+        and now - routine.last_skip_recorded_at <= ROUTINE_SKIP_NOTICE_WINDOW
+    ):
+        noun = "time" if skipped == 1 else "times"
+        notice = (
+            f"{skipped} scheduled {noun} skipped so far "
+            f"({routine.missed_slots} missed, {routine.overlapped_slots} overlapped)"
+        )
+        summary = f"{summary} · {notice}" if summary else notice
     return WorkCard(
         kind=WorkKind.ROUTINE,
         id=routine.routine_id,

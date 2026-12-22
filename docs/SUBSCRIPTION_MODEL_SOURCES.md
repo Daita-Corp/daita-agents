@@ -178,10 +178,10 @@ reinterpret their precedence.
 ## Request lifetime
 
 All model routes use `AgentConfig.model_call_policy` (`daita.llm.ModelCallPolicy`).
-The defaults allow 180 seconds per logical model call, 120 per attempt, and
+The defaults allow 1,200 seconds per logical model call, 900 per attempt, and
 5 seconds for once-only cleanup. These ceilings also intersect the remaining
 run wall time. Codex counts recognized text, argument and reasoning deltas as
-progress, with 60 seconds to first progress and 30 seconds between progress.
+progress, with 180 seconds to first progress and 180 seconds between progress.
 The CLI subscriptions expose opaque output: Daita reports progress as
 unobservable and uses the fixed attempt deadline, not console activity.
 

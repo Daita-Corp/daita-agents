@@ -688,6 +688,16 @@ def routine_projection(item: ScheduledRoutine) -> dict[str, object]:
         "charged_tokens": item.charged_tokens,
         "charged_cost_usd": str(item.charged_cost_usd),
         "consecutive_failures": item.consecutive_failures,
+        "missed_slots": item.missed_slots,
+        "overlapped_slots": item.overlapped_slots,
+        "recent_skipped_slots": tuple(
+            {
+                "scheduled_for": skip.scheduled_for.isoformat(),
+                "kind": skip.kind.value,
+                "recorded_at": skip.recorded_at.isoformat(),
+            }
+            for skip in item.recent_skips
+        ),
     }
 
 

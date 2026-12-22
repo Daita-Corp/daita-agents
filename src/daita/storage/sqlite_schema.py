@@ -193,7 +193,7 @@ CREATE INDEX catalog_search_by_identity ON catalog_search(agent_id, identity_key
 RETIRE_SNAPSHOTS_SQL = """
 DROP TABLE snapshots;
 """
-CURRENT_DATABASE_SQL = (
+REVISION_4_DATABASE_SQL = (
     REVISION_3_DATABASE_SQL
     + ANALYSIS_EVIDENCE_SQL
     + CATALOG_LINKS_SQL
@@ -203,8 +203,11 @@ CURRENT_DATABASE_SQL = (
     + CATALOG_ENTRIES_SQL
     + RETIRE_SNAPSHOTS_SQL
 )
-SCHEMA_REVISION_4 = schema_from_sql(CURRENT_DATABASE_SQL)
-CURRENT_SCHEMA = SCHEMA_REVISION_4
+SCHEMA_REVISION_4 = schema_from_sql(REVISION_4_DATABASE_SQL)
+# Revision 5 changes stored records and config.json, not yet any table.
+CURRENT_DATABASE_SQL = REVISION_4_DATABASE_SQL
+SCHEMA_REVISION_5 = schema_from_sql(CURRENT_DATABASE_SQL)
+CURRENT_SCHEMA = SCHEMA_REVISION_5
 
 __all__ = [
     "ARTIFACT_REGISTRY_SQL",
@@ -216,8 +219,11 @@ __all__ = [
     "RETIRE_LEARNING_CANDIDATES_SQL",
     "RETIRE_SNAPSHOTS_SQL",
     "REVISION_2_DATABASE_SQL",
+    "REVISION_4_DATABASE_SQL",
     "SCHEMA_REVISION_2",
     "SCHEMA_REVISION_3",
+    "SCHEMA_REVISION_4",
+    "SCHEMA_REVISION_5",
     "SQLiteSchema",
     "require_healthy",
     "require_schema",

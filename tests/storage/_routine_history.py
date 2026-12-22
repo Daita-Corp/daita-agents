@@ -27,6 +27,8 @@ def released_routine(
     payload = json.loads(encode_scheduled_routine(routine))
     fields = payload["fields"]
     fields["allowed_source_ids"] = fields.pop("source_ids")
+    for name in ("missed_slots", "overlapped_slots", "recent_skips"):
+        del fields[name]
     fields.update(
         run_immediately=False,
         misfire_policy="latest_only",

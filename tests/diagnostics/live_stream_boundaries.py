@@ -72,7 +72,12 @@ ENDPOINTS = {
 }
 KEY_NAMES = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}
 LAYERS = ("http", "sdk", "adapter", "router")
-POLICY = ModelCallPolicy(max_request_seconds=90, max_attempt_seconds=90)
+POLICY = ModelCallPolicy(
+    max_request_seconds=90,
+    max_attempt_seconds=90,
+    first_progress_timeout_seconds=60,
+    progress_idle_timeout_seconds=30,
+)
 ISOLATED_RETRY = RetryPolicy(
     max_attempts_per_candidate=1, max_total_attempts=1, backoff_seconds=0
 )

@@ -208,10 +208,14 @@ time slot is due. Fixed code defaults, with no options:
 
 - delivery to the routine's conversation Inbox (a routine created outside a
   conversation delivers to its own conversation, the one its runs live in);
-- after downtime the latest missed slot runs once and older ones are skipped,
-  logged with their count (not stored); there is no backlog;
-- a slot that falls due while the previous run is still going is skipped and
-  logged the same way;
+- after downtime the latest missed slot runs once and older ones are skipped;
+  there is no backlog;
+- a slot that falls due while the previous run is still going is skipped;
+- skipped slots are stored on the routine's own row: `missed_slots` and
+  `overlapped_slots` count every one, `recent_skips` keeps the latest 20. The
+  claim writes missed slots and finalization writes overlapped ones, each in the
+  update that moves the routine past them, so a crash neither loses nor repeats a
+  count. `routine_projection`, the Work board and `background_status` read them;
 - each run has the agent's current model, its step, token and cost limits and
   the `ROUTINE` time limits in `run_modes.MODE_POLICIES`; the execution lease
   wait does not count against its time. A routine has no sensitivity ceiling of
