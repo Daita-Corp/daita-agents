@@ -163,8 +163,8 @@ administrator who has already subscribed the account.
 
 - Bedrock calls are billed by AWS to your account at Bedrock's rates.
 - **Daita does not know Bedrock prices.** It records the tokens each run uses,
-  but reports cost as unavailable. A run or routine with a dollar limit is
-  refused on a Bedrock model. Use token and step limits instead.
+  but reports cost as unavailable. A dollar limit does not apply to a run or
+  routine on a Bedrock model; its token and step limits bound it.
 - **To see what Bedrock cost you, use AWS Billing or Cost Explorer.** They show
   what AWS actually charged, including any negotiated rates. To see spend for
   one agent, give it an application inference profile with cost-allocation
@@ -187,7 +187,6 @@ administrator who has already subscribed the account.
 | This AWS identity cannot list Bedrock models | Allow `bedrock:ListFoundationModels` and `bedrock:ListInferenceProfiles`, or type a model ID. |
 | This AWS account cannot call this Bedrock model | Check `bedrock:InvokeModel` for the model, its AWS Marketplace subscription, and the account's model access. |
 | Bedrock base_url must name one AWS region | Type a region such as `us-east-1`, or an endpoint URL that contains the region. |
-| A run stops with `cost_limit_unpriced_route` | The run or routine has a dollar limit, which a Bedrock model can't honour. Remove the dollar limit and use token or step limits. |
 
 Daita never shows AWS error text, which can contain account IDs and ARNs. To
 see AWS's own message, run the same call with the AWS CLI, for example

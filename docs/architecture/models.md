@@ -73,7 +73,7 @@ with usage-based progress (`AttemptLifecycle.count_unavailable`). Claude caches 
 system prompt, tools and conversation tail; Nova caches only the system prompt,
 because it rejects a cache point after a tool result. Reasoning uses adaptive
 thinking with `output_config.effort` in `additionalModelRequestFields`. Bedrock
-usage is unpriced, so cost-limited requests are refused. AWS error text never
+usage is unpriced, so a dollar limit does not apply and the token limit bounds the run. AWS error text never
 leaves the adapter: failures become fixed messages, which keeps account IDs and ARNs
 out of transcripts. Text a model writes inside `<thinking>…</thinking>` (Nova v1 does
 so whenever tools are offered) is split from the answer, including mid-stream through

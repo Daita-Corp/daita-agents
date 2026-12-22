@@ -53,6 +53,7 @@ from ..llm.models import (
     usage_diagnostic,
 )
 from ..llm.pricing import (
+    UNPRICED_COST_CODES,
     CostEstimate,
     CostEstimateStatus,
     aggregate_cost_estimates,
@@ -607,8 +608,6 @@ class AgentLoop:
                 _run_route_provider_ids(self._model, run_route)
             ) <= set(scope.eligible_model_routes):
                 raise LoopPreparationError("model_route_outside_execution_scope")
-            if not self._cost_limit_allows_request(request, run_route, limits):
-                raise LoopPreparationError("cost_limit_unpriced_route")
         except LoopPreparationError:
             raise
         except ModelProviderError as error:
@@ -865,7 +864,11 @@ class AgentLoop:
                     request = replace(
                         request,
                         max_total_tokens=limits.max_total_tokens,
-                        max_estimated_cost_usd=limits.max_estimated_cost_usd,
+                        max_estimated_cost_usd=(
+                            limits.max_estimated_cost_usd
+                            if _cost_is_countable(usage)
+                            else None
+                        ),
                         deadline=deadline,
                         attempt_deadline=None,
                         call_policy=self._model_call_policy,
@@ -893,12 +896,16 @@ class AgentLoop:
                         "model_route_ineligible",
                         step - 1,
                     )
-                if not self._cost_limit_allows_request(request, run_route, limits):
-                    return await finish(
-                        LoopExitKind.FAILED,
-                        "cost_limit_unpriced_route",
-                        step - 1,
+                if (
+                    request.max_estimated_cost_usd is not None
+                    and not _provider_has_complete_run_pricing(
+                        self._model, run_route, request
                     )
+                ):
+                    # The route cannot price this call in advance. It runs under
+                    # the token limit, and its cost counts after the call when
+                    # the provider reports one.
+                    request = replace(request, max_estimated_cost_usd=None)
                 model_started = (
                     asyncio.get_running_loop().time()
                     if self._observer is not None
@@ -1734,20 +1741,6 @@ class AgentLoop:
             elapsed - session.approval_pauses.seconds() >= limits.max_wall_time_seconds
         )
 
-    def _cost_limit_allows_request(
-        self,
-        request: ModelRequest,
-        run_route: object | None,
-        limits: LoopLimits,
-    ) -> bool:
-        if limits.max_estimated_cost_usd is None:
-            return True
-        return _provider_has_complete_run_pricing(
-            self._model,
-            run_route,
-            request,
-        )
-
     def _usage_limit_reason(
         self,
         usage: ModelUsage,
@@ -1756,11 +1749,15 @@ class AgentLoop:
         cost_limit = limits.max_estimated_cost_usd
         if cost_limit is not None:
             estimate = usage.cost_estimate
-            if estimate.status is not CostEstimateStatus.COMPLETE:
-                return "cost_limit_unpriced_route"
-            assert estimate.amount_usd is not None
-            if estimate.amount_usd >= cost_limit:
+            if estimate.amount_usd is not None and estimate.amount_usd >= cost_limit:
                 return "cost_limit_reached"
+            # A route with no price is bounded by tokens alone; other unknown
+            # cost on a capped run cannot be counted, so the run stops.
+            if (
+                estimate.status is not CostEstimateStatus.COMPLETE
+                and estimate.code not in UNPRICED_COST_CODES
+            ):
+                return "cost_limit_unpriced_route"
         if usage.budget_tokens >= limits.max_total_tokens:
             return "token_limit_reached"
         return None
@@ -1825,6 +1822,14 @@ def _provider_supports_run_request(
         except Exception:
             return False
     return provider_supports_request_policy(provider, request)
+
+
+def _cost_is_countable(usage: ModelUsage) -> bool:
+    estimate = usage.cost_estimate
+    return (
+        estimate.status is CostEstimateStatus.COMPLETE
+        or estimate.code == "no_model_attempts"
+    )
 
 
 def _provider_has_complete_run_pricing(

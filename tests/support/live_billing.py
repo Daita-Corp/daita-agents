@@ -110,10 +110,10 @@ def live_model_id(model_id: str) -> str:
 
 
 def cost_cap(amount: Decimal, model_id: str = "") -> Decimal | None:
-    """Return the dollar cap, or none where the route refuses one.
+    """Return the dollar cap, or none where the route cannot price a call first.
 
-    Subscription routes are unpriced and Anthropic routes refuse a cap; their step
-    and token limits bound them instead.
+    Subscription and Anthropic routes have no price before a call; their step and
+    token limits bound them instead.
     """
 
     if subscription_billing() or model_id.startswith("anthropic:"):

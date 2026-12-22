@@ -18,6 +18,16 @@
 - **The `/` and `@` menu is lighter.** It opens under the message box as a plain
   list of five rows, with an arrow on the selected one and a counter for the rest.
   The border, key hints and group labels are gone; Help still groups the commands.
+- **A dollar limit no longer refuses models Daita has no prices for.** A run or
+  routine with a dollar limit failed with `cost_limit_unpriced_route` on Bedrock,
+  Claude Code, Codex, Grok Build, Fireworks, Ollama, OpenRouter and custom
+  endpoints without prices, and on Anthropic, which is priced only after each reply. Now such a
+  run goes ahead. Where the provider reports a cost after each reply (Anthropic,
+  OpenRouter), the run stops once it reaches the limit, so the last reply can take
+  it past. Otherwise the dollar limit does not apply and the run's token limit
+  bounds it; `daita run --max-cost-usd` says so in its `notice`, and a routine run
+  is charged its tokens and no dollars. The unused
+  `daita.llm.autonomous_request_is_admissible` is removed.
 
 ## 1.3.10 (2026-12-21)
 

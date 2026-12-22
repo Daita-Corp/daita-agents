@@ -28,7 +28,11 @@ were used keep its run-local handles. Code that reads call arguments uses the ex
 public `Agent.tool_evidence`), never per-reader re-resolution;
 `tests/architecture` enforces this.
 
-Outer step, wall-time, token, and estimated-cost limits bound the loop. A run's
+Outer step, wall-time, token, and estimated-cost limits bound the loop. A route
+that cannot price a call in advance gets no dollar limit on its requests; the
+loop counts the cost after each call when the provider reports one and stops at
+the limit, and otherwise the token limit bounds the run (`UNPRICED_COST_CODES`).
+A run's
 mode (`run_modes.RunMode`, from its stored origin) sets its time:
 chat and one-shot runs use the configured wall time; job and routine runs have
 a fixed total, end as `idle_timeout` when one model call or tool batch makes no

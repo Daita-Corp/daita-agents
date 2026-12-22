@@ -478,6 +478,8 @@ async def test_step_limit_ends_with_one_reply_without_tools():
     assert [call.id for call in tools.calls] == ["one"]
 
 
+# A route that prices calls only after they return still counts its cost.
+@pytest.mark.parametrize("complete_pricing", (True, False))
 @pytest.mark.parametrize("tool_response", (False, True))
 @pytest.mark.parametrize(
     ("tokens", "cost", "reason"),
@@ -488,7 +490,7 @@ async def test_step_limit_ends_with_one_reply_without_tools():
     ),
 )
 async def test_usage_exhaustion_precedes_tools_and_success(
-    tool_response, tokens, cost, reason
+    complete_pricing, tool_response, tokens, cost, reason
 ):
     calls = (ToolCall(id="one", name="lookup"), ToolCall(id="two", name="lookup"))
     provider = MockModelProvider(
@@ -510,7 +512,7 @@ async def test_usage_exhaustion_precedes_tools_and_success(
                 usage=ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0"))),
             ),
         ),
-        complete_pricing=True,
+        complete_pricing=complete_pricing,
     )
     tools = ScriptedTools({})
     transcripts = InMemoryTranscriptStore()
@@ -722,15 +724,33 @@ async def test_wall_limit_interrupts_a_hanging_model_call():
     assert result.reason == "wall_time_exhausted"
 
 
-async def test_cost_limit_rejects_unpriced_provider_before_generate():
+@pytest.mark.parametrize(
+    ("tokens", "kind", "reason"),
+    (
+        (10, LoopExitKind.COMPLETED, "completed"),
+        (150, LoopExitKind.FAILED, "token_limit_reached"),
+    ),
+)
+async def test_cost_limit_runs_an_unpriced_route_under_its_token_limit(
+    tokens, kind, reason
+):
     provider = MockModelProvider(
-        (ModelResponse(finish_reason=FinishReason.STOP, text="must not execute"),)
+        (
+            ModelResponse(
+                finish_reason=FinishReason.STOP,
+                text="answer",
+                usage=ModelUsage(
+                    input_tokens=tokens,
+                    cost_estimate=CostEstimate.unavailable("subscription_billing"),
+                ),
+            ),
+        )
     )
     loop = AgentLoop(
         model=provider,
         context_builder=TranscriptContext(),
         tools=ScriptedTools({}),
-        limits=LoopLimits(max_estimated_cost_usd=Decimal("1")),
+        limits=LoopLimits(max_total_tokens=100, max_estimated_cost_usd=Decimal("1")),
         clock=lambda: NOW,
     )
 
@@ -743,9 +763,12 @@ async def test_cost_limit_rejects_unpriced_provider_before_generate():
         )
     )
 
-    assert result.kind is LoopExitKind.FAILED
-    assert result.reason == "cost_limit_unpriced_route"
-    assert provider.requests == ()
+    assert (result.kind, result.reason) == (kind, reason)
+    assert result.final_text == "answer"
+    # The provider gets the token limit but no dollar limit it cannot count.
+    [request] = provider.requests
+    assert request.max_estimated_cost_usd is None
+    assert request.max_total_tokens == 100
     assert result.usage.cost_estimate.amount_usd is None
 
 
