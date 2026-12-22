@@ -660,6 +660,28 @@ async def test_a_dropped_stream_replays_the_missed_events_exactly_once(
 
 
 @pytest.mark.integration
+async def test_closing_as_an_event_arrives_logs_no_asyncio_error(
+    start_host: StartHost,
+) -> None:
+    harness = await start_host()
+    await harness.create_agent()
+    errors: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda _loop, context: errors.append(context)
+    )
+    # The event must reach the socket in the loop turn that closes the client, so
+    # close a few turns after each event to cover that one.
+    for turns in range(12):
+        agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
+        harness.host.bus.publish("sales", EventType.AGENT_EVENT, _delta(turns))
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        await agent.close()
+    await asyncio.sleep(0)
+    assert errors == []
+
+
+@pytest.mark.integration
 async def test_a_restarted_host_resets_the_stream_and_the_client_resyncs(
     start_host: StartHost,
 ) -> None:

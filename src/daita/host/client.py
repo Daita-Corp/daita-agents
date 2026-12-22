@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import socket
 import typing
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -152,6 +153,7 @@ class HostClient:
             timeout=httpx.Timeout(None, connect=5.0),
         )
         self._recovery = asyncio.Lock()
+        self._stream_socket: socket.socket | None = None
 
     async def request(
         self,
@@ -199,7 +201,23 @@ class HostClient:
         ) as response:
             if response.status_code >= 400:
                 raise error_from_envelope(json.loads(await response.aread()))
-            yield response.aiter_lines()
+            stream = response.extensions["network_stream"]
+            self._stream_socket = stream.get_extra_info("socket")
+            try:
+                yield response.aiter_lines()
+            finally:
+                self._stream_socket = None
+
+    def unwatch_lines(self) -> None:
+        """Stop waiting on the event stream's socket; call before cancelling its read.
+
+        anyio leaves the socket watched when a read is cancelled, so an event that
+        arrives at that moment makes asyncio print an InvalidStateError traceback.
+        """
+
+        watched = self._stream_socket
+        if watched is not None and watched.fileno() != -1:
+            asyncio.get_running_loop().remove_reader(watched)
 
     async def ensure_host(self) -> None:
         """Start the host, first draining one that runs another version (§10.5)."""
@@ -463,6 +481,7 @@ class RemoteAgent:
         tasks = [*self._handlers.values(), *self._tasks]
         if self._stream is not None:
             tasks.append(self._stream)
+            self._client.unwatch_lines()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

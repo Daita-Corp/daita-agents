@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **CLI commands no longer print a stray `InvalidStateError` traceback.**
+  `daita routines create`, `pause` and `resume` worked, but could print one as they
+  finished. Any client that closed just as the host sent it an event could too.
+
 ## 1.3.11 (2026-12-21)
 
 Home revision unchanged (4). No home is migrated, and stored records keep
