@@ -779,6 +779,11 @@ def _summary(routine: ScheduledRoutine) -> ScheduledRoutineSummary:
         revision=routine.revision,
         occurrence_count=routine.occurrence_count,
         consecutive_failures=routine.consecutive_failures,
+        missed_slots=routine.missed_slots,
+        overlapped_slots=routine.overlapped_slots,
+        last_skip_recorded_at=(
+            routine.recent_skips[0].recorded_at if routine.recent_skips else None
+        ),
     )
 
 

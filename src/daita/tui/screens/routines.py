@@ -381,6 +381,15 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
             f"{failure} · {len(item['delivery_ids'])} deliveries · "
             f"{len(item['effect_receipt_ids'])} effect receipts"
         )
+    skips = routine["recent_skipped_slots"]
+    assert isinstance(skips, tuple)
+    if skips:
+        lines += [
+            "",
+            f"Skipped times: {routine['missed_slots']} missed · "
+            f"{routine['overlapped_slots']} overlapped a run",
+            *(f"{item['scheduled_for']} · {item['kind']}" for item in skips),
+        ]
     lines.append("\nFull record shows exact bindings, receipt IDs and delivery IDs.")
     return sanitize_terminal_text(
         "\n".join(lines),

@@ -1998,6 +1998,13 @@ def _host_command(args: argparse.Namespace) -> int:
                 print(f"Agents open: {', '.join(status['agents']) or 'none'}")  # type: ignore[arg-type]
                 for item in status["stopped"]:  # type: ignore[attr-defined]
                     _print_stopped(item)
+                # A host still running an earlier release does not report these.
+                skipped = status.get("skipped_routines", {})
+                for name, count in skipped.items():  # type: ignore[attr-defined]
+                    print(
+                        f"Skipped scheduled times in the last 7 days: {name} "
+                        f"({count} {'routine' if count == 1 else 'routines'}); see /work"
+                    )
                 print(f"Socket: {status['socket']}")
         if not args.as_json:
             print(

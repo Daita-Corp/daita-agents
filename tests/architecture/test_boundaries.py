@@ -217,6 +217,7 @@ def test_cutover_removed_global_run_state_and_registered_only_revision_two():
         "REVISION_2",
         "REVISION_3",
         "REVISION_4",
+        "REVISION_5",
     )
     assert "jobs" in CURRENT_SCHEMA.tables
     assert "job_graphs" not in CURRENT_SCHEMA.tables
@@ -2275,6 +2276,7 @@ def test_agent_home_journal_and_codecs_have_one_append_only_storage_owner():
         "revision_0002_legacy_jobs.py",
         "revision_0003.py",
         "revision_0004.py",
+        "revision_0005.py",
     }
     assert _class_owners("SQLiteStateStore") == {"storage/sqlite.py"}
 

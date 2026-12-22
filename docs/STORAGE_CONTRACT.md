@@ -182,10 +182,10 @@ indexes, mapping its keys to the canonical ones, credentials and tenant
 security, taking the store out of service and holding the directory exclusively
 for the whole round trip, and keeping its own backup until the load commits.
 
-`tests/fixtures/state-upgrades/revision-3-to-4/` publishes the revision 3 to 4
-change as data: `before/state.sql` and `before/config.json` are a small home at
-revision 3, and `after/` holds the records and configuration the upgrade must
-produce. An adapter's test loads `before` into its store, runs its round trip and
+`tests/fixtures/state-upgrades/revision-3-to-4/` and `revision-4-to-5/` publish
+each change as data: `before/state.sql` and `before/config.json` are a small home at
+the older revision, and `after/` holds the records and configuration the upgrade
+must produce. An adapter's test loads `before` into its store, runs its round trip and
 compares the store's rows with `after/state.sql` loaded into SQLite;
 `tests/storage/test_state_directory_upgrade.py` does the same for the framework.
 
@@ -251,7 +251,8 @@ failures eligible for automatic replay.
 
 `Agent.background_status()` returns one payload-free `SupervisorStatus` each for
 `jobs` and `routines`, with `state`, `consecutive_failures`, a code-owned
-`failure_code` and `active_runs`, the runs in progress. Logs and status never include driver error messages or
+`failure_code`, `active_runs` (the runs in progress) and `skipped_routines` (the
+routines that recorded a missed or overlapped slot in the last 7 days). Logs and status never include driver error messages or
 connection details.
 
 | State | Meaning for a host |

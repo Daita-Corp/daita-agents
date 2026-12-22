@@ -253,6 +253,16 @@ class AgentRegistry:
                 )
         return tuple(found)
 
+    def skipped(self) -> dict[str, int]:
+        """Open agents whose routines recently skipped scheduled times, with how
+        many of their routines did."""
+
+        counts = {
+            name: sum(i.skipped_routines for i in entry.agent.background_status())
+            for name, entry in sorted(self._entries.items())
+        }
+        return {name: count for name, count in counts.items() if count}
+
     def _check(self, name: str, entry: _Entry, now: float) -> None:
         recovery = self._recoveries.get(name)
         failures = _failures(entry.agent)

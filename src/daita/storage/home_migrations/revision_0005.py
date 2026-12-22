@@ -1,0 +1,115 @@
+"""Add skipped-slot history to routines and move old model call limits to the new defaults."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from ..sqlite_schema import SCHEMA_REVISION_5
+from .models import HomeMigration
+
+# Literal copies: a released migration must not follow later defaults.
+_OLD_CALL_POLICY = {
+    "max_request_seconds": 180.0,
+    "max_attempt_seconds": 120.0,
+    "first_progress_timeout_seconds": 60.0,
+    "progress_idle_timeout_seconds": 30.0,
+    "read_timeout_seconds": 120.0,
+}
+_NEW_CALL_POLICY = {
+    "max_request_seconds": 1_200.0,
+    "max_attempt_seconds": 900.0,
+    "first_progress_timeout_seconds": 180.0,
+    "progress_idle_timeout_seconds": 180.0,
+    "read_timeout_seconds": 180.0,
+}
+# Each field may not exceed these, which are settled before it.
+_CALL_POLICY_CEILINGS = {
+    "max_attempt_seconds": ("max_request_seconds",),
+    "first_progress_timeout_seconds": ("max_attempt_seconds",),
+    "progress_idle_timeout_seconds": ("max_attempt_seconds", "read_timeout_seconds"),
+}
+_CALL_POLICY_ORDER = (
+    "max_request_seconds",
+    "max_attempt_seconds",
+    "read_timeout_seconds",
+    "first_progress_timeout_seconds",
+    "progress_idle_timeout_seconds",
+)
+
+
+def _dump(record: object) -> str:
+    return json.dumps(record, sort_keys=True, separators=(",", ":"))
+
+
+def _raised_call_policy(stored: dict[str, float]) -> dict[str, float]:
+    """Move each limit still at its old default to the new one.
+
+    A limit a person changed stays, and caps the raised ones that must not
+    exceed it. A raised limit never ends below its old value.
+    """
+
+    policy = dict(stored)
+    for name in _CALL_POLICY_ORDER:
+        old = _OLD_CALL_POLICY[name]
+        if stored[name] == old:
+            ceilings = [policy[item] for item in _CALL_POLICY_CEILINGS.get(name, ())]
+            policy[name] = max(old, min([_NEW_CALL_POLICY[name], *ceilings]))
+    return policy
+
+
+def _raise_saved_call_policy(path: Path) -> None:
+    if not path.exists():
+        return
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Historical model configuration path is invalid")
+    value = json.loads(path.read_bytes().decode("utf-8"))
+    policy = value.get("model_call_policy") if isinstance(value, dict) else None
+    if not isinstance(policy, dict) or any(
+        type(policy.get(name)) not in (int, float) for name in _OLD_CALL_POLICY
+    ):
+        raise ValueError("Historical model call policy is invalid")
+    value["model_call_policy"] = _raised_call_policy(policy)
+    # The coordinator applies this to a private staged copy and publishes it.
+    path.write_bytes(
+        json.dumps(
+            value, ensure_ascii=True, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
+    )
+
+
+def _apply_revision_5(home: Path, source_shape: str | None) -> None:
+    if source_shape is not None:
+        raise ValueError("Unknown routine history migration source")
+    with sqlite3.connect(home / "state.db") as connection:
+        for agent_id, routine_id, encoded in connection.execute(
+            "SELECT agent_id, routine_id, data FROM scheduled_routines"
+        ).fetchall():
+            record = json.loads(encoded)
+            if record["__record__"] != "ScheduledRoutine":
+                raise ValueError("Historical routine record is invalid")
+            # Slots skipped before this revision were only logged.
+            record["fields"].update(missed_slots=0, overlapped_slots=0, recent_skips=[])
+            connection.execute(
+                "UPDATE scheduled_routines SET data = ? "
+                "WHERE agent_id = ? AND routine_id = ?",
+                (_dump(record), agent_id, routine_id),
+            )
+        connection.commit()
+    _raise_saved_call_policy(home / "config.json")
+
+
+REVISION_5 = HomeMigration(
+    revision=5,
+    migration_id="0005_routine_skips_and_call_window",
+    definition=(
+        "Each routine gains a count of missed and of overlapped scheduled times and its latest "
+        "skipped times, all starting empty: earlier skips were only logged. "
+        "Each saved model call limit still at its old default moves to the new one; a changed "
+        "limit is kept and caps the raised limits that must not exceed it."
+    ),
+    affected_paths=("state.db", "config.json"),
+    target_schema=SCHEMA_REVISION_5,
+    apply=_apply_revision_5,
+)

@@ -32,14 +32,17 @@ Everything else is a fixed default, with no option to change it:
   cards hold up the agent's other routines until one is answered or expires.
 - **After downtime, the latest missed slot runs once.** One late slot runs when
   the host wakes. When several slots were missed, only the most recent runs;
-  older ones are not run and there is no backlog. The host logs a warning with
-  the routine id and how many were skipped. The count is reported, not stored,
-  so it does not appear in routine inspection. The routine then waits for its
-  next future slot. There is no stale-slot cutoff: a missed daily report still
-  runs late.
-- **A slot that comes while the previous run is still going is skipped.** The
-  host logs a warning with the routine id and how many slots were skipped; like
-  missed slots, the count is reported, not stored.
+  older ones are recorded as **missed** and there is no backlog. The routine then
+  waits for its next future slot. There is no stale-slot cutoff: a missed daily
+  report still runs late, so a host that was down across one slot records nothing.
+- **A slot that comes while the previous run is still going is skipped** and
+  recorded as **overlapped**.
+- **Skipped slots stay on the routine.** Inspecting it (`routine_inspect`,
+  `daita routines inspect` or `/routines`) shows how many slots it ever missed or
+  overlapped and the time, kind and recording time of the latest 20. For 7 days
+  after the last one, its card in `/work` shows the counts and
+  `daita host status` names the agent. Slots skipped before home revision 5 were
+  only logged, so the counts start at zero.
 - **Run limits:** each run has the agent's normal step, token and cost limits
   and uses the agent's current model routes. Its time is fixed by Daita: 15
   minutes in total, and a run ends when one model call or tool batch makes no

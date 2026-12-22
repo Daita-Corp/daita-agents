@@ -7,19 +7,25 @@ import sqlite3
 
 from ..graph_schema import REVISION_2_DATABASE_SQL
 from ..schema_contract import SQLiteSchema, require_healthy, require_schema
-from ..sqlite_schema import CURRENT_DATABASE_SQL, REVISION_3_DATABASE_SQL
+from ..sqlite_schema import (
+    CURRENT_DATABASE_SQL,
+    REVISION_3_DATABASE_SQL,
+    REVISION_4_DATABASE_SQL,
+)
 from .models import HomeMigration
 from .revision_0001 import REVISION_1
 from .revision_0001_schema import REVISION_1_DATABASE_SQL
 from .revision_0002 import REVISION_2
 from .revision_0003 import REVISION_3
 from .revision_0004 import REVISION_4
+from .revision_0005 import REVISION_5
 
 HOME_MIGRATIONS: tuple[HomeMigration, ...] = (
     REVISION_1,
     REVISION_2,
     REVISION_3,
     REVISION_4,
+    REVISION_5,
 )
 CURRENT_HOME_REVISION: int = HOME_MIGRATIONS[-1].revision
 # Production revisions in this inclusive range upgrade automatically. The
@@ -28,6 +34,8 @@ MINIMUM_SUPPORTED_HOME_REVISION = 1
 _RELEASED_CHECKSUMS = (
     "a08bdc56e3cb7c3dbe77dc0d8b8ed9aac1299a6a701902dba8e11a5ebe70f25e",
     "cb98e978fcb6db71cc1cb3ee5532d92ce99117db7359a008a98a4651df1c20e2",
+    "3357ee7ad8153e5160d06133082be89dca1e868f1529029f5b63988fae5dca42",
+    "462d5ad981152f9c7fb5f8d7253a7e692b87ffc33eb84ae67c079e8091a6957b",
 )
 
 
@@ -49,7 +57,8 @@ def _require_registry() -> None:
         raise RuntimeError("agent-home migration revisions must be contiguous")
     if len({item.migration_id for item in HOME_MIGRATIONS}) != len(HOME_MIGRATIONS):
         raise RuntimeError("agent-home migration IDs must be unique")
-    if tuple(item.checksum for item in HOME_MIGRATIONS[:2]) != _RELEASED_CHECKSUMS:
+    released = HOME_MIGRATIONS[: len(_RELEASED_CHECKSUMS)]
+    if tuple(item.checksum for item in released) != _RELEASED_CHECKSUMS:
         raise RuntimeError(
             "a released agent-home migration changed; append a new revision instead"
         )
@@ -70,7 +79,8 @@ _DATABASE_SQL = {
     1: REVISION_1_DATABASE_SQL,
     2: REVISION_2_DATABASE_SQL,
     3: REVISION_3_DATABASE_SQL,
-    4: CURRENT_DATABASE_SQL,
+    4: REVISION_4_DATABASE_SQL,
+    5: CURRENT_DATABASE_SQL,
 }
 
 

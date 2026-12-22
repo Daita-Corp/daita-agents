@@ -2,7 +2,10 @@
 
 Daita versions its entire agent home as one unit. The home revision is separate
 from the package version, Git tag, and SQLite schema version. Current revision
-`4` ships with 1.3.0; supported homes from revision `1` onward upgrade automatically.
+`5` ships with 1.4.0; supported homes from revision `1` onward upgrade automatically.
+
+Revision `5` records the scheduled times a routine skipped and raises the saved
+model call limits you have not changed.
 
 Revision `4` adds bounded analytical evidence, artifact computation provenance,
 declared catalog links and per-resource catalog storage; it converts each stored
@@ -30,7 +33,7 @@ required, and whether crash recovery is pending. It is read-only.
 ## Revisions and what each upgrade changes
 
 An upgrade applies every later revision in order, so a revision-1 home opened by
-1.3.0 goes through revisions 2, 3 and 4. Each entry below is taken from that
+1.4.0 goes through revisions 2, 3, 4 and 5. Each entry below is taken from that
 revision's migration in `src/daita/storage/home_migrations/`. "Touches" lists the
 migration's `affected_paths`: the files it may rewrite. Every upgrade stages and
 backs up those files first (see *Open and upgrade behavior*).
@@ -41,6 +44,7 @@ backs up those files first (see *Open and upgrade behavior*).
 | 2 | 1.1.0 | `state.db` |
 | 3 | 1.2.0 | `state.db` (reads `artifacts/*/*/manifest.json`, never writes them) |
 | 4 | 1.3.0 | `state.db`, `config.json` |
+| 5 | 1.4.0 | `state.db`, `config.json` |
 
 Releases 1.0.x wrote a home with an earlier development journal
 (`development_baseline`); it has no home revision. Releases 1.1.1, 1.1.2, 1.2.1 and
@@ -137,6 +141,29 @@ simplifies routines. This revision drops or resets data:
 - **`config.json`.** Each saved model route candidate gains
   `reasoning_effort: null`, which keeps the provider's default. A candidate with
   any other set of fields stops the upgrade.
+
+### Revision 5 (1.4.0)
+
+Adds skipped-slot history to routines and raises the model call limits. No record
+is dropped and no table changes.
+
+- **Routines.** Each routine gains a count of missed and of overlapped slots and a
+  list of its latest skipped slots. All start empty: earlier skips were only
+  logged.
+- **`config.json`.** Each saved model call limit that still equals its old default
+  moves to the new one; a limit you changed is kept.
+
+  | Limit | Old default | New default |
+  | --- | --- | --- |
+  | `max_request_seconds` | 180 | 1,200 |
+  | `max_attempt_seconds` | 120 | 900 |
+  | `first_progress_timeout_seconds` | 60 | 180 |
+  | `progress_idle_timeout_seconds` | 30 | 180 |
+  | `read_timeout_seconds` | 120 | 180 |
+
+  A limit you changed also caps the raised ones that may not exceed it. With
+  `max_attempt_seconds` at 150, both quiet windows become 150 instead of 180. A
+  value you set to exactly the old default cannot be told apart from it and moves.
 
 ## One compatibility authority
 
@@ -263,7 +290,7 @@ refusals do not rewrite or reset the home.
 
 ## Production revision policy
 
-Revisions `1` and `2` are frozen. Released migration files, IDs, checksums,
+Revisions `1` through `4` are frozen. Released migration files, IDs, checksums,
 historical decoders, and golden fixtures are immutable. A durable format change
 requires a new revision even when it changes only a non-SQLite file. Fresh
 homes are built directly at the latest complete revision; they do not replay

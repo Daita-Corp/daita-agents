@@ -24,6 +24,7 @@ from daita.jobs import (
 )
 from daita.llm.models import ModelSensitivity
 from daita.routines.models import (
+    ROUTINE_SKIP_NOTICE_WINDOW,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineState,
@@ -323,6 +324,23 @@ def test_every_routine_state_lands_in_its_column(
     assert card.routine_id == "routine-1"
     assert card.due_at == (due if column is WorkColumn.SCHEDULED else None)
     assert card.updated_at == NOW
+
+
+def test_a_routine_card_reports_recently_skipped_times_and_then_stops() -> None:
+    def summary(recorded_at: datetime) -> str:
+        routine = replace(
+            _routine("routine-1"),
+            missed_slots=3,
+            overlapped_slots=1,
+            last_skip_recorded_at=recorded_at,
+        )
+        card = _only(_board(routines=(routine,)))
+        assert card is not None
+        return card.summary
+
+    recent = summary(NOW - timedelta(days=1))
+    assert "3 missed" in recent and "1 overlapped" in recent
+    assert not summary(NOW - ROUTINE_SKIP_NOTICE_WINDOW - timedelta(minutes=1))
 
 
 def test_routine_attention_summary_without_failures_and_with_one() -> None:

@@ -42,12 +42,15 @@ from ..routines.models import (
     MAX_ACTIVE_ROUTINES_PER_AGENT,
     MAX_ROUTINE_ATTEMPTS,
     MAX_ROUTINE_CONSECUTIVE_FAILURES,
+    MAX_ROUTINE_RECENT_SKIPS,
     MAX_SCHEDULED_ROUTINES_PER_AGENT,
     ROUTINE_CLAIM_LEASE_SECONDS,
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
+    RoutineSkipKind,
+    RoutineSkippedSlot,
     RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
@@ -58,6 +61,7 @@ from ..routines.schedule import (
     manual_slot_key,
     next_slot,
     occurrence_id as routine_occurrence_id,
+    passed_slots,
     scheduled_slot_key,
     select_due_slot,
 )
@@ -604,6 +608,9 @@ def revise_routine(
         consecutive_failures=settled.consecutive_failures,
         last_occurrence_id=settled.last_occurrence_id,
         last_delivery_ids=settled.last_delivery_ids,
+        missed_slots=settled.missed_slots,
+        overlapped_slots=settled.overlapped_slots,
+        recent_skips=settled.recent_skips,
         next_due_at=due,
         active_occurrence_id=None,
     )
@@ -809,7 +816,13 @@ def claim_due_occurrence(
         _replace_routine_row(connection, encoded, skipped)
         return None
     if selection.skipped_slots:
-        # Reported, not stored: a durable count needs a home revision.
+        current = _with_skipped_slots(
+            current,
+            RoutineSkipKind.MISSED,
+            selection.skipped_slots,
+            selection.recent_skipped,
+            recorded_at=claimed_at,
+        )
         _logger.warning(
             "routine %s ran its latest missed slot; skipped %d older slots",
             routine_id,
@@ -828,6 +841,32 @@ def claim_due_occurrence(
         scheduled_for=selection.selected_at,
         claimed_at=claimed_at,
         claim_token=claim_token,
+    )
+
+
+def _with_skipped_slots(
+    routine: ScheduledRoutine,
+    kind: RoutineSkipKind,
+    count: int,
+    latest: tuple[datetime, ...],
+    *,
+    recorded_at: datetime,
+) -> ScheduledRoutine:
+    """Count skipped slots on the routine and keep the times of the latest.
+
+    The caller writes them with the row that moves the routine past the slots,
+    so none is lost or counted twice.
+    """
+
+    newest = tuple(
+        RoutineSkippedSlot(slot, kind, recorded_at) for slot in reversed(latest)
+    )
+    missed = count if kind is RoutineSkipKind.MISSED else 0
+    return replace(
+        routine,
+        missed_slots=routine.missed_slots + missed,
+        overlapped_slots=routine.overlapped_slots + count - missed,
+        recent_skips=(*newest, *routine.recent_skips)[:MAX_ROUTINE_RECENT_SKIPS],
     )
 
 
@@ -861,7 +900,7 @@ def claim_retry(
         or routine.state is not RoutineState.ACTIVE
     ):
         return None
-    following, _ = _following_slot(routine, current, through=current.retry_at)
+    following, _, _ = _following_slot(routine, current, through=current.retry_at)
     if following is not None and following <= claimed_at:
         _conclude_waiting_retry(connection, current, ended_at=claimed_at)
         return None
@@ -896,20 +935,20 @@ def _following_slot(
     occurrence: RoutineOccurrence,
     *,
     through: datetime,
-) -> tuple[datetime | None, int]:
+) -> tuple[datetime | None, int, tuple[datetime, ...]]:
     """The routine's next time after this occurrence, and the ones it ran over.
 
-    Scheduled times up to ``through`` passed while the occurrence was running.
+    Scheduled times up to ``through`` passed while the occurrence was running:
+    their count and the latest of them, oldest first.
     """
 
     if occurrence.slot_kind is RoutineSlotKind.MANUAL:
-        return routine.next_due_at, 0
+        return routine.next_due_at, 0, ()
     following = next_slot(routine.schedule, after=occurrence.scheduled_for)
-    overlapped = 0
-    while following is not None and following <= through:
-        overlapped += 1
-        following = next_slot(routine.schedule, after=following)
-    return following, overlapped
+    if following is None or following > through:
+        return following, 0, ()
+    passed = passed_slots(routine.schedule, first=following, through=through)
+    return passed.following, passed.count, passed.latest
 
 
 def claim_manual_occurrence(
@@ -1464,7 +1503,7 @@ def finalize_occurrence(
         charged_tokens=routine.charged_tokens + charged_tokens,
         charged_cost_usd=routine.charged_cost_usd + charged_cost,
     )
-    following, overlapped = _following_slot(
+    following, overlapped, latest_overlapped = _following_slot(
         routine,
         current,
         through=(current.retry_at if waiting and current.retry_at else finalized_at),
@@ -1501,7 +1540,13 @@ def finalize_occurrence(
         )
         return scheduled, None
     if overlapped:
-        # Reported, not stored: a durable count needs a home revision.
+        accounted_routine = _with_skipped_slots(
+            accounted_routine,
+            RoutineSkipKind.OVERLAPPED,
+            overlapped,
+            latest_overlapped,
+            recorded_at=finalized_at,
+        )
         _logger.warning(
             "routine %s was still running at %d of its scheduled times; "
             "skipped them",

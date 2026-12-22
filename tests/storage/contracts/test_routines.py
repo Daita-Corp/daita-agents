@@ -28,10 +28,13 @@ from daita.loop.models import (
     RunStartEnvelope,
 )
 from daita.routines.models import (
+    MAX_ROUTINE_RECENT_SKIPS,
     CalendarDaySelector,
     CalendarSchedule,
+    IntervalSchedule,
     OnceSchedule,
     RoutineOccurrenceDisposition,
+    RoutineSkipKind,
     RoutineState,
 )
 from daita.storage.protocols import StateStore
@@ -187,6 +190,57 @@ async def test_the_latest_missed_slot_runs_once_and_the_skips_are_recorded(
     persisted = await store.load_scheduled_routine(routine.agent_id, routine.routine_id)
     assert persisted is not None
     assert persisted.next_due_at == (following or latest + timedelta(hours=1))
+    # Neither the repeated claim nor the finished run counted them again.
+    assert (persisted.missed_slots, persisted.overlapped_slots) == (skipped, 0)
+    assert len(persisted.recent_skips) == skipped
+    assert all(
+        item.kind is RoutineSkipKind.MISSED
+        and due_at <= item.scheduled_for < latest
+        and item.recorded_at == claimed_at
+        for item in persisted.recent_skips
+    )
+
+
+async def test_skipped_slots_are_all_counted_while_the_list_keeps_the_latest(
+    state_store: StateStore,
+) -> None:
+    store = state_store
+    minute = timedelta(minutes=1)
+    routine = await store.admit_scheduled_routine(
+        routine_record(schedule=IntervalSchedule(60, NOW))
+    )
+    # The host was down for a week of minutes, then the run took three more.
+    claimed_at = NOW + timedelta(days=7)
+    missed = 7 * 24 * 60
+    claimed = await store.claim_due_routine_occurrence(
+        routine.agent_id,
+        routine.routine_id,
+        expected_revision=routine.revision,
+        expected_due_at=NOW,
+        claimed_at=claimed_at,
+        claim_token="claim-week",
+    )
+    assert claimed is not None and claimed.scheduled_for == claimed_at
+    recorded = await store.load_scheduled_routine(routine.agent_id, routine.routine_id)
+    assert recorded is not None and recorded.missed_slots == missed
+    assert len(recorded.recent_skips) == MAX_ROUTINE_RECENT_SKIPS
+
+    finished = await store.finalize_routine_occurrence(
+        routine.agent_id,
+        claimed.occurrence_id,
+        delivery_id="delivery-week",
+        finalized_at=claimed_at + 3 * minute,
+        failure_code="routine_authority_revoked",
+    )
+    assert finished is not None
+    settled = await store.load_scheduled_routine(routine.agent_id, routine.routine_id)
+    assert settled is not None
+    assert (settled.missed_slots, settled.overlapped_slots) == (missed, 3)
+    assert [item.scheduled_for for item in settled.recent_skips] == [
+        claimed_at + (3 - index) * minute
+        for index in range(MAX_ROUTINE_RECENT_SKIPS + 1)
+        if index != 3  # The slot that ran.
+    ]
 
 
 async def test_pre_run_failure_below_threshold_advances_with_one_delivery(

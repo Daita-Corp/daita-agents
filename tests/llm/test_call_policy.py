@@ -34,8 +34,9 @@ def test_policy_rejects_invalid_duration(name, bad):
 def test_policy_limits_and_immutability():
     for kwargs in (
         {"max_request_seconds": 100},
-        {"first_progress_timeout_seconds": 121},
-        {"progress_idle_timeout_seconds": 121},
+        {"max_attempt_seconds": 1_300},
+        {"first_progress_timeout_seconds": 901},
+        {"progress_idle_timeout_seconds": 901},
         {"input_count_timeout_seconds": 61},
         {"cleanup_timeout_seconds": 31},
         {"read_timeout_seconds": 3601},
@@ -49,11 +50,26 @@ def test_policy_limits_and_immutability():
     assert AgentConfig(model_call_policy=policy).model_call_policy == policy
 
 
+def test_defaults_let_a_working_model_stay_quiet_without_the_transport_ending_it():
+    policy = ModelCallPolicy()
+    assert (
+        policy.max_request_seconds,
+        policy.max_attempt_seconds,
+        policy.first_progress_timeout_seconds,
+        policy.progress_idle_timeout_seconds,
+    ) == (1_200, 900, 180, 180)
+    assert policy.read_timeout_seconds >= policy.progress_idle_timeout_seconds
+
+
 def test_deadlines_are_materialized_without_widening_caller_bounds():
+    policy = ModelCallPolicy()
     req = materialize_request(request(), now=100)
-    assert (req.deadline, req.attempt_deadline) == (280, 220)
+    assert (req.deadline, req.attempt_deadline) == (
+        100 + policy.max_request_seconds,
+        100 + policy.max_attempt_seconds,
+    )
     narrowed = materialize_request(replace(req, attempt_deadline=150), now=110)
-    assert (narrowed.deadline, narrowed.attempt_deadline) == (280, 150)
+    assert (narrowed.deadline, narrowed.attempt_deadline) == (req.deadline, 150)
     zero = ModelUsage(cost_estimate=CostEstimate.complete(Decimal(0)))
     future = materialize_request(
         request(deadline=10**12, attempt_deadline=10**12), now=10**11

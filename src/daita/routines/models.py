@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from hashlib import sha256
@@ -41,6 +41,10 @@ MIN_ROUTINE_INTERVAL_SECONDS = 60
 MAX_ROUTINE_INTERVAL_SECONDS = 366 * 5 * 24 * 60 * 60
 MAX_SCHEDULE_LOOKAHEAD_DAYS = 366 * 8
 ROUTINE_CLAIM_LEASE_SECONDS = 30.0
+# The totals count every skipped slot; only this many keep their times.
+MAX_ROUTINE_RECENT_SKIPS = 20
+# How long a skipped slot stays on the Work board and in background health.
+ROUTINE_SKIP_NOTICE_WINDOW = timedelta(days=7)
 # Code defaults for every occurrence: delivery to the conversation's Inbox with
 # no sensitivity ceiling, and any artifacts the run commits within the shared
 # delivery bounds. Nothing about them is chosen per routine.
@@ -201,6 +205,13 @@ class RoutineState(str, Enum):
 class RoutineSlotKind(str, Enum):
     SCHEDULED = "scheduled"
     MANUAL = "manual"
+
+
+class RoutineSkipKind(str, Enum):
+    # It came due while nothing could start it, and a later slot ran instead.
+    MISSED = "missed"
+    # It came due before the routine's previous run was finished.
+    OVERLAPPED = "overlapped"
 
 
 class RoutineOccurrenceDisposition(str, Enum):
@@ -426,6 +437,21 @@ _INTENT_FIELDS = ("title", "prompt", "schedule", "sources", "run_immediately")
 
 
 @dataclass(frozen=True, slots=True)
+class RoutineSkippedSlot:
+    """One scheduled time that did not run, and when Daita recorded that."""
+
+    scheduled_for: datetime
+    kind: RoutineSkipKind
+    recorded_at: datetime
+
+    def __post_init__(self) -> None:
+        _utc(self.scheduled_for, "skipped slot scheduled_for")
+        if not isinstance(self.kind, RoutineSkipKind):
+            raise TypeError("skipped slot kind is invalid")
+        _utc(self.recorded_at, "skipped slot recorded_at")
+
+
+@dataclass(frozen=True, slots=True)
 class ScheduledRoutine:
     routine_id: str
     agent_id: str
@@ -450,6 +476,10 @@ class ScheduledRoutine:
     revision: int
     created_at: datetime
     updated_at: datetime
+    # Totals since the routine was created or its home reached revision 5.
+    missed_slots: int = 0
+    overlapped_slots: int = 0
+    recent_skips: tuple[RoutineSkippedSlot, ...] = ()  # newest first
 
     def __post_init__(self) -> None:
         for value, name in (
@@ -485,6 +515,8 @@ class ScheduledRoutine:
             (self.charged_tokens, "charged token amount", None),
             (self.attempt_count, "routine attempt count", None),
             (self.occurrence_count, "routine occurrence count", None),
+            (self.missed_slots, "routine missed slot count", None),
+            (self.overlapped_slots, "routine overlapped slot count", None),
             (
                 self.consecutive_failures,
                 "consecutive failures",
@@ -511,8 +543,16 @@ class ScheduledRoutine:
         if not isinstance(self.state, RoutineState):
             raise TypeError("routine state is invalid")
         _positive_revision(self.revision, "routine revision")
+        recent_skips = tuple(self.recent_skips)
+        if any(not isinstance(item, RoutineSkippedSlot) for item in recent_skips):
+            raise TypeError("routine recent skips are invalid")
+        if len(recent_skips) != min(
+            self.missed_slots + self.overlapped_slots, MAX_ROUTINE_RECENT_SKIPS
+        ):
+            raise ValueError("routine recent skips do not match their totals")
         object.__setattr__(self, "source_ids", sources)
         object.__setattr__(self, "last_delivery_ids", last_delivery_ids)
+        object.__setattr__(self, "recent_skips", recent_skips)
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +687,9 @@ class ScheduledRoutineSummary:
     revision: int
     occurrence_count: int
     consecutive_failures: int
+    missed_slots: int = 0
+    overlapped_slots: int = 0
+    last_skip_recorded_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _text(self.routine_id, "routine summary routine_id")
@@ -657,9 +700,13 @@ class ScheduledRoutineSummary:
             raise TypeError("routine summary schedule kind is invalid")
         _optional_utc(self.next_due_at, "routine summary next_due_at")
         _positive_revision(self.revision, "routine summary revision")
-        _bounded_count(
-            self.occurrence_count, "routine summary occurrence count", maximum=None
-        )
+        for count, name in (
+            (self.occurrence_count, "routine summary occurrence count"),
+            (self.missed_slots, "routine summary missed slot count"),
+            (self.overlapped_slots, "routine summary overlapped slot count"),
+        ):
+            _bounded_count(count, name, maximum=None)
+        _optional_utc(self.last_skip_recorded_at, "routine summary last skip")
         _bounded_count(
             self.consecutive_failures,
             "routine summary failure count",

@@ -312,7 +312,7 @@ def test_codex_default_client_uses_bounded_transport_without_sdk_retries(monkeyp
     timeout = captured["timeout"]
     assert isinstance(timeout, openai.Timeout)
     assert timeout.connect == 5.0
-    assert timeout.read == 120.0
+    assert timeout.read == ModelCallPolicy().read_timeout_seconds
     assert timeout.write == 30.0
     assert timeout.pool == 5.0
     assert captured["max_retries"] == 0
