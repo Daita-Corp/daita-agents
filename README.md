@@ -12,22 +12,27 @@ access, budgets, and actions you authorize.
 
 ## What Daita can do
 
-- **Understand your data.** Explore SQLite and PostgreSQL schemas, follow
-  relationships between tables, and run durable data profiles without
-  changing source data.
-- **Answer across systems.** Query admitted databases, local CSV, TSV, JSON,
-  NDJSON, and Parquet files, and remote MCP tools using current source evidence.
-- **Carry work forward.** Run durable task graphs or set assignments to run
-  once or regularly. The background Daita host runs them while your terminal
-  is closed; follow them and review results on the Work tab.
-- **Improve with use.** Keep conversations, approved business knowledge,
-  meanings tied to specific sources, and reusable Markdown procedures. Teach
-  them with `/learn`; every change waits for your approval.
-- **Deliver useful output.** Create reports backed by evidence and CSV or XLSX
-  exports, including exact relational snapshots.
-- **Take controlled action.** Preview and approve scoped PostgreSQL inserts, updates and
-  deletes, and admit specific remote MCP actions. Durable receipts support
-  inspection and recovery when an outcome is uncertain.
+- **Connect your data.** Attach PostgreSQL, MySQL, MariaDB and SQLite databases,
+  folders of CSV, TSV, JSON, NDJSON and Parquet files, web APIs, and remote MCP
+  tools. You can also ask Daita to connect a database or API, and approve it.
+- **Understand it.** Search tables, files and columns, follow relationships, and
+  spot look-alike or outdated tables. Daita watches for schema changes and keeps
+  its catalog current.
+- **Answer across systems.** Query live sources and join databases, files and
+  API data in one answer. Read a public web page or API you name.
+- **Analyze and chart.** Run Python with pandas, SciPy, DuckDB and Matplotlib in
+  an isolated workspace (macOS on Apple silicon).
+- **Work in the background.** Hand long work to jobs that plan, split it across
+  sub-runs and ask when they need you, or schedule routines in plain words. The
+  Daita host runs them while your terminal is closed.
+- **Produce files.** Create reports, charts, and CSV or XLSX exports with a record
+  of where the data came from. Search and read local files, and edit them with
+  your approval.
+- **Learn your business.** Teach definitions, preferences and reusable procedures
+  with `/learn`; every change waits for your approval.
+- **Take controlled action.** Insert, update and delete rows in PostgreSQL and
+  MySQL tables you allow, and call the MCP actions you admit. You approve each
+  one, and a receipt records what happened.
 
 Daita works with OpenAI, Anthropic, Gemini, Grok,
 [Ollama](docs/OLLAMA.md) on your own computer or in its cloud,
@@ -87,18 +92,12 @@ approval. `/work` shows the work board, `/jobs` manages durable work, and
 stored files. `/sources` explores connections and relationships;
 `@` narrows a question to one source. Type `/help` for the full command list.
 
-The header has four tabs on the same row as the agent and model: Chat, Sources,
-Work, and Artifacts. Click a tab, use `F6` and the arrow keys, or press `Ctrl+1`
-through `Ctrl+4`. Work is a board of everything long-running, in four columns:
-Scheduled (routines with a next run and queued jobs), Running, Needs you
-(approvals, input, failures and withheld results) and Done (finished results from
-the last 24 hours). Its tab counts the items that need you. On the board, the
-arrow keys move between and within columns, `Enter` opens a card, and `d` dismisses
-a result. Opening a card shows its existing detail screen; closing it returns to
-your chat draft. `F1` shows the full controls.
-An approval your chat needs brings Chat into focus and stays above the composer
-until resolved. One a routine or job needs appears there too, but waits until you
-stop typing and your message box is empty; `F2` answers it sooner.
+The terminal app has four tabs: Chat, Sources, Work, and Artifacts. Click one or
+press `Ctrl+1` through `Ctrl+4`. Work is a board of everything long-running:
+Scheduled, Running, Needs you, and Done. `F1` shows all the controls.
+
+When a routine or job needs your approval, its card waits until you stop typing
+and your message box is empty; `F2` answers it sooner.
 
 ## Authority stays explicit
 
