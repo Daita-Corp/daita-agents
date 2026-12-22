@@ -27,6 +27,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
   default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are
   180 and may not exceed the attempt. Set both to 90 or less.
+- **CLI commands no longer print a stray `InvalidStateError` traceback.**
+  `daita routines create`, `pause` and `resume` worked, but could print one as they
+  finished. Any client that closed just as the host sent it an event could too.
 
 ## 1.3.11 (2026-12-21)
 
