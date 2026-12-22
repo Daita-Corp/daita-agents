@@ -402,9 +402,9 @@ test constructs its provider, never at collection, and is never accepted from
 the environment or printed. Refreshed tokens are written back to the same entry.
 A missing login fails the run; it never falls back to API billing.
 
-Subscription responses are unpriced, and Daita refuses unpriced requests under a
-dollar cap, so subscription runs drop only the dollar cap and keep their step,
-token and wall-time limits. Token limits are checked after each returned
+Subscription responses are unpriced, and a dollar cap does not apply to them, so
+subscription runs drop only the dollar cap and keep their step, token and
+wall-time limits. Token limits are checked after each returned
 response, so a run can exceed its token limit by at most one response.
 Background jobs and routines run too: each job run keeps its turn, token and time
 limits and a job its run-count and total-token limits, and subscription routines

@@ -999,6 +999,11 @@ def provider_reported_cost_estimate(
 
 
 STALL_USAGE_UNREPORTED = "stall_usage_unreported"
+# The route has no price for the work (a subscription, or no reviewed rate), so
+# its usage is known in tokens only and a dollar limit cannot count it.
+UNPRICED_COST_CODES = frozenset(
+    {"subscription_billing", "pricing_schedule_unavailable", "pricing_rate_unavailable"}
+)
 
 
 def aggregate_cost_estimates(estimates: Iterable[CostEstimate]) -> CostEstimate:
@@ -1592,6 +1597,7 @@ def _incomplete_code(estimates: tuple[CostEstimate, ...]) -> str:
 
 __all__ = [
     "STALL_USAGE_UNREPORTED",
+    "UNPRICED_COST_CODES",
     "BillableQuantity",
     "CostBasis",
     "CostComponent",

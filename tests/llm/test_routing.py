@@ -33,7 +33,6 @@ from daita.llm.routing import (
     ModelRouteCandidate,
     ModelRouter,
     RetryPolicy,
-    autonomous_request_is_admissible,
 )
 from tests.llm._routing_support import registration, request
 
@@ -144,34 +143,7 @@ def test_single_lazy_route_enforces_its_configured_sensitivity_set():
     )
 
 
-def test_autonomous_admission_requires_complete_pricing_and_cost_bound():
-    complete = MockModelProvider((), complete_pricing=True)
-    unavailable = MockModelProvider((), provider_id="mock:unavailable")
-    partially_priced_route = ModelRouter(
-        (registration(complete), registration(unavailable))
-    )
-
-    assert autonomous_request_is_admissible(
-        complete,
-        request(),
-        max_estimated_cost_usd=Decimal("0.05"),
-    )
-    assert not autonomous_request_is_admissible(
-        complete,
-        request(),
-        max_estimated_cost_usd=None,
-    )
-    assert not autonomous_request_is_admissible(
-        unavailable,
-        request(),
-        max_estimated_cost_usd=Decimal("0.05"),
-    )
-    assert not autonomous_request_is_admissible(
-        partially_priced_route,
-        request(),
-        max_estimated_cost_usd=Decimal("0.05"),
-    )
-
+def test_cost_estimates_keep_partial_and_unavailable_amounts():
     partial = CostEstimate.partial(
         Decimal("0.01"),
         code="pricing_schedule_incomplete",

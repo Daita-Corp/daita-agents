@@ -128,8 +128,8 @@ filesystem, shell, browser, or database.
   API credential as a fallback counter.
 - **Dollar estimates:** subscription usage is not treated as zero-cost API
   usage. Daita records token usage when the provider reports it, but marks the
-  dollar estimate unavailable. A run that requires a complete dollar estimate
-  can therefore stop rather than assume the request is free.
+  dollar estimate unavailable. A dollar limit does not apply to a subscription
+  run; its token limit bounds it.
 
 ## Troubleshooting
 

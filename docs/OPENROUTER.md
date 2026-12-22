@@ -49,5 +49,6 @@ await agent.configure_model(
   some hosts. Lower **Context window tokens** if long conversations are refused.
 - **Costs:** Daita records the charge OpenRouter reports for each reply. If you use
   your own vendor key through OpenRouter, the vendor's charge is not included, so the
-  cost shows as unknown. A dollar limit on a run needs prices in advance, which
-  Daita does not have for OpenRouter, so such runs are refused; use a token limit.
+  cost shows as unknown. A dollar limit counts the reported charge after each reply
+  and stops the run once it is reached, so the last reply can take the run past it.
+  When the cost is unknown, the run's token limit bounds it instead.

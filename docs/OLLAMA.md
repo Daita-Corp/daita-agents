@@ -21,8 +21,8 @@
 The key is saved in your operating system's keychain. Leave **Base URL** empty. Your
 prompts and the data Daita reads are sent to Ollama's servers; see its
 [privacy policy](https://ollama.com/privacy). Daita does not know what Ollama charges,
-so the cost of a run shows as unknown and a run with a dollar limit is refused; use a
-token limit.
+so the cost of a run shows as unknown. A dollar limit does not apply to an Ollama run;
+its token limit bounds it.
 
 ## Set up Ollama local
 

@@ -844,23 +844,6 @@ def _eligible(registration: ModelProviderRegistration, request: ModelRequest) ->
     return provider_supports_request_policy(registration.provider, request)
 
 
-def autonomous_request_is_admissible(
-    provider: object,
-    request: ModelRequest,
-    *,
-    max_estimated_cost_usd: Decimal | None,
-) -> bool:
-    """Admit a future unattended call only with a bounded, priced route."""
-
-    return (
-        isinstance(max_estimated_cost_usd, Decimal)
-        and max_estimated_cost_usd.is_finite()
-        and max_estimated_cost_usd >= 0
-        and provider_supports_request_policy(provider, request)
-        and provider_has_complete_pricing(provider, request)
-    )
-
-
 def _require_recoverable_usage(
     request: ModelRequest,
     error: ModelProviderError,
@@ -1058,5 +1041,4 @@ __all__ = [
     "ModelRouter",
     "RetryPolicy",
     "RunRoute",
-    "autonomous_request_is_admissible",
 ]

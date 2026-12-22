@@ -481,6 +481,7 @@ async def test_claim_fault_rolls_back_occurrence_and_budget(
         "overrun",
         "unknown",
         "subscription",
+        "subscription_dollar_capped",
         "subscription_no_tokens",
         "subscription_replayed_stall",
         "subscription_other_unknown",
@@ -508,7 +509,8 @@ async def test_terminal_run_finalization_is_idempotent_and_delivers_once(
         )
         assert claimed is not None
         scope = execution_scope(claimed)
-        if unpriced:
+        # A dollar cap does not apply to an unpriced run; its token limit bounds it.
+        if unpriced and usage_case != "subscription_dollar_capped":
             scope = replace(scope, per_run_max_cost_usd=None)
         bound = await store.bind_routine_occurrence_run(
             routine.agent_id,
@@ -560,6 +562,7 @@ async def test_terminal_run_finalization_is_idempotent_and_delivers_once(
                             "unknown",
                             "once",
                             "subscription",
+                            "subscription_dollar_capped",
                             "subscription_replayed_stall",
                             "subscription_other_unknown",
                         }
@@ -631,6 +634,7 @@ async def test_terminal_run_finalization_is_idempotent_and_delivers_once(
             "normal",
             "once",
             "subscription",
+            "subscription_dollar_capped",
             "subscription_replayed_stall",
         }
         assert first[0].disposition is (
@@ -661,7 +665,7 @@ async def test_terminal_run_finalization_is_idempotent_and_delivers_once(
             assert persisted.charged_tokens == first[0].charged_tokens
             assert persisted.charged_tokens == scope.per_run_max_tokens > 100
             assert persisted.charged_cost_usd == Decimal("0")
-        elif usage_case == "subscription":
+        elif usage_case in {"subscription", "subscription_dollar_capped"}:
             assert persisted.next_due_at == NOW + timedelta(hours=1)
             assert persisted.charged_tokens == 100
             assert persisted.charged_cost_usd == Decimal("0")

@@ -948,6 +948,35 @@ def test_future_cli_1_parser_adds_only_explicit_run_continuation_flags():
     )
 
 
+def test_run_says_when_a_dollar_limit_could_not_apply():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        asyncio.run(_create_agent(root, "unpriced"))
+        provider = MockModelProvider(
+            (_stop("answer", usage=ModelUsage(input_tokens=10)),)
+        )
+        with patch.object(cli, "create_llm_provider", return_value=provider):
+            code, stdout, _ = _invoke(
+                [
+                    "--no-host",
+                    "--root",
+                    str(root),
+                    "run",
+                    "unpriced",
+                    "question",
+                    "--model",
+                    "mock:scripted",
+                    "--max-cost-usd",
+                    "1",
+                ]
+            )
+
+    result = _json_lines(stdout)[0]
+    assert code == 0
+    assert result["status"] == "completed"
+    assert "--max-cost-usd did not apply" in str(result["notice"])
+
+
 def test_future_cli_1_run_returns_and_cold_continues_an_explicit_conversation():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()

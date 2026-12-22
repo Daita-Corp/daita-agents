@@ -57,6 +57,7 @@ from .llm import (
     ModelProfile,
     ModelSensitivity,
 )
+from .llm.pricing import CostEstimate, CostEstimateStatus
 from .llm.profiles import reviewed_model_profile
 from .llm.protocols import ManagedModelProvider
 from .observation import summarize_diagnostics
@@ -425,7 +426,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--max-cost-usd",
         type=Decimal,
-        help="finite positive estimated model-cost ceiling for this run",
+        help=(
+            "finite positive estimated model-cost ceiling for this run; a route "
+            "with no prices runs under the token limit instead"
+        ),
     )
 
     chat = commands.add_parser(
@@ -663,6 +667,17 @@ def build_parser() -> argparse.ArgumentParser:
         action.add_argument("name")
         action.add_argument("delivery_id")
     return parser
+
+
+def _uncounted_cost_notice(
+    max_cost_usd: Decimal | None, estimate: CostEstimate
+) -> str | None:
+    if max_cost_usd is None or estimate.status is CostEstimateStatus.COMPLETE:
+        return None
+    return (
+        "This model route reports no dollar cost, so --max-cost-usd did not "
+        "apply; the run's token limit bounded it."
+    )
 
 
 def _absolute_path(path: Path | None) -> Path | None:
@@ -1418,7 +1433,9 @@ async def _execute(args: argparse.Namespace) -> object:
                     ),
                 },
                 "notice": (
-                    None
+                    _uncounted_cost_notice(
+                        args.max_cost_usd, result.usage.cost_estimate
+                    )
                     if result.kind.value == "completed"
                     else run_failure_notice(result, transcript)
                 ),

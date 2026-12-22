@@ -44,5 +44,5 @@ await agent.configure_model(
 - **IDs with `/routers/` are variants of a model.** Names ending in "Latest" can
   change the model they point to. "Spot" variants cost less but have no availability
   guarantee and need a higher account tier, so avoid them for routines.
-- **Costs:** Daita has no prices for Fireworks, so the cost of a run shows as unknown
-  and a run with a dollar limit is refused. Use a token limit.
+- **Costs:** Daita has no prices for Fireworks, so the cost of a run shows as unknown.
+  A dollar limit does not apply to a Fireworks run; its token limit bounds it.

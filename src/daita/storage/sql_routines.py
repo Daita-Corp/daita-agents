@@ -31,7 +31,11 @@ from ..distribution.models import (
 from ..distribution.owner import construct_logical_delivery, conversation_inbox_plan
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import MessageRole, ModelSensitivity, ToolResultBlock
-from ..llm.pricing import STALL_USAGE_UNREPORTED, CostEstimateStatus
+from ..llm.pricing import (
+    STALL_USAGE_UNREPORTED,
+    UNPRICED_COST_CODES,
+    CostEstimateStatus,
+)
 from ..loop.models import LoopExitKind, RunOrigin, Transcript
 from ..routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
@@ -271,11 +275,7 @@ def _subrun_charges(
         known = (
             estimate.status is CostEstimateStatus.COMPLETE
             or estimate.code == "no_model_attempts"
-            or (
-                scope.per_run_max_cost_usd is None
-                and estimate.code in _UNPRICED_COST_CODES
-                and usage.total_tokens > 0
-            )
+            or (estimate.code in UNPRICED_COST_CODES and usage.total_tokens > 0)
         )
         amount = estimate.amount_usd or Decimal("0")
         tokens += (
@@ -369,11 +369,6 @@ def _reached_no_capability(name: str, answer: ToolResultBlock) -> bool:
         and isinstance(details, Mapping)
         and details.get("execution_disposition") == "not_dispatched"
     )
-
-
-_UNPRICED_COST_CODES = frozenset(
-    {"subscription_billing", "pricing_schedule_unavailable", "pricing_rate_unavailable"}
-)
 
 
 def _require_effects_unblocked(
@@ -1357,12 +1352,11 @@ def finalize_occurrence(
             ProviderErrorCode.RATE_LIMIT_ERROR.value,
             ProviderErrorCode.BILLING_ERROR.value,
         }
-        # Without a dollar ceiling, an unpriced route (a subscription or a
-        # model with no price schedule) is complete when it reported tokens.
-        unpriced_with_known_tokens = (
-            not dollar_capped
-            and estimate.code in _UNPRICED_COST_CODES
-            and (result.usage.total_tokens > 0 or rate_limited)
+        # An unpriced route (a subscription or a model with no price schedule)
+        # is complete when it reported tokens; a dollar ceiling does not apply
+        # to it, and its token ceiling bounded the run.
+        unpriced_with_known_tokens = estimate.code in UNPRICED_COST_CODES and (
+            result.usage.total_tokens > 0 or rate_limited
         )
         if (
             estimate.status is not CostEstimateStatus.COMPLETE
