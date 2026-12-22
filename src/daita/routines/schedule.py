@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from hashlib import sha256
@@ -11,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .._json import canonical_json
 from .models import (
     MAX_ROUTINE_OCCURRENCES,
+    MAX_ROUTINE_RECENT_SKIPS,
     MAX_SCHEDULE_LOOKAHEAD_DAYS,
     AmbiguousTimePolicy,
     CalendarDaySelector,
@@ -27,6 +29,17 @@ class DueSlotSelection:
     selected_at: datetime | None
     next_due_at: datetime | None
     skipped_slots: int
+    # The latest of them, oldest first.
+    recent_skipped: tuple[datetime, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PassedSlots:
+    """How many slots passed, the latest of them oldest first, and the next one."""
+
+    count: int
+    latest: tuple[datetime, ...]
+    following: datetime | None
 
 
 def validate_schedule(schedule: RoutineSchedule) -> None:
@@ -82,28 +95,43 @@ def select_due_slot(
     if materialized_due_at > now:
         return DueSlotSelection(None, materialized_due_at, 0)
 
-    due_count = 1
-    latest = materialized_due_at
+    passed = passed_slots(schedule, first=materialized_due_at, through=now)
+    return DueSlotSelection(
+        passed.latest[-1],
+        passed.following,
+        passed.count - 1,
+        passed.latest[:-1],
+    )
+
+
+def passed_slots(
+    schedule: RoutineSchedule, *, first: datetime, through: datetime
+) -> PassedSlots:
+    """Count the slots from ``first``, itself one, up to and including ``through``."""
+
+    keep = MAX_ROUTINE_RECENT_SKIPS + 1
     if isinstance(schedule, IntervalSchedule):
         # Interval backlogs are arithmetic, so no outage length is unselectable.
         interval = timedelta(seconds=schedule.interval_seconds)
-        first = _next_slot(schedule, boundary=materialized_due_at, inclusive=False)
-        assert first is not None
-        if first <= now:
-            missed = (now - first) // interval
-            latest = first + missed * interval
-            due_count += missed + 1
-        following = next_slot(schedule, after=now)
-    else:
-        while True:
-            following = next_slot(schedule, after=latest)
-            if following is None or following > now:
-                break
-            if due_count >= MAX_ROUTINE_OCCURRENCES:
-                raise ValueError("missed schedule exceeds the occurrence bound")
-            latest = following
-            due_count += 1
-    return DueSlotSelection(latest, following, due_count - 1)
+        second = _next_slot(schedule, boundary=first, inclusive=False)
+        assert second is not None
+        later = (through - second) // interval + 1 if second <= through else 0
+        latest = tuple(
+            second + index * interval for index in range(max(0, later - keep), later)
+        )
+        if later < keep:
+            latest = (first, *latest)
+        return PassedSlots(later + 1, latest, next_slot(schedule, after=through))
+    count = 1
+    slots = deque((first,), maxlen=keep)
+    while True:
+        following = next_slot(schedule, after=slots[-1])
+        if following is None or following > through:
+            return PassedSlots(count, tuple(slots), following)
+        if count >= MAX_ROUTINE_OCCURRENCES:
+            raise ValueError("missed schedule exceeds the occurrence bound")
+        slots.append(following)
+        count += 1
 
 
 def scheduled_slot_key(

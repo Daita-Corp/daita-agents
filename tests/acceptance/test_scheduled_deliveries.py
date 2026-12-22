@@ -154,6 +154,8 @@ async def _create_routine(
 
 def _released_routine(fields: dict[str, object]) -> None:
     fields["allowed_source_ids"] = fields.pop("source_ids")
+    for name in ("missed_slots", "overlapped_slots", "recent_skips"):
+        del fields[name]
 
 
 def _released_occurrence(fields: dict[str, object]) -> None:

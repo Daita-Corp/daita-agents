@@ -7,6 +7,7 @@ import httpx
 import openai
 import pytest
 
+from daita.llm import ModelCallPolicy
 from daita.llm._lifecycle import NativeOwner, NativeStream, join_until
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
 
@@ -225,6 +226,15 @@ async def test_retired_attempt_cannot_restart_or_accept_late_output(phase):
     assert not life.owner.tasks
 
 
+# Fixed windows for the hand-computed deadlines below, whatever the defaults are.
+WINDOWS = ModelCallPolicy(
+    max_request_seconds=180,
+    max_attempt_seconds=120,
+    first_progress_timeout_seconds=60,
+    progress_idle_timeout_seconds=30,
+)
+
+
 def test_late_sign_of_life_cannot_outlast_the_attempt_deadline(monkeypatch):
     from types import SimpleNamespace
 
@@ -235,7 +245,9 @@ def test_late_sign_of_life_cannot_outlast_the_attempt_deadline(monkeypatch):
     monkeypatch.setattr(
         asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: now[0])
     )
-    life = AttemptLifecycle(NativeOwner(), request(), observable=True)
+    life = AttemptLifecycle(
+        NativeOwner(), request(call_policy=WINDOWS), observable=True
+    )
     life.dispatch()
     now[0] = 150
     life.alive()
@@ -255,7 +267,9 @@ def test_virtual_progress_changes_only_idle_deadline(monkeypatch):
     monkeypatch.setattr(
         asyncio, "get_running_loop", lambda: SimpleNamespace(time=lambda: now[0])
     )
-    life = AttemptLifecycle(NativeOwner(), request(), observable=True)
+    life = AttemptLifecycle(
+        NativeOwner(), request(call_policy=WINDOWS), observable=True
+    )
     assert (life.request.deadline, life.request.attempt_deadline) == (280, 220)
     life.dispatch()
     assert life._expiry() == (160, "first_progress")

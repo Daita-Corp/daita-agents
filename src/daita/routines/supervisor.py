@@ -47,6 +47,7 @@ from ..storage.sqlite_records import (
 from .models import (
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
+    ROUTINE_SKIP_NOTICE_WINDOW,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineState,
@@ -143,6 +144,8 @@ class RoutineSupervisor:
         self._quota_holds: dict[str, tuple[datetime, timedelta]] = {}
         self._claim_refused = False
         self._lease_ends_at: datetime | None = None
+        # When each routine that ever skipped a slot last recorded one.
+        self._skips_recorded_at: tuple[datetime, ...] = ()
 
     def bind_ended(self, ended: Callable[[str], Awaitable[None]]) -> None:
         """Call ``ended`` with an occurrence's id when each attempt is settled."""
@@ -172,6 +175,10 @@ class RoutineSupervisor:
             consecutive_failures=self._consecutive_failures,
             failure_code=self._failure_code,
             active_runs=len(self._running()),
+            skipped_routines=sum(
+                self._clock() - recorded_at <= ROUTINE_SKIP_NOTICE_WINDOW
+                for recorded_at in self._skips_recorded_at
+            ),
         )
 
     def _stop_for_host_close(self) -> None:
@@ -345,6 +352,7 @@ class RoutineSupervisor:
         running = self._running()
         # Every state: a paused routine's claim still ends by lease (see _drive).
         every = await self._store.list_scheduled_routines(self._agent_id)
+        self._observe_skips(every)
         routines = tuple(r for r in every if r.state is RoutineState.ACTIVE)
         for routine in sorted(every, key=lambda item: item.routine_id):
             if routine.active_occurrence_id is None:
@@ -411,6 +419,7 @@ class RoutineSupervisor:
             ),
             key=lambda item: (item.next_due_at, item.routine_id),
         )
+        claimed_any = False
         for routine in due:
             assert routine.next_due_at is not None
             if not self._can_launch() or len(self._running()) >= _PARALLEL_RUNS:
@@ -434,7 +443,19 @@ class RoutineSupervisor:
             if occurrence is None:
                 self._claim_refused = True
                 continue
+            claimed_any = True
             self._launch(occurrence)
+        if claimed_any:
+            # A claim records the older slots it skipped: report them now, not
+            # when its run ends.
+            self._observe_skips(
+                await self._store.list_scheduled_routines(self._agent_id)
+            )
+
+    def _observe_skips(self, routines: tuple[ScheduledRoutine, ...]) -> None:
+        self._skips_recorded_at = tuple(
+            item.recent_skips[0].recorded_at for item in routines if item.recent_skips
+        )
 
     def _can_launch(self) -> bool:
         return not (

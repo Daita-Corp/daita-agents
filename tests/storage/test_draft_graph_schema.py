@@ -41,8 +41,9 @@ def test_revision_two_schema_is_the_only_current_contract(
         assert connection.execute("PRAGMA busy_timeout").fetchone() == (5000,)
         assert connection.execute("PRAGMA wal_autocheckpoint").fetchone() == (1000,)
 
-    assert CURRENT_HOME_REVISION == 4
-    assert tuple(item.revision for item in HOME_MIGRATIONS) == (1, 2, 3, 4)
+    assert tuple(item.revision for item in HOME_MIGRATIONS) == tuple(
+        range(1, CURRENT_HOME_REVISION + 1)
+    )
     # Revision 4 replaced the task graph with one checklist-job table.
     assert "jobs" in CURRENT_SCHEMA.tables
     assert not {name for name in CURRENT_SCHEMA.tables if name.startswith("job_")}

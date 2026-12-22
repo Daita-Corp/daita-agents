@@ -12,6 +12,8 @@ from ...routines.models import (
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineSchedule,
+    RoutineSkipKind,
+    RoutineSkippedSlot,
     RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
@@ -62,6 +64,19 @@ def encode_scheduled_routine(value: ScheduledRoutine) -> str:
                 "last_delivery_ids": list(value.last_delivery_ids),
                 "state": value.state.value,
                 "revision": value.revision,
+                "missed_slots": value.missed_slots,
+                "overlapped_slots": value.overlapped_slots,
+                "recent_skips": [
+                    record(
+                        "RoutineSkippedSlot",
+                        {
+                            "scheduled_for": datetime_encode(item.scheduled_for),
+                            "kind": item.kind.value,
+                            "recorded_at": datetime_encode(item.recorded_at),
+                        },
+                    )
+                    for item in value.recent_skips
+                ],
                 "created_at": datetime_encode(value.created_at),
                 "updated_at": datetime_encode(value.updated_at),
             },
@@ -98,6 +113,9 @@ def decode_scheduled_routine(
             "last_delivery_ids",
             "state",
             "revision",
+            "missed_slots",
+            "overlapped_slots",
+            "recent_skips",
             "created_at",
             "updated_at",
         ),
@@ -149,8 +167,31 @@ def decode_scheduled_routine(
         ),
         state=state,
         revision=integer(fields["revision"], "routine revision"),
+        missed_slots=integer(fields["missed_slots"], "routine missed slots"),
+        overlapped_slots=integer(
+            fields["overlapped_slots"], "routine overlapped slots"
+        ),
+        recent_skips=tuple(
+            _decode_skipped_slot(item)
+            for item in sequence(fields["recent_skips"], "routine recent skips")
+        ),
         created_at=datetime_decode(fields["created_at"]),
         updated_at=datetime_decode(fields["updated_at"]),
+    )
+
+
+def _decode_skipped_slot(value: JsonValue) -> RoutineSkippedSlot:
+    fields = record_fields(
+        value, "RoutineSkippedSlot", ("scheduled_for", "kind", "recorded_at")
+    )
+    try:
+        kind = RoutineSkipKind(text(fields["kind"], "skipped slot kind"))
+    except ValueError:
+        raise ValueError("stored skipped slot enum is invalid") from None
+    return RoutineSkippedSlot(
+        scheduled_for=datetime_decode(fields["scheduled_for"]),
+        kind=kind,
+        recorded_at=datetime_decode(fields["recorded_at"]),
     )
 
 

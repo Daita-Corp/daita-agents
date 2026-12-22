@@ -448,13 +448,16 @@ class ModelAttemptRecord:
 class ModelCallPolicy:
     """Finite code-owned model execution, progress, transport and shutdown bounds."""
 
-    max_request_seconds: float = 180.0
-    max_attempt_seconds: float = 120.0
-    first_progress_timeout_seconds: float = 60.0
-    progress_idle_timeout_seconds: float = 30.0
+    max_request_seconds: float = 1200.0
+    max_attempt_seconds: float = 900.0
+    # Providers can be silent this long while working: keepalives come only about
+    # every 30 seconds, and some send a whole tool call at once.
+    first_progress_timeout_seconds: float = 180.0
+    progress_idle_timeout_seconds: float = 180.0
     input_count_timeout_seconds: float = 15.0
     connect_timeout_seconds: float = 5.0
-    read_timeout_seconds: float = 120.0
+    # At least the idle window, or the transport ends a quiet stream first.
+    read_timeout_seconds: float = 180.0
     write_timeout_seconds: float = 30.0
     pool_timeout_seconds: float = 5.0
     cleanup_timeout_seconds: float = 5.0

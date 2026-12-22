@@ -185,6 +185,7 @@ class Host:
             "log": self.paths.log,
             "agents": agents,
             "stopped": self.registry.stopped(),
+            "skipped_routines": self.registry.skipped(),
             "clients": sum(self.bus.attached(name) for name in agents),
         }
 
