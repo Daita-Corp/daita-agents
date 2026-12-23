@@ -64,6 +64,7 @@ from daita.llm.provider_definitions import (
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
+from daita.routines.models import RoutineIntent
 from daita.security import EmptySecretProvider, SecretReference
 from daita.semantics import SEMANTIC_SAVE_TOOL_NAME
 from daita.skills import Skill, validate_skill_name
@@ -739,6 +740,12 @@ class PresentationController:
         expected_revision: int,
         action: str,
     ) -> ScheduledRoutine:
+        if action == "revoke_writes":
+            return await self.require_agent().update_routine(
+                routine_id,
+                RoutineIntent(allow_writes=()),
+                expected_revision=expected_revision,
+            )
         operations = {
             "pause": self.require_agent().pause_routine,
             "resume": self.require_agent().resume_routine,

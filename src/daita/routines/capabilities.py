@@ -28,6 +28,7 @@ from ..loop.models import USER_ORIGINS, RunInput
 from .models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
+    WRITE_OPERATIONS,
     RoutineControlAction,
     RoutineIntent,
     RoutineOccurrence,
@@ -40,6 +41,7 @@ from .owner import (
     PreparedRoutine,
     RoutineError,
     RoutineOwner,
+    save_reason,
     schedule_payload,
     schedule_text,
 )
@@ -59,7 +61,7 @@ ROUTINE_SAVE_TOOL_NAME = "routine_save"
 ROUTINE_SAVE_DESCRIPTION = (
     "Save a routine: a self-contained prompt run on a schedule, optionally with "
     "only named sources. Omit routine_id to create; with it, omitted fields keep "
-    "their values. Runs ask before writes."
+    "their values. Runs ask before each write not in allow_writes."
 )
 ROUTINE_CONTROL_CAPABILITY_ID = "routines.control"
 ROUTINE_CONTROL_EXECUTOR_ID = "routines.control.executor"
@@ -318,11 +320,13 @@ class RoutineCapabilityDomain:
             is not OperationalEffect.MANAGE_SCHEDULED_ROUTINE
         ):
             raise ValueError("routine domain received an unsupported effect")
-        reason = {
-            ROUTINE_CREATE_CAPABILITY_ID: "Save this routine? Each run uses the "
-            "agent's current model and asks before any write.",
-            ROUTINE_UPDATE_CAPABILITY_ID: "Save these changes to the routine?",
-        }.get(capability.id, "Apply this routine control action once?")
+        reason = (
+            "Apply this routine control action once?"
+            if capability.id == ROUTINE_CONTROL_CAPABILITY_ID
+            else save_reason(
+                fingerprint, created=capability.id == ROUTINE_CREATE_CAPABILITY_ID
+            )
+        )
         return SideEffectPlan(
             approval_arguments=fingerprint,
             approval_reason=reason,
@@ -569,6 +573,26 @@ def _save_schema(*, update: bool) -> dict[str, object]:
             "items": {"type": "string"},
             "description": "Names or ids; default all.",
         },
+        "allow_writes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "table": {"type": "string"},
+                    "operations": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(WRITE_OPERATIONS)},
+                    },
+                },
+                "required": ["source", "table", "operations"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "Writes runs may make without asking, when the person wants that; "
+                "needs sources. An upsert is insert and update. [] removes them."
+            ),
+        },
     }
     if update:
         properties["routine_id"] = {"type": "string"}
@@ -698,6 +722,14 @@ def routine_projection(item: ScheduledRoutine) -> dict[str, object]:
             }
             for skip in item.recent_skips
         ),
+        "writes_without_asking": tuple(
+            {
+                "source_id": grant.source_id,
+                "table": grant.table,
+                "operations": grant.operations,
+            }
+            for grant in item.grants
+        ),
     }
 
 
@@ -726,6 +758,7 @@ def routine_inspection_projection(
         "recent_occurrences": tuple(
             _occurrence_payload(occurrence) for occurrence in item.recent_occurrences
         ),
+        "lapsed_grant_tables": item.lapsed_grant_tables,
     }
 
 

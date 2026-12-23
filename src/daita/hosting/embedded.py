@@ -254,7 +254,7 @@ from ..routines.models import (
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
 )
-from ..routines.owner import PreparedRoutine, RoutineOwner
+from ..routines.owner import PreparedRoutine, RoutineOwner, save_reason
 from ..routines.supervisor import RoutineSupervisor
 from ..run_modes import MODE_POLICIES
 from ..scope import (
@@ -3551,8 +3551,9 @@ class EmbeddedAgent:
                 tool_name=ROUTINE_SAVE_TOOL_NAME,
                 capability_id=capability_id,
                 arguments=prepared.card,
-                reason="Save this routine? Each run uses the agent's current model "
-                "and asks before any write.",
+                reason=save_reason(
+                    prepared.card, created=capability_id == "routines.create"
+                ),
             )
             if (
                 request.render_arguments_for_review() is None

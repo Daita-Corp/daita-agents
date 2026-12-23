@@ -163,8 +163,24 @@ SELECT
         WHERE foreign_key.confrelid = relation.oid
           AND foreign_key.contype = 'f'
           AND (
-              foreign_key.confdeltype IN ('c', 'n', 'd')
-              OR foreign_key.confupdtype IN ('c', 'n', 'd')
+              -- A write with no columns is a DELETE.
+              (
+                  foreign_key.confdeltype IN ('c', 'n', 'd')
+                  AND pg_catalog.cardinality($3::pg_catalog.text[]) = 0
+                  AND pg_catalog.cardinality($4::pg_catalog.text[]) = 0
+              )
+              -- An update cascades only from a key column it changes.
+              OR (
+                  foreign_key.confupdtype IN ('c', 'n', 'd')
+                  AND EXISTS (
+                      SELECT 1
+                      FROM pg_catalog.pg_attribute AS referenced
+                      WHERE referenced.attrelid = relation.oid
+                        AND referenced.attnum = ANY(foreign_key.confkey)
+                        AND referenced.attname::pg_catalog.text
+                            = ANY($3::pg_catalog.text[])
+                  )
+              )
           )
     ) AS cascades,
     (
@@ -1204,7 +1220,7 @@ def _preview(
         warnings.append("where_matches_every_row")
     if live.triggers:
         warnings.append("triggers_not_previewed")
-    if live.cascades and facts.operation != "insert":
+    if live.cascades:
         warnings.append("cascades_not_previewed")
     if scan.samples_omitted:
         warnings.append("oversized_samples_omitted")

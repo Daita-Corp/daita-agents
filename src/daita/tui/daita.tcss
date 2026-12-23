@@ -1233,7 +1233,8 @@ SourceSetupScreen #onboard-error.-error {
     margin-right: 3;
 }
 
-#approval-inline-yes {
+#approval-inline-yes,
+#approval-inline-always {
     color: $primary;
 }
 

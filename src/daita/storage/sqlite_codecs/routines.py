@@ -17,6 +17,7 @@ from ...routines.models import (
     RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
+    TableWriteGrant,
 )
 from .common import (
     JsonValue,
@@ -77,6 +78,19 @@ def encode_scheduled_routine(value: ScheduledRoutine) -> str:
                     )
                     for item in value.recent_skips
                 ],
+                "grants": [
+                    record(
+                        "TableWriteGrant",
+                        {
+                            "source_id": item.source_id,
+                            "resource_id": item.resource_id,
+                            "table": item.table,
+                            "operations": list(item.operations),
+                            "permission_fingerprint": item.permission_fingerprint,
+                        },
+                    )
+                    for item in value.grants
+                ],
                 "created_at": datetime_encode(value.created_at),
                 "updated_at": datetime_encode(value.updated_at),
             },
@@ -116,6 +130,7 @@ def decode_scheduled_routine(
             "missed_slots",
             "overlapped_slots",
             "recent_skips",
+            "grants",
             "created_at",
             "updated_at",
         ),
@@ -175,6 +190,9 @@ def decode_scheduled_routine(
             _decode_skipped_slot(item)
             for item in sequence(fields["recent_skips"], "routine recent skips")
         ),
+        grants=tuple(
+            _decode_grant(item) for item in sequence(fields["grants"], "routine grants")
+        ),
         created_at=datetime_decode(fields["created_at"]),
         updated_at=datetime_decode(fields["updated_at"]),
     )
@@ -192,6 +210,23 @@ def _decode_skipped_slot(value: JsonValue) -> RoutineSkippedSlot:
         scheduled_for=datetime_decode(fields["scheduled_for"]),
         kind=kind,
         recorded_at=datetime_decode(fields["recorded_at"]),
+    )
+
+
+def _decode_grant(value: JsonValue) -> TableWriteGrant:
+    fields = record_fields(
+        value,
+        "TableWriteGrant",
+        ("source_id", "resource_id", "table", "operations", "permission_fingerprint"),
+    )
+    return TableWriteGrant(
+        source_id=text(fields["source_id"], "grant source"),
+        resource_id=text(fields["resource_id"], "grant resource"),
+        table=text(fields["table"], "grant table"),
+        operations=_text_sequence(fields["operations"], "grant operations"),
+        permission_fingerprint=text(
+            fields["permission_fingerprint"], "grant permission"
+        ),
     )
 
 

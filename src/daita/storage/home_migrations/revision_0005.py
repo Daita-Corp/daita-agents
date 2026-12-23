@@ -1,4 +1,4 @@
-"""Add skipped-slot history to routines and move old model call limits to the new defaults."""
+"""Add skipped-slot history and grants to routines; raise old default model call limits."""
 
 from __future__ import annotations
 
@@ -90,7 +90,10 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
             if record["__record__"] != "ScheduledRoutine":
                 raise ValueError("Historical routine record is invalid")
             # Slots skipped before this revision were only logged.
-            record["fields"].update(missed_slots=0, overlapped_slots=0, recent_skips=[])
+            # No routine could be granted a write before, so each still asks.
+            record["fields"].update(
+                missed_slots=0, overlapped_slots=0, recent_skips=[], grants=[]
+            )
             connection.execute(
                 "UPDATE scheduled_routines SET data = ? "
                 "WHERE agent_id = ? AND routine_id = ?",
@@ -106,6 +109,8 @@ REVISION_5 = HomeMigration(
     definition=(
         "Each routine gains a count of missed and of overlapped scheduled times and its latest "
         "skipped times, all starting empty: earlier skips were only logged. "
+        "Each routine gains an empty list of writes it may make without asking, so existing "
+        "routines keep asking. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it."
     ),

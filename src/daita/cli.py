@@ -80,6 +80,7 @@ def _effect_receipt_mapping(receipt: EffectReceipt) -> dict[str, object]:
     return FrozenJsonObject.from_mapping(
         {
             **receipt.material(),
+            "approved_in_advance": receipt.capability_grant_digest is not None,
             "receipt_digest": receipt.receipt_digest,
             "resolution": (
                 None
@@ -577,7 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
         "routines",
         help=(
             "scheduled routines: a title, a prompt and a schedule; each run asks "
-            "before any write (execution requires an open host)"
+            "before each write not in allow_writes (execution requires an open host)"
         ),
     )
     routine_commands = routines.add_subparsers(
@@ -634,8 +635,8 @@ def build_parser() -> argparse.ArgumentParser:
         action.add_argument(
             "--spec",
             type=Path,
-            help="JSON file with title, prompt, schedule, sources and "
-            "run_immediately; flags override it",
+            help="JSON file with title, prompt, schedule, sources, "
+            "allow_writes and run_immediately; flags override it",
         )
         if command == "create":
             action.add_argument(

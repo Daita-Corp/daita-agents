@@ -655,6 +655,25 @@ class SQLStateStore:
             ),
         )
 
+    async def allow_routine_write(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        grant_facts: Mapping[str, object],
+    ) -> bool:
+        return await run_sql_transaction(
+            self._database,
+            lambda connection: _routine_store.allow_routine_write(
+                connection,
+                agent_id,
+                routine_id,
+                expected_revision=expected_revision,
+                grant_facts=grant_facts,
+            ),
+        )
+
     async def transition_scheduled_routine(
         self,
         agent_id: str,

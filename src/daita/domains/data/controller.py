@@ -832,6 +832,22 @@ class DataCapabilityDomain:
                     "intent_sha256": fingerprint["intent_sha256"],
                 }
             ),
+            # A cascade reaches tables no grant names, so that write always asks.
+            grant_facts=(
+                None
+                if cast(Mapping[str, object], fingerprint["review"])["cascades"]
+                else FrozenJsonObject.from_mapping(
+                    {
+                        "source_id": source_id,
+                        "resource_id": write.resource_id,
+                        "table": write.table,
+                        "operations": sorted(write.operations),
+                        "permission_fingerprint": execution.arguments[
+                            "_write_permission"
+                        ],
+                    }
+                )
+            ),
         )
 
     async def finalize_output(
@@ -1427,6 +1443,9 @@ class DataCapabilityDomain:
         prepared: dict[str, object] = dict(arguments)
         prepared["_adapter_id"] = adapter_id
         prepared["_write"] = checked.to_mapping()
+        prepared["_write_permission"] = scopes[
+            checked.resource_id
+        ].authorization_fingerprint
         # The admission policy reads the touched tables here.
         prepared["resource_ids"] = checked.resource_ids
         return FrozenJsonObject.from_mapping(prepared)

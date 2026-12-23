@@ -177,3 +177,46 @@ async def test_routines_screen_keeps_actions_inside_compact_panel(monkeypatch):
             <= actions.region.right
         )
         app.exit(0)
+
+
+async def test_revoking_writes_from_the_routines_page_saves_an_empty_list(monkeypatch):
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    summary = ScheduledRoutineSummary(
+        routine_id="routine-ui",
+        title="Daily totals",
+        state=RoutineState.ACTIVE,
+        schedule_kind=ScheduleKind.INTERVAL,
+        next_due_at=datetime(2026, 8, 28, 12, tzinfo=UTC),
+        revision=3,
+        occurrence_count=0,
+        consecutive_failures=0,
+    )
+    saved = []
+
+    class _Agent:
+        async def list_routines(self, *, limit):
+            return (summary,)
+
+        async def update_routine(self, routine_id, intent, *, expected_revision):
+            saved.append((routine_id, intent.allow_writes, expected_revision))
+
+    monkeypatch.setattr(app.controller, "require_agent", _Agent)
+    async with app.run_test(size=(110, 36)) as pilot:
+        await app.push_screen(RoutinesScreen())
+        manager = app.screen
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if manager.query_one("#routines-list", OptionList).option_count:
+                break
+        await pilot.press("w")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if isinstance(app.screen, ConfirmScreen):
+                break
+        await pilot.press("y")
+        for _ in range(100):
+            await pilot.pause(0.05)
+            if saved:
+                break
+        assert saved == [("routine-ui", (), 3)]
+        app.exit(0)

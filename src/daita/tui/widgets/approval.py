@@ -32,6 +32,7 @@ class ApprovalPanel(Vertical):
     BINDINGS = [
         Binding("y", "approve", "Approve once", show=True),
         Binding("n", "deny", "Deny", show=True),
+        Binding("a", "always_allow", "Always allow", show=True),
         Binding("escape", "later", "Later", show=True),
         Binding("escape", "cancel", "Cancel", show=True),
     ]
@@ -41,6 +42,7 @@ class ApprovalPanel(Vertical):
         self._future: asyncio.Future[Answer | None] | None = None
         self._reviewable = False
         self._asks_secret = False
+        self._offers_always = False
         self._background = False
         self._key = ("", "")
         # Cards put aside with Esc; they no longer take the keyboard by themselves.
@@ -61,6 +63,7 @@ class ApprovalPanel(Vertical):
         with Horizontal(id="approval-inline-actions"):
             yield Button("y approve once", id="approval-inline-yes", compact=True)
             yield Button("n deny", id="approval-inline-no", compact=True)
+            yield Button("a always allow", id="approval-inline-always", compact=True)
             yield Button("esc later", id="approval-inline-later", compact=True)
             yield Button("close", id="approval-inline-close", compact=True)
             yield Label(
@@ -102,6 +105,8 @@ class ApprovalPanel(Vertical):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in ("later", "cancel"):
             return self._background == (action == "later")
+        if action == "always_allow":
+            return self._offers_always
         return super().check_action(action, parameters)
 
     async def request(self, request: ApprovalRequest) -> Answer | None:
@@ -130,7 +135,9 @@ class ApprovalPanel(Vertical):
             capability_id=request.capability_id,
             arguments_text=rendered,
             reason=request.reason,
+            always_allow=request.always_allow,
         )
+        self._offers_always = self._reviewable and request.always_allow is not None
         self.query_one("#approval-inline-text", Static).update(
             self._document_text(document)
         )
@@ -139,6 +146,7 @@ class ApprovalPanel(Vertical):
         )
         self.query_one("#approval-inline-yes", Button).display = self._reviewable
         self.query_one("#approval-inline-no", Button).display = self._reviewable
+        self.query_one("#approval-inline-always", Button).display = self._offers_always
         self.query_one("#approval-inline-later", Button).display = (
             self._background and self._reviewable
         )
@@ -234,6 +242,10 @@ class ApprovalPanel(Vertical):
         if self._reviewable:
             self._decide(ApprovalDecision.DENY)
 
+    def action_always_allow(self) -> None:
+        if self._offers_always:
+            self._decide(ApprovalDecision.ALWAYS_ALLOW)
+
     def action_cancel(self) -> None:
         self._decide(None)
 
@@ -251,6 +263,8 @@ class ApprovalPanel(Vertical):
             self.action_approve()
         elif event.button.id == "approval-inline-no":
             self.action_deny()
+        elif event.button.id == "approval-inline-always":
+            self.action_always_allow()
         elif event.button.id == "approval-inline-later":
             self.action_later()
         elif self._future is not None:

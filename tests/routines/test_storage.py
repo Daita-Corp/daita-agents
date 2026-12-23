@@ -38,6 +38,7 @@ from daita.routines.models import (
     RoutineOccurrenceDisposition,
     RoutineSlotKind,
     RoutineState,
+    TableWriteGrant,
 )
 from daita.storage.sqlite import SQLiteStateStore
 from daita.storage.sqlite_codecs.routines import (
@@ -55,7 +56,14 @@ from tests.routines._storage_support import (
 
 
 def test_routine_codec_v1_round_trip_is_exact() -> None:
-    routine = routine_record()
+    grant = TableWriteGrant(
+        source_id="source-1",
+        resource_id="resource-1",
+        table="public.daily",
+        operations=("insert", "update"),
+        permission_fingerprint="sha256:" + "1" * 64,
+    )
+    routine = replace(routine_record(), grants=(grant,))
     assert (
         decode_scheduled_routine(
             encode_scheduled_routine(routine),

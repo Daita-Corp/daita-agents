@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
 from hashlib import sha256
-from typing import Protocol
+from typing import Protocol, cast
 from zoneinfo import ZoneInfo
 
 from .._json import FrozenJsonObject
@@ -17,6 +17,7 @@ from ..errors import DaitaError, ErrorRetryability
 from ..loop.models import LoopExit, Transcript
 from ..scope import SOURCE_REF_PREFIX, ScopeRefs, scope_refs
 from ..sources.models import SourceRegistration
+from ..storage.sqlite_records import RelationalWriteScope
 from .models import (
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
     MAX_ROUTINE_LIST_PAGE_SIZE,
@@ -35,6 +36,7 @@ from .models import (
     ScheduledRoutine,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
+    TableWriteGrant,
     text_digest,
 )
 from .schedule import validate_schedule
@@ -144,6 +146,10 @@ class RoutineStore(Protocol):
     ) -> RoutineOccurrence | None: ...
 
     async def list_sources(self, agent_id: str) -> tuple[SourceRegistration, ...]: ...
+
+    async def list_relational_write_scopes(
+        self, agent_id: str, source_id: str
+    ) -> tuple[RelationalWriteScope, ...]: ...
 
     async def load(self, run_id: str) -> Transcript: ...
 
@@ -364,6 +370,22 @@ class RoutineOwner:
             if intent.title is not None
             else current.title if current is not None else ""
         )
+        names = {item.id: item.display_name for item in registrations}
+        scopes = await self._write_scopes(
+            source_ids if intent.allow_writes or current and current.grants else ()
+        )
+        if intent.allow_writes is not None:
+            grants = _resolve_grants(
+                intent.allow_writes, source_ids, registrations, names, scopes, refs
+            )
+        elif current is not None and (prompt, source_ids) == (
+            current.authorized_instruction,
+            current.source_ids,
+        ):
+            grants = current.grants
+        else:
+            # A person approved the old grants for another prompt or sources.
+            grants = ()
         if current is None:
             new_id = (
                 "routine-"
@@ -394,6 +416,7 @@ class RoutineOwner:
                 revision=1,
                 created_at=now,
                 updated_at=now,
+                grants=grants,
             )
         else:
             routine = replace(
@@ -405,8 +428,18 @@ class RoutineOwner:
                 source_ids=source_ids,
                 revision=current.revision + 1,
                 updated_at=max(now, current.updated_at),
+                grants=grants,
             )
-        names = {item.id: item.display_name for item in registrations}
+        writes: dict[str, object] = {}
+        if grants:
+            writes["writes_without_asking"] = tuple(
+                _grant_text(item, names, scopes) for item in grants
+            )
+            writes["other_writes"] = "Ask each time"
+        elif current is not None and current.grants:
+            writes["writes_without_asking"] = "None. Every write asks again." + (
+                " The prompt or sources changed." if intent.allow_writes is None else ""
+            )
         card = FrozenJsonObject.from_mapping(
             {
                 "title": routine.title,
@@ -421,6 +454,7 @@ class RoutineOwner:
                     if routine.source_ids
                     else "All current sources"
                 ),
+                **writes,
             }
         )
         return PreparedRoutine(
@@ -475,7 +509,14 @@ class RoutineOwner:
             routine_id,
             limit=MAX_ROUTINE_HISTORY_PAGE_SIZE,
         )
-        return ScheduledRoutineInspection(routine, tuple(occurrences))
+        scopes = await self._write_scopes(
+            tuple(sorted({item.source_id for item in routine.grants}))
+        )
+        return ScheduledRoutineInspection(
+            routine,
+            tuple(occurrences),
+            tuple(item.table for item in routine.grants if not _applies(item, scopes)),
+        )
 
     async def list_active_occurrences(
         self, *, limit: int = MAX_ROUTINE_HISTORY_PAGE_SIZE
@@ -583,6 +624,19 @@ class RoutineOwner:
             )
         self._notify()
         return updated
+
+    async def _write_scopes(
+        self, source_ids: tuple[str, ...]
+    ) -> dict[str, RelationalWriteScope]:
+        """The tables a person enabled for writing in these sources, by table ID."""
+
+        return {
+            scope.resource_id: scope
+            for source_id in source_ids
+            for scope in await self._store.list_relational_write_scopes(
+                self.agent_id, source_id
+            )
+        }
 
     async def _load_owned(self, routine_id: str) -> ScheduledRoutine | None:
         if not isinstance(routine_id, str) or not routine_id:
@@ -839,6 +893,111 @@ def _resolve_sources(
     return tuple(sorted(resolved))
 
 
+def _resolve_grants(
+    requested: tuple[FrozenJsonObject, ...],
+    source_ids: tuple[str, ...],
+    registrations: tuple[SourceRegistration, ...],
+    names: Mapping[str, str],
+    scopes: Mapping[str, RelationalWriteScope],
+    refs: ScopeRefs | None,
+) -> tuple[TableWriteGrant, ...]:
+    """Bind each requested write to a table a person already enabled for it."""
+
+    if requested and not source_ids:
+        raise RoutineError(
+            "routine_grant_needs_sources",
+            "A routine that writes without asking must name its sources.",
+            ToolRecovery(
+                RecoveryKind.CORRECT_ARGUMENTS,
+                "List every source the routine reads or writes in sources.",
+            ),
+        )
+    grants: dict[str, TableWriteGrant] = {}
+    for item in requested:
+        (source_id,) = _resolve_sources((str(item["source"]),), registrations, refs)
+        source, table = names[source_id], str(item["table"])
+        if source_id not in source_ids:
+            raise RoutineError(
+                "routine_grant_source_not_named",
+                f"{source} is not one of the routine's sources.",
+                ToolRecovery(
+                    RecoveryKind.CORRECT_ARGUMENTS,
+                    "Add it to sources or leave it out of allow_writes.",
+                ),
+            )
+        operations = cast(tuple[str, ...], item["operations"])
+        enabled = {
+            scope.table: scope
+            for scope in scopes.values()
+            if scope.source_id == source_id
+        }
+        scope = enabled.get(table)
+        if scope is None or not set(operations) <= set(scope.allowed_operations):
+            allowed = "; ".join(
+                f"{name}: {', '.join(enabled[name].allowed_operations)}"
+                for name in sorted(enabled)
+            )
+            raise RoutineError(
+                "routine_grant_not_permitted",
+                f"{source} does not allow {', '.join(operations)} on {table}. "
+                f"Enabled for writing: {allowed or 'no table'}."[:1_024],
+                ToolRecovery(
+                    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+                    "A person enables writes for a table with /sources.",
+                ),
+            )
+        if scope.resource_id in grants:
+            raise RoutineError(
+                "routine_grant_repeated",
+                f"allow_writes lists {table} twice; give its operations once.",
+            )
+        grants[scope.resource_id] = TableWriteGrant(
+            source_id=source_id,
+            resource_id=scope.resource_id,
+            table=table,
+            operations=operations,
+            permission_fingerprint=scope.authorization_fingerprint,
+        )
+    return tuple(grants[key] for key in sorted(grants))
+
+
+def _applies(
+    grant: TableWriteGrant, scopes: Mapping[str, RelationalWriteScope]
+) -> bool:
+    scope = scopes.get(grant.resource_id)
+    return (
+        scope is not None
+        and scope.authorization_fingerprint == grant.permission_fingerprint
+    )
+
+
+def _grant_text(
+    grant: TableWriteGrant,
+    names: Mapping[str, str],
+    scopes: Mapping[str, RelationalWriteScope],
+) -> str:
+    text = (
+        f"{names.get(grant.source_id, grant.source_id)}, {grant.table}: "
+        + ", ".join(grant.operations)
+    )
+    if not _applies(grant, scopes):
+        return text + " (asks: the table's write permission changed)"
+    return text + f", up to {scopes[grant.resource_id].max_rows} rows per write"
+
+
+def save_reason(card: Mapping[str, object], *, created: bool) -> str:
+    """What the confirm card says above one routine save."""
+
+    if not created:
+        return "Save these changes to the routine?"
+    asks = (
+        "makes the writes listed below without asking"
+        if "other_writes" in card
+        else "asks before any write"
+    )
+    return f"Save this routine? Each run uses the agent's current model and {asks}."
+
+
 def _local(value: datetime, zone: tzinfo) -> str:
     return value.astimezone(zone).strftime("%a %Y-%m-%d %H:%M %Z")
 
@@ -911,6 +1070,7 @@ __all__ = [
     "RoutineStore",
     "RoutineSupervisorStore",
     "parse_schedule",
+    "save_reason",
     "schedule_payload",
     "schedule_text",
 ]

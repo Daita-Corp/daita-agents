@@ -247,9 +247,24 @@ expired claim with a new token, and skips routines whose run is going in this
 host, so a run that waited long for a slot still binds and nothing runs twice.
 Once a run is bound, recovery never rebinds it, and a run with no recorded
 result is never given another; the routine stays active, so its next slot skips
-rather than overlapping. Grants at creation
-(invariant 5) are stored only from home revision 5. An uncertain receipt
-pauses the routine until a person resolves it.
+rather than overlapping. An uncertain receipt pauses the routine until a person
+resolves it.
+
+A routine's grants (`TableWriteGrant`, invariant 5) live on its record. Each
+names a source, a table, its operations and the fingerprint of the table's
+write permission when it was given, so changing that permission ends the grant.
+`RoutineOwner.prepare` drops them when an edit changes the prompt or sources
+without listing `allow_writes` again. At the approval step the runtime compares
+the plan's `grant_facts` with the grants the routine holds; the transaction that
+reserves the receipt checks the digest against the routine again, so revoking,
+editing or pausing the routine stops a write not yet reserved. Only the main run
+matches, and it needs no approval handler to.
+
+`ApprovalDecision.ALWAYS_ALLOW` approves the open card and adds the grant its
+`always_allow` text describes. It is valid only for a request that carries that
+text. The save keeps the routine's revision, because the revision fences the run
+that is still waiting to write; if the routine changed while the card was open,
+nothing is saved and the write is refused.
 
 The retry is decided in the transaction that settles the finished run
 (`sql_routines.finalize_occurrence`), so the normal path and restart recovery

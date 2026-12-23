@@ -618,6 +618,30 @@ def revise_routine(
     return normalized
 
 
+def allow_routine_write(
+    connection: SQLConnection,
+    agent_id: str,
+    routine_id: str,
+    *,
+    expected_revision: int,
+    grant_facts: Mapping[str, object],
+) -> bool:
+    """Add one grant a person gave on a run's card; False if the routine changed.
+
+    The revision stays: it fences the run that asked, which has yet to write.
+    """
+
+    loaded = _load_routine_row(connection, agent_id, routine_id)
+    if (
+        loaded is None
+        or loaded[0].revision != expected_revision
+        or loaded[0].state is not RoutineState.ACTIVE
+    ):
+        return False
+    _replace_routine_row(connection, loaded[1], loaded[0].allowing(grant_facts))
+    return True
+
+
 def transition_routine(
     connection: SQLConnection,
     agent_id: str,

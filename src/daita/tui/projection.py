@@ -903,6 +903,7 @@ def approval_review_document(
     arguments_text: str | None,
     reason: str | None = None,
     requester: str | None = None,
+    always_allow: str | None = None,
 ) -> tuple[str | None, bool]:
     """Return the review document and whether it is reviewable.
 
@@ -929,6 +930,15 @@ def approval_review_document(
         if reason is not None and reason != DEFAULT_APPROVAL_REASON
         else ""
     )
+    standing = (
+        "Always allow would let this routine "
+        + sanitize_terminal_text(
+            always_allow, maximum=1_024, preserve_lines=False, fallback="write"
+        )
+        + " without asking.\n"
+        if always_allow is not None
+        else ""
+    )
     summary = (
         approval_summary(arguments_text, capability_id)
         if capability_id in {"control.resolve_effect", "data.write"}
@@ -941,6 +951,7 @@ def approval_review_document(
     document = (
         asked_by
         + said
+        + standing
         + summary
         + tool
         + "\n"
