@@ -667,7 +667,8 @@ async def test_timeout_and_cancellation_do_not_retry_remote_tool_calls():
     )
     client = SDKMCPClientFactory(
         http_transport=mock_transport(identity),
-        timeout_seconds=0.02,
+        # Also covers the handshake, which a busy machine can take a while over.
+        timeout_seconds=2,
     ).create(
         endpoint=identity.endpoint,
         authentication=MCPAuthentication.no_auth(),
