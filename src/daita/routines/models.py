@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import Enum
 from hashlib import sha256
-from typing import TypeAlias, cast
+from typing import Any, TypeAlias, cast
 
-from .._json import FrozenJsonObject
+from .._json import FrozenJsonObject, canonical_json
 from ..distribution.models import (
     MAX_DISTRIBUTION_TARGETS,
     MAX_OUTCOME_ARTIFACT_BYTES,
@@ -71,6 +71,7 @@ ROUTINE_OUTCOME = OutcomeContract(
 )
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+WRITE_OPERATIONS = ("insert", "update", "delete")
 _FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,127}\Z")
 
 
@@ -358,8 +359,10 @@ class RoutineIntent:
     """What a person asks a routine to do: the one shape every surface uses.
 
     ``schedule`` is a typed schedule or its JSON shape, which may use relative
-    timing that the owner resolves when the routine is saved. On update an
-    omitted (``None``) field keeps its stored value.
+    timing that the owner resolves when the routine is saved. ``allow_writes``
+    lists the writes its runs make without asking, each a ``source``, ``table``
+    and ``operations``. On update an omitted (``None``) field keeps its stored
+    value, except that a new prompt or sources drop ``allow_writes``.
     """
 
     title: str | None = None
@@ -367,6 +370,7 @@ class RoutineIntent:
     schedule: RoutineSchedule | FrozenJsonObject | None = None
     sources: tuple[str, ...] | None = None
     run_immediately: bool = False
+    allow_writes: tuple[FrozenJsonObject, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.title is not None:
@@ -401,6 +405,8 @@ class RoutineIntent:
                 _text(item, "routine source")
         if type(self.run_immediately) is not bool:
             raise TypeError("run_immediately must be a boolean")
+        if self.allow_writes is not None:
+            object.__setattr__(self, "allow_writes", _allow_writes(self.allow_writes))
         object.__setattr__(self, "schedule", schedule)
         object.__setattr__(self, "sources", sources)
 
@@ -430,10 +436,95 @@ class RoutineIntent:
             ),
             sources=None if sources is None else tuple(cast(Iterable[str], sources)),
             run_immediately=cast(bool, value.get("run_immediately", False)),
+            allow_writes=cast(
+                tuple[FrozenJsonObject, ...] | None, value.get("allow_writes")
+            ),
         )
 
 
-_INTENT_FIELDS = ("title", "prompt", "schedule", "sources", "run_immediately")
+_INTENT_FIELDS = (
+    "title",
+    "prompt",
+    "schedule",
+    "sources",
+    "run_immediately",
+    "allow_writes",
+)
+
+
+def _operations(value: object, name: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, (list, tuple))
+        or not value
+        or len(set(value)) != len(value)
+        or not set(value) <= set(WRITE_OPERATIONS)
+    ):
+        raise ValueError(f"{name} must list insert, update or delete once each")
+    return tuple(item for item in WRITE_OPERATIONS if item in value)
+
+
+def _allow_writes(value: object) -> tuple[FrozenJsonObject, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) > MAX_ROUTINE_IDENTITY_ITEMS:
+        raise ValueError("routine allow_writes must be a bounded list")
+    writes = []
+    for item in value:
+        if not isinstance(item, Mapping) or set(item) != {
+            "source",
+            "table",
+            "operations",
+        }:
+            raise ValueError(
+                "each allow_writes entry needs source, table and operations"
+            )
+        _text(cast(str, item["source"]), "allow_writes source")
+        _text(cast(str, item["table"]), "allow_writes table")
+        _operations(item["operations"], "allow_writes operations")
+        writes.append(FrozenJsonObject.from_mapping(item))
+    return tuple(writes)
+
+
+@dataclass(frozen=True, slots=True)
+class TableWriteGrant:
+    """Writes to one table that a person let a routine make without asking.
+
+    It adds no permission: the table's own write permission still decides, and
+    the grant applies only while that permission is the one it was given under.
+    """
+
+    source_id: str
+    resource_id: str
+    table: str
+    operations: tuple[str, ...]
+    permission_fingerprint: str
+
+    def __post_init__(self) -> None:
+        _text(self.source_id, "grant source_id")
+        _text(self.resource_id, "grant resource_id")
+        _text(self.table, "grant table")
+        _digest(self.permission_fingerprint, "grant permission_fingerprint")
+        object.__setattr__(
+            self, "operations", _operations(self.operations, "grant operations")
+        )
+
+    @property
+    def digest(self) -> str:
+        """The identity a receipt records for the grant that allowed its write."""
+
+        return text_digest(
+            canonical_json({name: getattr(self, name) for name in self.__slots__})
+        )
+
+    def covers(self, facts: Mapping[str, object]) -> bool:
+        """Whether this grant allows the write a domain described as ``facts``."""
+
+        operations = set(cast(Iterable[str], facts["operations"]))
+        return (
+            facts["source_id"] == self.source_id
+            and facts["resource_id"] == self.resource_id
+            and facts["permission_fingerprint"] == self.permission_fingerprint
+            and bool(operations)
+            and operations <= set(self.operations)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -480,6 +571,8 @@ class ScheduledRoutine:
     missed_slots: int = 0
     overlapped_slots: int = 0
     recent_skips: tuple[RoutineSkippedSlot, ...] = ()  # newest first
+    # Writes its main run makes without a card; one per table.
+    grants: tuple[TableWriteGrant, ...] = ()
 
     def __post_init__(self) -> None:
         for value, name in (
@@ -550,9 +643,45 @@ class ScheduledRoutine:
             self.missed_slots + self.overlapped_slots, MAX_ROUTINE_RECENT_SKIPS
         ):
             raise ValueError("routine recent skips do not match their totals")
+        grants = tuple(self.grants)
+        if any(not isinstance(item, TableWriteGrant) for item in grants):
+            raise TypeError("routine grants are invalid")
+        if len(grants) > MAX_ROUTINE_IDENTITY_ITEMS or len(
+            {item.resource_id for item in grants}
+        ) != len(grants):
+            raise ValueError("routine grants repeat a table or exceed their bound")
+        if not {item.source_id for item in grants} <= set(sources):
+            raise ValueError("routine grants require their source to be named")
+        object.__setattr__(self, "grants", grants)
         object.__setattr__(self, "source_ids", sources)
         object.__setattr__(self, "last_delivery_ids", last_delivery_ids)
         object.__setattr__(self, "recent_skips", recent_skips)
+
+    def allowing(self, facts: Mapping[str, object]) -> ScheduledRoutine:
+        """This routine with a grant that also covers the write ``facts`` describe.
+
+        A grant for the same table keeps its operations only while its permission
+        is still the current one; a lapsed one is replaced by what was just shown.
+        """
+
+        asked = TableWriteGrant(**cast(dict[str, Any], dict(facts)))
+        held = next(
+            (item for item in self.grants if item.resource_id == asked.resource_id),
+            None,
+        )
+        if (
+            held is not None
+            and held.permission_fingerprint == asked.permission_fingerprint
+        ):
+            asked = replace(
+                asked,
+                operations=tuple(dict.fromkeys((*held.operations, *asked.operations))),
+            )
+        others = (item for item in self.grants if item is not held)
+        return replace(
+            self,
+            grants=tuple(sorted((*others, asked), key=lambda item: item.resource_id)),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,6 +847,8 @@ class ScheduledRoutineSummary:
 class ScheduledRoutineInspection:
     routine: ScheduledRoutine
     recent_occurrences: tuple[RoutineOccurrence, ...]
+    # Tables whose grant stopped applying because their write permission changed.
+    lapsed_grant_tables: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.routine, ScheduledRoutine):

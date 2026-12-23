@@ -38,6 +38,7 @@ class RoutinesScreen(ModalScreen[None]):
         Binding("p", "pause", "Pause", priority=True),
         Binding("u", "resume", "Resume", priority=True),
         Binding("n", "run_now", "Run now", priority=True),
+        Binding("w", "revoke_writes", "Ask before writes", priority=True),
         Binding("d", "disable", "Disable", priority=True),
     ]
 
@@ -111,6 +112,9 @@ class RoutinesScreen(ModalScreen[None]):
     def action_run_now(self) -> None:
         self._schedule("run_now")
 
+    def action_revoke_writes(self) -> None:
+        self._schedule("revoke_writes")
+
     def action_disable(self) -> None:
         self._schedule("disable")
 
@@ -175,10 +179,12 @@ class RoutinesScreen(ModalScreen[None]):
                     summary.routine_id, exact=action == "record"
                 )
                 return
+            title = safe_display(summary.title, fallback="selected routine")
             accepted = await self.app._await_modal(  # type: ignore[attr-defined]
                 ConfirmScreen(
-                    f"{action.replace('_', ' ').title()} routine "
-                    f"{safe_display(summary.title, fallback='selected routine')}?"
+                    f"Make routine {title} ask before every write?"
+                    if action == "revoke_writes"
+                    else f"{action.replace('_', ' ').title()} routine {title}?"
                 )
             )
             if not accepted:
@@ -365,7 +371,8 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         "",
         "Sources: " + (f"{len(sources)} named" if sources else "all current sources"),
         f"Used: {routine['charged_tokens']} tokens · ${routine['charged_cost_usd']} · {routine['attempt_count']} attempts",
-        "Each run uses the agent's current model and normal run limits, and asks before any write.",
+        "Each run uses the agent's current model and normal run limits.",
+        *_write_lines(inspection),
         "",
         "Recent runs",
     ]
@@ -396,6 +403,28 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         maximum=8000,
         preserve_lines=True,
         fallback="Assignment details unavailable.",
+    )
+
+
+def _write_lines(inspection: ScheduledRoutineInspection) -> tuple[str, ...]:
+    grants = inspection.routine.grants
+    if not grants:
+        return ("It asks before any write.",)
+    lapsed = inspection.lapsed_grant_tables
+    return (
+        "",
+        "Writes without asking (w to revoke)",
+        *(
+            f"{safe_display(item.table, fallback='table', maximum=256)}: "
+            + ", ".join(item.operations)
+            + (
+                " · asks: the table's write permission changed"
+                if item.table in lapsed
+                else ""
+            )
+            for item in grants
+        ),
+        "Any other write asks.",
     )
 
 

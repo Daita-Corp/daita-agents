@@ -1181,6 +1181,36 @@ async def test_where_true_and_cascades_are_called_out_on_the_card(
     assert await admin.fetchval("SELECT count(*) FROM shop.children") == 0
 
 
+async def test_a_cascade_is_named_only_when_the_write_can_cause_it(
+    admin: Any,
+    postgresql_only: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(_UPDATES, "shop.parents", ("id", "name"))
+    await admin.execute(
+        "ALTER TABLE shop.parents ADD COLUMN name text;"
+        "CREATE TABLE shop.followers (parent_id bigint REFERENCES shop.parents (id) "
+        "ON UPDATE CASCADE);"
+        f"GRANT ALL ON shop.parents, shop.followers TO {_ROLE};"
+    )
+    writes = await _agent(tmp_path, admin)
+    try:
+        upsert = "INSERT INTO shop.parents (id) VALUES (1) ON CONFLICT (id) DO UPDATE "
+        for sql, cascades in (
+            ("DELETE FROM shop.parents WHERE id = 1", ("shop.children",)),
+            ("UPDATE shop.parents SET id = 9 WHERE id = 2", ("shop.followers",)),
+            (upsert + "SET id = EXCLUDED.id + 5", ("shop.followers",)),
+            ("INSERT INTO shop.parents (id) VALUES (7)", ()),
+            ("UPDATE shop.parents SET name = 'x' WHERE id = 1", ()),
+            (upsert + "SET name = 'x'", ()),
+        ):
+            preview = await writes.previewed(await writes.checked(sql))
+            assert preview.cascades == cascades, sql
+    finally:
+        await writes.agent.close()
+
+
 async def test_a_denied_write_changes_nothing_and_leaves_no_receipt(
     writes: _Writes, admin: Any
 ) -> None:

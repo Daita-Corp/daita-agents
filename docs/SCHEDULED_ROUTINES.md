@@ -4,7 +4,8 @@ A routine is a title, a prompt and a schedule. Optionally it names the sources
 to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
 conversation's Inbox. Reads just run. A write to a source or an external
-action asks you first, as it would in a chat; a write you deny or leave
+action asks you first, as it would in a chat, unless you
+[allowed it in advance](#writes-without-asking); a write you deny or leave
 unanswered fails that run. The background host must be running for routines to progress (see
 [The background host](#the-background-host)).
 
@@ -16,6 +17,7 @@ unanswered fails that run. The background host must be running for routines to p
 | `prompt` | A self-contained instruction for each run. Name sources and tables by their catalog names. |
 | `schedule` | When it runs (below). |
 | `sources` | Optional source names or ids. Omitted means every current source. |
+| `allow_writes` | Optional tables its runs write to without asking ([below](#writes-without-asking)). Needs `sources`. |
 | `run_immediately` | Creation only: also run once now. Interval and calendar schedules only. |
 
 Everything else is a fixed default, with no option to change it:
@@ -101,7 +103,7 @@ pauses, resumes, runs now, or disables one routine.
 A foreground run that stops after a routine was saved does not undo the save;
 the terminal shows the saved receipt beside the stopped-run notice.
 
-## Writes ask first
+## Writes ask first, unless allowed
 
 A scheduled run can read the routine's sources and use every capability except
 local computer files and creating, changing or running routines and jobs. Its
@@ -127,8 +129,54 @@ the export folder are saved as in a chat; a save that would need a card there
 and the run goes on. A delegated sub-run
 cannot ask; its summary names what was refused, and the routine's run can ask
 for it. Library mode without an approval handler refuses the write at once with
-`approval_unavailable`. Permissions granted when a routine is created, so a
-matching write needs no card, are planned for a later home revision.
+`approval_unavailable`.
+
+### Writes without asking
+
+Ask for it when you create or change the routine, for example: "and let it
+update `public.daily_signups` in warehouse without asking me". The confirm card
+then lists each table, the operations allowed and the table's row limit.
+
+Or press `a` (**always allow**) on a routine's write card. It approves that write
+and lets the routine make the same kind of write to that table from then on, and
+the card says exactly what it would allow. The card offers it only for a write a
+permission can cover, and only when the routine names its sources; otherwise it
+says to name them.
+
+From the CLI or Python, pass `allow_writes`:
+
+```json
+{
+  "sources": ["warehouse"],
+  "allow_writes": [
+    {
+      "source": "warehouse",
+      "table": "public.daily_signups",
+      "operations": ["insert", "update"]
+    }
+  ]
+}
+```
+
+- **It adds no access.** The table must already be
+  [enabled for writing](RELATIONAL_WRITES.md) with those operations, and its
+  columns and row limit per write still apply. An allowed update or delete may
+  touch every row up to that limit. There is no separate limit per run.
+- **Everything else still asks:** another table or operation, an MCP action, and
+  a write whose foreign keys cascade into another table. A sub-run still cannot
+  write.
+- **An upsert needs both** `insert` and `update`. Prefer upserts: a plain insert
+  adds its rows again if you also use run now.
+- **It ends when what you approved changes.** A new prompt or new sources remove
+  it unless the same change lists `allow_writes` again; the card says so. A new
+  title or schedule keeps it. If the table's write permission changes, the
+  routine asks again until you allow it again.
+- **To revoke it,** press `w` in `/routines`, or save `"allow_writes": []`. This
+  also stops a write that has not started.
+
+The routine's details list its permissions and mark any that no longer apply.
+Every such write has a receipt marked `approved_in_advance`; the one you answered
+with **always allow** does not, because you approved it at the time.
 
 Receipts keep their recovery rules: an uncertain outcome pauses the routine
 until you resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)),

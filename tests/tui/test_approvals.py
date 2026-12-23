@@ -14,6 +14,7 @@ from tests.tui._support import (
     ApprovalDecision,
     ApprovalPanel,
     ApprovalRequest,
+    Button,
     ChatScreen,
     Composer,
     ComposeResult,
@@ -448,4 +449,36 @@ async def test_a_background_card_gives_way_to_the_chats_own_card():
         await pilot.press("y")
         await pilot.pause()
         assert await background is ApprovalDecision.APPROVE
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_always_allow_is_offered_and_answered_only_when_the_card_has_it():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        panel = chat.query_one(ApprovalPanel)
+        allowed = "insert rows in public.daily"
+        for always_allow, answer in (
+            (None, ApprovalDecision.DENY),
+            (allowed, ApprovalDecision.ALWAYS_ALLOW),
+        ):
+            request = replace(_background_request(), always_allow=always_allow)
+            pending = asyncio.create_task(app.handle_approval(request))
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if panel.has_focus_within:
+                    break
+            offered = always_allow is not None
+            assert panel.query_one("#approval-inline-always", Button).display is offered
+            text = str(panel.query_one("#approval-inline-text", Static).content)
+            assert (allowed in text) is offered
+            await pilot.press("a")
+            await pilot.pause()
+            assert pending.done() is offered
+            if not offered:
+                await pilot.press("n")
+            assert await pending is answer
         app.exit(0)

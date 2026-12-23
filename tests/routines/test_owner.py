@@ -14,6 +14,7 @@ import daita.routines.owner as owner_module
 from daita import Agent, SQLiteSource
 from daita._json import FrozenJsonObject
 from daita.capabilities import OperationalEffect
+from daita.catalog.models import ResourceKind, catalog_resource_id
 from daita.llm.models import FinishReason, ModelResponse
 from daita.llm.providers.mock import MockModelProvider
 from daita.routines.capabilities import (
@@ -32,6 +33,7 @@ from daita.routines.owner import RoutineError, RoutineOwner
 from daita.scope import scope_refs
 from daita.sources.models import SourceRegistration
 from daita.storage.sqlite import SQLiteStateStore
+from daita.storage.sqlite_records import RelationalWriteScope
 from tests.support.workspace import workspace_for
 
 NOW = datetime(2026, 9, 23, 16, tzinfo=UTC)
@@ -462,3 +464,79 @@ async def test_sources_accept_only_a_stored_origin_runs_handles(
             assert refused.value.code == "routine_source_unknown"
     finally:
         await agent.close()
+
+
+def _writes(source: str, table: str, *operations: str) -> FrozenJsonObject:
+    return FrozenJsonObject.from_mapping(
+        {"source": source, "table": table, "operations": operations}
+    )
+
+
+async def test_allowed_writes_last_until_the_prompt_or_sources_change(
+    store: SQLiteStateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sales = await _source(store, "sales")
+    stock = await _source(store, "stock")
+    scope = RelationalWriteScope(
+        agent_id="agent-1",
+        source_id=sales.id,
+        resource_id=catalog_resource_id(sales.id, ResourceKind.TABLE, "public.daily"),
+        table="public.daily",
+        allowed_operations=("insert", "update"),
+        allowed_insert_columns=("day",),
+        allowed_update_columns=("total",),
+        max_rows=500,
+        authorization_fingerprint="sha256:" + "1" * 64,
+    )
+
+    async def scopes(agent_id: str, source_id: str) -> tuple[RelationalWriteScope, ...]:
+        return (scope,) if source_id == sales.id else ()
+
+    monkeypatch.setattr(store, "list_relational_write_scopes", scopes)
+    owner = _owner(store)
+
+    async def create(sources: tuple[str, ...] | None, writes: FrozenJsonObject):
+        return await owner.prepare(
+            replace(_INTENT, sources=sources, allow_writes=(writes,)),
+            conversation_id="conversation-1",
+            identity="grants",
+        )
+
+    daily = _writes("sales", "public.daily", "insert", "update")
+    for sources, writes, code in (
+        (None, daily, "routine_grant_needs_sources"),
+        (("stock",), daily, "routine_grant_source_not_named"),
+        (("sales",), _writes("sales", "public.daily", "delete"), None),
+        (("sales",), _writes("sales", "public.other", "insert"), None),
+    ):
+        with pytest.raises(RoutineError) as refused:
+            await create(sources, writes)
+        assert refused.value.code == (code or "routine_grant_not_permitted")
+
+    prepared = await create(("sales",), daily)
+    assert prepared.card["writes_without_asking"] == (
+        "sales, public.daily: insert, update, up to 500 rows per write",
+    )
+    saved = await owner.save(prepared)
+    assert [item.operations for item in saved.grants] == [("insert", "update")]
+
+    async def edited(**changes: object):
+        return await owner.prepare(
+            RoutineIntent(**changes),  # type: ignore[arg-type]
+            conversation_id=None,
+            identity="edit",
+            routine_id=saved.routine_id,
+        )
+
+    kept = await edited(title="Daily", schedule=IntervalSchedule(7_200, NOW))
+    assert kept.routine.grants == saved.grants
+    for changes in (
+        {"prompt": "Write something else."},
+        {"sources": ("sales", stock.id)},
+        {"allow_writes": ()},
+    ):
+        ended = await edited(**changes)
+        assert ended.routine.grants == ()
+        assert "Every write asks again" in str(ended.card["writes_without_asking"])
+    again = await edited(prompt="Write something else.", allow_writes=(daily,))
+    assert again.routine.grants == saved.grants

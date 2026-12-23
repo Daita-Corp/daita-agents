@@ -405,9 +405,8 @@ class CapabilityGrant:
     """A standing grant recorded by an older routine run; decoded, never issued.
 
     Released home revisions stored grants inside run scopes, and their
-    decoders still read them. No current code creates or honours one: until
-    grants are stored (home revision 5), every effect is approved at the time
-    (invariant 5).
+    decoders still read them. No current code creates or honours one: a
+    routine's grants are ``TableWriteGrant`` records on the routine itself.
     """
 
     grant_id: str
@@ -1026,6 +1025,8 @@ class ToolPresentation:
 
 class ApprovalDecision(str, Enum):
     APPROVE = "approve"
+    # Also stop asking for what the request's ``always_allow`` names.
+    ALWAYS_ALLOW = "always_allow"
     DENY = "deny"
 
 
@@ -1042,8 +1043,15 @@ class ApprovalRequest:
     # Set when approving also needs one secret from the person, such as an API
     # key: the card asks for it privately and it never reaches the model.
     secret_label: str | None = None
+    # What ``ApprovalDecision.ALWAYS_ALLOW`` lets the asking routine do without a
+    # card from now on; None when this request cannot be always allowed.
+    always_allow: str | None = None
 
     def __post_init__(self) -> None:
+        if self.always_allow is not None:
+            _text(self.always_allow, "approval always_allow")
+            if len(self.always_allow) > 1_024:
+                raise ValueError("approval always_allow must be bounded text")
         if self.secret_label is not None:
             _text(self.secret_label, "approval secret label")
             if len(self.secret_label) > 200:

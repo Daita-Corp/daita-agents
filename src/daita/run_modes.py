@@ -208,8 +208,8 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         scratch=_SCRATCH_BACKGROUND,
     ),
     RunMode.ROUTINE: _policy(
-        # Asks at the time, as a job's main run does; grants at creation
-        # (home revision 5) will let a matching write go without a card.
+        # Asks at the time, as a job's main run does, unless one of the
+        # routine's grants covers the write.
         ApprovalRule(
             asks_person=True,
             card_seconds=600.0,

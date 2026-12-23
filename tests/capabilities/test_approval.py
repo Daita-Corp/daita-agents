@@ -59,6 +59,7 @@ def test_approval_records_and_write_invariants_are_exact_and_frozen():
     )
     assert tuple(ApprovalDecision) == (
         ApprovalDecision.APPROVE,
+        ApprovalDecision.ALWAYS_ALLOW,
         ApprovalDecision.DENY,
     )
     assert dict(request.arguments) == {"target": "memory", "content": "exact"}

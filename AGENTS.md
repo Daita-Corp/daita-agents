@@ -147,15 +147,16 @@ These protect users. Each comes with the reason it exists.
 5. **External effects are approved by a person, receipted and never replayed.**
    Every external effect is approved by a person, either at the time, bound to
    its exact arguments, or in advance through a narrow grant. A grant is shown
-   to the person when they create the routine or job, names the capability,
-   source, resource and kind of operation it allows (never "any SQL"), becomes
+   to the person when they give it, on the routine's or job's card or on the
+   card of a write it asks for, names the capability, source, resource and kind
+   of operation it allows (never "any SQL"), becomes
    void when the routine's or job's prompt or sources change, and can be
    revoked. Approving one refused action allows it once; widening a grant is a
    separate choice the person sees. Every effect is receipted before dispatch
    and never retried or replayed, and an uncertain outcome stays uncertain
    until a person resolves it. A run that can neither ask a person nor rely on
-   a matching grant refuses the effect at once. Grants are stored from home
-   revision 5; until then only approval at the time exists. *Why: duplicate or
+   a matching grant refuses the effect at once. Routines hold grants for
+   database tables; jobs and MCP actions ask at the time. *Why: duplicate or
    unexplained writes to a user's systems are the worst failure Daita can
    cause, and unattended work is where nobody would notice them; but a person
    approving the same scheduled write every day stops reading the card.*

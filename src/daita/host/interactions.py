@@ -217,6 +217,7 @@ def approval_handler(
             arguments_text=request.render_arguments_for_review(),
             reason=request.reason,
             requester=request.requester,
+            always_allow=request.always_allow,
         )
         ref = run_ref()
         waiting(ref, True)
@@ -273,11 +274,13 @@ def _validated_answer(
                     'answer must be {"decision": "approve", "secret": "…"}'
                 )
             SecretApproval(answer["secret"])
-        elif set(answer) != {"decision"} or answer["decision"] not in (
-            "approve",
-            "deny",
-        ):
-            raise ValueError('answer must be {"decision": "approve" | "deny"}')
+        else:
+            allowed = ["approve", "deny"]
+            if isinstance(approval, ApprovalRequest) and approval.always_allow:
+                allowed.insert(1, "always_allow")
+            if set(answer) != {"decision"} or answer["decision"] not in allowed:
+                choices = " | ".join(f'"{item}"' for item in allowed)
+                raise ValueError(f'answer must be {{"decision": {choices}}}')
     elif kind is InteractionKind.SOURCE_EDIT_CONFIRMATION:
         if set(answer) != {"accept"} or type(answer["accept"]) is not bool:
             raise ValueError('answer must be {"accept": true | false}')

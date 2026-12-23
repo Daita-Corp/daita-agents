@@ -6,6 +6,19 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **A routine can write to tables you name without asking each time.** Say so when
+  you create or change it, or pass `allow_writes`; the confirm card lists each
+  table, operation and row limit. Or press `a`, **always allow**, on the routine's
+  next write card. The table must already be enabled for writing.
+  Any other write still asks, as does one whose foreign keys cascade into another
+  table. A new prompt, new sources or a change to the table's write permission
+  ends it, and `w` in `/routines` revokes it. Each such write has a receipt marked
+  `approved_in_advance`. Routines saved before the upgrade keep asking. MCP
+  actions and jobs still ask every time.
+- **The PostgreSQL approval card warns of a cascade only when the write can cause
+  one.** An update to an ordinary column of a table others reference with
+  `ON DELETE CASCADE` showed the warning. An upsert that changes a referenced key
+  now shows it, and did not before.
 - **A routine now records the scheduled times it skipped.** Times missed while the
   host was down, and times that came while the previous run was still going, were
   only logged. `routine_inspect`, `daita routines inspect` and the routine's page

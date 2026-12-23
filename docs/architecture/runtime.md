@@ -293,10 +293,10 @@ runs continue with the denial. One-shot runs, sub-runs, and any run with no
 handler refuse the effect at once with `approval_unavailable` and the rule's
 refusal text, and open no card; where the rule says a refusal ends the run (job
 main runs and routines), the job waits as Needs you and the occurrence fails.
-Invariant 5 allows narrow grants given when a routine or job is created; they
-are stored from home revision 5, and until then there are none: a capability
-declares
-no unattended eligibility, and scheduled and job runs may use every capability
+Invariant 5 allows narrow grants. A domain describes what a grant must cover in
+`SideEffectPlan.grant_facts`, or leaves it unset so the effect always asks; only
+`data_write` sets it, and only a routine's main run holds grants (see
+[Jobs and routines](jobs-and-routines.md)). A capability declares no unattended eligibility, and scheduled and job runs may use every capability
 except the exclusion list in `hosting/embedded.py` (routine and job management;
 local computer files are outside their scope). Older run scopes and receipts may
 still record a grant from an earlier release; they are decoded as history and

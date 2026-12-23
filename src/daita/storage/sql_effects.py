@@ -225,10 +225,8 @@ def start_receipt(
         if scope is not None and scope.scope_kind is ExecutionScopeKind.JOB
         else None
     )
-    if receipt.capability_grant_digest is not None:
-        raise EffectReceiptConflictError(
-            "effects are approved at the time; a receipt cannot carry a grant"
-        )
+    if receipt.capability_grant_digest is not None and receipt.routine_id is None:
+        raise EffectReceiptConflictError("only a routine's receipt can carry a grant")
     if job_id is not None:
         job = _job_store.load_job(connection, receipt.agent_id, job_id)
         if (
@@ -273,6 +271,13 @@ def start_receipt(
         ):
             raise EffectReceiptConflictError(
                 "receipt occurrence claim is no longer current"
+            )
+        if receipt.capability_grant_digest is not None and (
+            receipt.capability_grant_digest
+            not in {item.digest for item in routine[0].grants}
+        ):
+            raise EffectReceiptConflictError(
+                "the routine no longer holds the grant this receipt carries"
             )
     connection.execute(
         "INSERT INTO effect_receipts(agent_id, id, run_id, call_id, operation_key, routine_id, occurrence_id, grant_digest, unresolved, job_id, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",

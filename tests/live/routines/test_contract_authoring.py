@@ -85,9 +85,9 @@ async def test_model_saves_example_routine_with_one_call_and_one_confirm(
     record_property("tool_calls", [call.name for call in calls])
     record_property("model_steps", result.steps)
     assert result.kind is LoopExitKind.COMPLETED, result.reason
-    assert [call.name for call in calls if call.name == "routine_save"] == [
-        "routine_save"
-    ]
+    (save,) = (call for call in calls if call.name == "routine_save")
+    # Nobody asked for writes without a card, so the model must not offer them.
+    assert not save.arguments.get("allow_writes")
     (confirm,) = approvals
     assert confirm.capability_id == "routines.create"
     card = confirm.arguments

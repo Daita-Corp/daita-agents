@@ -523,6 +523,14 @@ class WriteFacts:
     def columns(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys((*self.insert_columns, *self.update_columns)))
 
+    @property
+    def operations(self) -> frozenset[str]:
+        """What must be allowed: an upsert inserts and updates."""
+
+        return frozenset(
+            (self.operation, *(("update",) if self.update_columns else ()))
+        )
+
     def to_mapping(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in self.__slots__}
 
@@ -581,8 +589,7 @@ def write_permission_issue(
             "with /sources.",
             {"table": table},
         )
-    needed = {facts.operation, *(("update",) if facts.update_columns else ())}
-    missing = sorted(needed - set(scope.allowed_operations))
+    missing = sorted(facts.operations - set(scope.allowed_operations))
     if missing:
         return SqlValidationIssue(
             "write_operation_not_allowed",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from daita import ApprovalDecision, ApprovalRequest, SecretApproval
 from daita._json import FrozenJsonObject
 from daita.host.client import _answer
+from daita.host.codec import decode, encode
 from daita.host.events import EventBus
 from daita.host.interactions import InteractionHub, InteractionKind, approval_handler
 
@@ -67,6 +69,18 @@ async def test_a_secret_is_refused_where_the_card_asked_for_none() -> None:
         hub.answer("sales", interaction.id, {"decision": "approve", "secret": "k"})
     hub.answer("sales", interaction.id, {"decision": "deny"})
     assert await pending is ApprovalDecision.DENY
+
+
+async def test_always_allow_is_accepted_only_where_the_card_offers_it() -> None:
+    offered = replace(_request(None), always_allow="insert rows in public.daily")
+    answer: dict[str, object] = {"decision": "always_allow"}
+    assert (
+        await _ask(InteractionHub(_Bus()), offered, answer)
+        is ApprovalDecision.ALWAYS_ALLOW
+    )
+    assert decode(encode(offered)) == offered
+    with pytest.raises(ValueError, match="answer must be"):
+        await _ask(InteractionHub(_Bus()), _request(None), answer)
 
 
 async def test_the_client_sends_the_secret_only_with_an_approval() -> None:

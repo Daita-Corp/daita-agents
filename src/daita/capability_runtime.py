@@ -148,6 +148,7 @@ from .scope import EffectiveSourceScope
 
 if TYPE_CHECKING:
     from .domains.analysis.domain import AnalysisCapabilityDomain
+    from .routines.models import ScheduledRoutine
     from .storage.sqlite_records import EffectReceipt
 
 
@@ -201,6 +202,17 @@ class EffectReceiptStore(Protocol):
         max_receipts_per_run: int = 64,
     ) -> EffectReceipt: ...
     async def finish_effect_receipt(self, receipt: EffectReceipt) -> EffectReceipt: ...
+    async def load_scheduled_routine(
+        self, agent_id: str, routine_id: str
+    ) -> ScheduledRoutine | None: ...
+    async def allow_routine_write(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        grant_facts: Mapping[str, object],
+    ) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +296,9 @@ class SideEffectPlan:
     approval_reason: str = DEFAULT_APPROVAL_REASON
     recheck_after_approval: bool = True
     effect_intent: FrozenJsonObject | None = None
+    # What a routine's grant must cover for this write to need no card. None
+    # means no grant can cover it, so it always asks.
+    grant_facts: FrozenJsonObject | None = None
     # Approving also asks the person for this one secret (for example an API
     # key); the executor receives it as ``ToolExecution.approval_secret``.
     secret_label: str | None = None
@@ -2885,7 +2900,16 @@ class CapabilityRuntime:
         if capability.effect_receipt_policy is not None:
             self._validate_effect_plan(run, capability, domain, plan)
         approval_secret: str | None = None
-        if plan.approval_required:
+        facts = plan.grant_facts
+        routine = None if facts is None else await self._routine_with_grants(run)
+        grant_digest = (
+            None
+            if facts is None or routine is None
+            else next(
+                (item.digest for item in routine.grants if item.covers(facts)), None
+            )
+        )
+        if plan.approval_required and grant_digest is None:
             rule = run.approval_rule
             local_refusal = (
                 rule.local_refusal if capability.effect_receipt_policy is None else None
@@ -2915,15 +2939,25 @@ class CapabilityRuntime:
                     None,
                     ToolBatchCertainty.DEFINITE,
                 )
+            reason, always_allow = plan.approval_reason, None
+            if facts is not None and routine is not None:
+                if facts["source_id"] in routine.source_ids:
+                    verbs = " and ".join(cast(tuple[str, ...], facts["operations"]))
+                    always_allow = f"{verbs} rows in {facts['table']}"
+                else:
+                    reason += (
+                        " To be able to always allow it, name the routine's sources."
+                    )
             request = ApprovalRequest(
                 run_id=run.id,
                 call_id=call.id,
                 tool_name=call.name,
                 capability_id=capability.id,
                 arguments=plan.approval_arguments or arguments,
-                reason=plan.approval_reason,
+                reason=reason,
                 requester=None if session is None else session.options.requester,
                 secret_label=plan.secret_label,
+                always_allow=always_allow,
             )
             self._emit_approval_requested(
                 run,
@@ -2986,7 +3020,9 @@ class CapabilityRuntime:
                     None,
                     ToolBatchCertainty.DEFINITE,
                 )
-            if not isinstance(decision, ApprovalDecision):
+            if not isinstance(decision, ApprovalDecision) or (
+                decision is ApprovalDecision.ALWAYS_ALLOW and always_allow is None
+            ):
                 self._emit_approval_decided(
                     run,
                     call,
@@ -3031,6 +3067,17 @@ class CapabilityRuntime:
                     None,
                     ToolBatchCertainty.DEFINITE,
                 )
+            if decision is ApprovalDecision.ALWAYS_ALLOW:
+                assert routine is not None and facts is not None
+                assert self._effect_receipts is not None
+                # If the routine changed meanwhile nothing is saved, and reserving
+                # the receipt below refuses this write for the same reason.
+                await self._effect_receipts.allow_routine_write(
+                    run.agent_id,
+                    routine.routine_id,
+                    expected_revision=routine.revision,
+                    grant_facts=facts,
+                )
             self._emit_approval_decided(
                 run,
                 call,
@@ -3050,10 +3097,34 @@ class CapabilityRuntime:
             domain,
             sensitivity=sensitivity,
             approval_secret=approval_secret,
+            grant_digest=grant_digest,
             catalog_entry=catalog_entry,
             session=session,
             dispatch=dispatch,
         )
+
+    async def _routine_with_grants(self, run: RunInput) -> ScheduledRoutine | None:
+        """The routine whose grants this run may use, at the revision it runs.
+
+        Reserving the receipt checks again that it still holds the matched grant.
+        """
+
+        scope = run.execution_scope
+        if (
+            scope is None
+            or scope.routine_id is None
+            # A sub-run's writes are refused; only its main run holds the grants.
+            or not run.approval_rule.asks_person
+            or self._effect_receipts is None
+        ):
+            return None
+        routine = await self._effect_receipts.load_scheduled_routine(
+            run.agent_id, scope.routine_id
+        )
+        # An edit since this run started ends its claim to the routine's grants.
+        if routine is None or routine.revision != scope.routine_revision:
+            return None
+        return routine
 
     async def _execute_preflighted_side_effect(
         self,
@@ -3072,6 +3143,7 @@ class CapabilityRuntime:
         session: RunSession | None,
         dispatch: _DispatchState | None = None,
         approval_secret: str | None = None,
+        grant_digest: str | None = None,
     ) -> tuple[
         ToolResultBlock,
         ToolBatchInterruption | None,
@@ -3191,6 +3263,7 @@ class CapabilityRuntime:
                     domain,
                     sensitivity=sensitivity,
                     session=session,
+                    grant_digest=grant_digest,
                 )
             if session is not None:
                 session.evidence.record_outer_dispatch(call.id)
@@ -3319,11 +3392,10 @@ class CapabilityRuntime:
             raise ValueError(
                 "receipt-bearing effects require a canonical domain intent"
             )
-        # Every effect is approved by a person (invariant 5). Grants arrive
-        # with home revision 5, so today that approval is at the time, and
-        # runs that cannot ask (no rule or no handler) refuse before this point.
+        # Every effect is approved by a person (invariant 5), at the time or in
+        # advance through a routine's grant. A domain never waives that itself.
         if not plan.approval_required:
-            raise ValueError("external effects require exact per-call approval")
+            raise ValueError("external effects require a person's approval")
 
     async def _require_effects_unblocked(self, run: RunInput) -> EffectReceiptStore:
         store = self._effect_receipts
@@ -3353,6 +3425,7 @@ class CapabilityRuntime:
         *,
         sensitivity: ModelSensitivity,
         session: RunSession | None,
+        grant_digest: str | None,
     ) -> tuple[ToolResultBlock, ToolBatchInterruption | None, ToolBatchCertainty]:
         from .storage.errors import StorageError
         from .storage.sqlite_records import EffectReceipt, effect_receipt_id
@@ -3412,6 +3485,7 @@ class CapabilityRuntime:
             routine_id=routine_id,
             routine_revision=None if scope is None else scope.routine_revision,
             occurrence_id=None if scope is None else scope.occurrence_id,
+            capability_grant_digest=grant_digest,
         )
         active_task = asyncio.current_task()
         cancellations_before_reservation = (

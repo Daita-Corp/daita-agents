@@ -63,8 +63,9 @@ All of these must permit a write:
 2. **Daita write scope:** a person enabled that table, operation and those columns.
    Delete is enabled per table and never implied.
 3. **Live checks:** the table and role pass Daita's non-mutating checks.
-4. **Approval at the time:** every write is one call a person approves. Daita builds
-   the preview itself; routine occurrences, jobs and their sub-runs ask the same way.
+4. **Approval:** a person approves every write, one call at a time, except a routine's
+   writes they allowed in advance (see [Routines and jobs](#routines-and-jobs)). Daita
+   builds the preview itself.
 
 The model cannot enable permissions, grant privileges or approve its own write.
 The catalog is not involved: a table with no catalog entry can be enabled and
@@ -175,6 +176,8 @@ its warnings and how far Daita can verify:
 | `count` | Only the number of rows, and how many were inserted or updated, is compared | Everything else: a table with no such key, an update of every key, a generated key |
 
 Verify the source, table and SQL before **Approve once**. Denying performs no write.
+A routine's card can also offer **always allow** (see
+[Writes without asking](SCHEDULED_ROUTINES.md#writes-without-asking)).
 Approval is bound to that SQL, parameters, table structure, row identity and count, and
 cannot be reused. New row values join that binding only when the statement is free of
 time, randomness and functions whose result can change. Otherwise the sample shows new
@@ -261,8 +264,16 @@ stops while the card is open. A job card nobody answers within 10 minutes holds 
 as Needs you; a routine write that is denied or unanswered within 10 minutes writes
 nothing and fails the occurrence. A sub-run of either cannot write: its card would
 hold the run that delegated it, so the write is refused at once with
-`approval_unavailable` and no card opens. There is no standing permission to write
-without asking; permissions granted at creation are planned for home revision 5.
+`approval_unavailable` and no card opens.
+
+A routine can hold a standing permission for a table and its operations (see
+[Writes without asking](SCHEDULED_ROUTINES.md#writes-without-asking)). Its write skips
+only the card: the checks above, the preview, the row limit, the comparison before
+commit and the receipt all still apply. A write whose foreign keys cascade into another
+table always asks. In PostgreSQL that means a delete with `ON DELETE CASCADE`,
+`SET NULL` or `SET DEFAULT`, or an update or upsert that changes a referenced key
+column with the same rule for `ON UPDATE`. Triggers do not make it ask, nor do
+cascades the MySQL account cannot see; the preview names what it can.
 
 The full request's classification must fit the source's: higher-classified context
 cannot be stored in a lower-classified source merely because columns are writable.

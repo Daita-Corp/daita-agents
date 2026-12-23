@@ -10,8 +10,8 @@ Where durable state lives, how its format is versioned, and the release contract
 ## Current home revision
 
 The current agent-home format is **revision 5**. It keeps revision 4's tables and
-adds each routine's skipped-slot counts and latest skipped slots to its stored
-record, and moves saved model call limits still at their old defaults to the new
+adds each routine's skipped-slot counts and latest skipped slots and its write grants to its
+stored record, and moves saved model call limits still at their old defaults to the new
 ones. Revision 5 is unreleased: later changes for the same release amend its
 migration instead of adding another.
 
