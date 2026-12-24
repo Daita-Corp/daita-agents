@@ -72,8 +72,12 @@ ids in delegation context and summaries. Other retained artifacts stay refused.
 Sub-runs (`JOB_SUBRUN`) are flat: they have none of the job tools. Routine runs
 have the foreground job tools excluded and, of the job-run tools, only
 `delegate` (no `item`, since a routine has no checklist); the one exclusion list
-is in `hosting/embedded.py`. Code appends the names of tools a sub-run was
-refused for want of approval (`approval_unavailable`) to its summary.
+is in `hosting/embedded.py`. Code opens a sub-run's summary with what it knows
+for certain, so no length limit cuts it: what a job's sub-run wrote, totalled from
+its receipts in `JobOwner.end_delegation` whether it finished, failed, was
+stopped or was interrupted, with writes of unknown outcome on their own line;
+then the names of tools it was refused for want of approval
+(`approval_unavailable`).
 
 ### Background sub-runs
 
@@ -99,9 +103,10 @@ the job's sources (or every current source) and every capability except the
 exclusions, it has the agent's step, token and cost limits and the `JOB` time
 limits in `run_modes.MODE_POLICIES`, and it asks a person for approval (see
 *Limits, writes and cancellation*). Its start is a code-owned instruction plus an untrusted
-payload: the objective, checklist, delegation summaries, answers, the writes
-already committed (from receipts) and the previous run's last assistant
-message, shrunk oldest-first to fit its bound. Main runs live in a conversation
+payload: the objective, checklist, delegation summaries, answers, totals of the
+writes already committed (from every receipt of the job, by source, table and
+operation or by MCP tool; the 50 latest, then one entry counting the rest) and
+the previous run's last assistant message, shrunk oldest-first to fit its bound. Main runs live in a conversation
 named after the job; each sub-run has its own. Neither imports conversation
 history.
 

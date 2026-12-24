@@ -23,6 +23,12 @@ upgraded home; it says the home is newer and leaves it unchanged.
   still asks. A new prompt, new sources, or a change to the server's address,
   sign-in or the action itself ends it; checking the server again or connecting
   another one does not. `w` in `/routines` now revokes writes and actions.
+- **A continuing job is told what it has already written.** It was given only a
+  receipt id and a time for each write, and only the first 256. Now it gets rows
+  and writes for each table, and calls for each MCP action, counting every write.
+  A job with more than 256 writes also no longer misses one whose outcome is
+  unknown, and waits for you as it should. If a sub-run wrote anything, its
+  summary opens with what it wrote, even when it failed or was cut off.
 - **The PostgreSQL approval card warns of a cascade only when the write can cause
   one.** An update to an ordinary column of a table others reference with
   `ON DELETE CASCADE` showed the warning. An upsert that changes a referenced key

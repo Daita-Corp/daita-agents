@@ -118,7 +118,10 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
         payload = seen["payload"]
         assert isinstance(payload, Mapping)
         (committed,) = payload["committed_writes"]
-        assert committed["receipt_id"] == receipt.receipt_id
+        assert receipt.payload is not None
+        assert committed["table"] == receipt.payload["table"]
+        assert committed["source"] == "Company research"
+        assert (committed["rows"], committed["writes"]) == (1, 1)
         # Resuming never replays the write, and asks nothing more.
         assert db.inserts() == 1 and len(asked) == 1
     finally:
