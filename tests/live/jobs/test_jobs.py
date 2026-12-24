@@ -388,9 +388,9 @@ async def test_live_one_always_allow_in_a_chat_covers_its_jobs_subruns(
             assert len(asked) == 1
             job = await agent.start_job(
                 "Add two companies to write_acceptance.companies, each upserted on "
-                f"domain by its own sub-run with delegate: a.test, name A, evidence "
-                f"URL {url}; and b.test, name B, evidence URL {url}. Then report "
-                "what was saved.",
+                "domain by its own sub-run with delegate: a.test, name A, evidence "
+                "URL https://source.test/a; and b.test, name B, evidence URL "
+                "https://source.test/b. Then report what was saved.",
                 sources=(source.source_id,),
                 conversation_id=chat.conversation_id,
             )
