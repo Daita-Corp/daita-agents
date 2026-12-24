@@ -148,8 +148,12 @@ async def test_a_helper_reports_what_it_wrote_however_it_ends(
             model.main.clear()
             model.script(main=[main_ends])
             agent = await open_job_agent(tmp_path, model, reopen=True)
+        # The job waits as soon as it asks; its run then ends and stops the helper.
         waiting = await wait_for_job(
-            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU)
+            agent,
+            job.job_id,
+            lambda item: item.state is JobState.WAITING_FOR_YOU
+            and not item.running_delegations,
         )
         (delegation,) = waiting.delegations
         assert delegation.state is (
