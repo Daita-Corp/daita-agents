@@ -125,6 +125,7 @@ class ActionFixture:
         self.root = tmp_path
         self.clock = NOW
         self.model = ActionModel()
+        self.model_profile = ActionModel.model_profile
         self.approvals = []
         self.decision = ApprovalDecision.APPROVE
         self.limits: LoopLimits | None = None
@@ -187,7 +188,7 @@ class ActionFixture:
             "root": self.root,
             "workspace": workspace_for(self.root),
             "model": self.model,
-            "model_profile": self.model.model_profile,
+            "model_profile": self.model_profile,
             "clock": lambda: self.clock,
             "mcp_client_factory": self.factory,
             "approval_handler": self.approve,
@@ -198,6 +199,11 @@ class ActionFixture:
 
     async def start(self, *, selection=None, outbound=ModelSensitivity.INTERNAL):
         self.agent = await Agent.create("mcp-actions", **self.kwargs())
+        return await self.connect(selection=selection, outbound=outbound)
+
+    async def connect(self, *, selection=None, outbound=ModelSensitivity.INTERNAL):
+        """Review and enable the server's tools, as a person does."""
+
         selection = selection or MCPToolSelection(
             "notify",
             "notify",

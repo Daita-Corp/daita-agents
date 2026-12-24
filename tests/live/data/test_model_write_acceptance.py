@@ -12,6 +12,7 @@ MySQL and MariaDB stand-ins; select one server with ``-k``.
 import json
 import os
 from collections.abc import Mapping
+from unittest.mock import ANY
 
 import pytest
 
@@ -241,6 +242,22 @@ async def test_live_mixed_upsert_and_repeat(database, scenario_factory):
             + REPORT_INSTRUCTION,
             user_prompt="Please check and save that same batch again, even if nothing has changed, and tell me the result.",
         )
+        applies = [
+            pair
+            for pair in scenario.evidence[repeated.run_id]
+            if calls_for([pair], "data_write", "apply")
+        ]
+        assert applies, "The model never attempted the repeated write."
+        last = applies[-1][1]
+        if last.is_error:
+            # SQL that skips unchanged rows has nothing to write, so nobody is asked.
+            assert last.output["error"]["code"] == "write_target_not_found"
+            assert len(await scenario.agent.list_effects()) == 1
+            assert await database.rows() == actual
+            assert database.probe.mutations == database.probe.server_commits == 1
+            scenario.stages.append("unchanged_repeat_refused")
+            scenario.assert_report(repeated, "not_applied", (0, 0, ANY))
+            return
         written = assert_exact_preview(scenario, repeated_transcript)
         receipts = await scenario.agent.list_effects()
         assert len(receipts) == 2

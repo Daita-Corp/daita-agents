@@ -1222,6 +1222,20 @@ SourceSetupScreen #onboard-error.-error {
     margin-top: 1;
 }
 
+#approval-inline-choose {
+    width: 100%;
+    height: auto;
+    color: $text-muted;
+}
+
+#approval-inline-arguments {
+    height: auto;
+    max-height: 8;
+    border: none;
+    padding: 0;
+    background: transparent;
+}
+
 #approval-inline-actions {
     height: 1;
     margin-top: 1;
@@ -1234,6 +1248,7 @@ SourceSetupScreen #onboard-error.-error {
 }
 
 #approval-inline-yes,
+#approval-inline-allow,
 #approval-inline-always {
     color: $primary;
 }
@@ -1243,6 +1258,7 @@ SourceSetupScreen #onboard-error.-error {
     color: $warning;
 }
 
+#approval-inline-back,
 #approval-inline-later,
 #approval-inline-hint {
     color: $text-muted;

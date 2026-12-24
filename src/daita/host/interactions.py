@@ -7,9 +7,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
+from typing import cast
 from uuid import uuid4
 
 from ..capabilities import (
+    AlwaysAllow,
     ApprovalDecision,
     ApprovalHandler,
     ApprovalRequest,
@@ -210,7 +212,9 @@ def approval_handler(
 
     from ..tui.projection import approval_review_document
 
-    async def handle(request: ApprovalRequest) -> ApprovalDecision | SecretApproval:
+    async def handle(
+        request: ApprovalRequest,
+    ) -> ApprovalDecision | AlwaysAllow | SecretApproval:
         document, reviewable = approval_review_document(
             tool_name=request.tool_name,
             capability_id=request.capability_id,
@@ -236,6 +240,8 @@ def approval_handler(
             waiting(ref, False)
         if "secret" in answer:
             return SecretApproval(str(answer["secret"]))
+        if "may_change" in answer:
+            return AlwaysAllow(cast(tuple[str, ...], answer["may_change"]))
         return ApprovalDecision(answer["decision"])
 
     return handle
@@ -274,6 +280,26 @@ def _validated_answer(
                     'answer must be {"decision": "approve", "secret": "…"}'
                 )
             SecretApproval(answer["secret"])
+        elif (
+            isinstance(approval, ApprovalRequest)
+            and approval.always_allow_arguments
+            and answer.get("decision") == "always_allow"
+            and "may_change" in answer
+        ):
+            # Which of the call's own arguments later calls may change.
+            names = answer["may_change"]
+            if (
+                set(answer) != {"decision", "may_change"}
+                or not isinstance(names, (list, tuple))
+                or not set(AlwaysAllow(tuple(names)).may_change)
+                <= set(approval.always_allow_arguments)
+            ):
+                raise ValueError(
+                    "may_change must list some of these arguments: "
+                    + ", ".join(approval.always_allow_arguments)
+                )
+            # The record every client sees holds tuples, never lists.
+            answer["may_change"] = tuple(names)
         else:
             allowed = ["approve", "deny"]
             if isinstance(approval, ApprovalRequest) and approval.always_allow:

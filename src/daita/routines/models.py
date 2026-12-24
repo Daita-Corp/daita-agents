@@ -72,6 +72,8 @@ ROUTINE_OUTCOME = OutcomeContract(
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 WRITE_OPERATIONS = ("insert", "update", "delete")
+# The size of the largest approval card, so whatever a card showed can be allowed.
+MAX_ACTION_GRANT_BYTES = 64 * 1024
 _FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,127}\Z")
 
 
@@ -361,8 +363,10 @@ class RoutineIntent:
     ``schedule`` is a typed schedule or its JSON shape, which may use relative
     timing that the owner resolves when the routine is saved. ``allow_writes``
     lists the writes its runs make without asking, each a ``source``, ``table``
-    and ``operations``. On update an omitted (``None``) field keeps its stored
-    value, except that a new prompt or sources drop ``allow_writes``.
+    and ``operations``. ``allow_actions`` lists the MCP actions they take without
+    asking, each a ``tool``, its ``fixed`` arguments and the names that
+    ``may_change``. On update an omitted (``None``) field keeps its stored value,
+    except that a new prompt or sources drop both lists.
     """
 
     title: str | None = None
@@ -371,6 +375,7 @@ class RoutineIntent:
     sources: tuple[str, ...] | None = None
     run_immediately: bool = False
     allow_writes: tuple[FrozenJsonObject, ...] | None = None
+    allow_actions: tuple[FrozenJsonObject, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.title is not None:
@@ -407,6 +412,10 @@ class RoutineIntent:
             raise TypeError("run_immediately must be a boolean")
         if self.allow_writes is not None:
             object.__setattr__(self, "allow_writes", _allow_writes(self.allow_writes))
+        if self.allow_actions is not None:
+            object.__setattr__(
+                self, "allow_actions", _allow_actions(self.allow_actions)
+            )
         object.__setattr__(self, "schedule", schedule)
         object.__setattr__(self, "sources", sources)
 
@@ -439,6 +448,9 @@ class RoutineIntent:
             allow_writes=cast(
                 tuple[FrozenJsonObject, ...] | None, value.get("allow_writes")
             ),
+            allow_actions=cast(
+                tuple[FrozenJsonObject, ...] | None, value.get("allow_actions")
+            ),
         )
 
 
@@ -449,6 +461,7 @@ _INTENT_FIELDS = (
     "sources",
     "run_immediately",
     "allow_writes",
+    "allow_actions",
 )
 
 
@@ -483,6 +496,43 @@ def _allow_writes(value: object) -> tuple[FrozenJsonObject, ...]:
     return tuple(writes)
 
 
+def _allow_actions(value: object) -> tuple[FrozenJsonObject, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) > MAX_ROUTINE_IDENTITY_ITEMS:
+        raise ValueError("routine allow_actions must be a bounded list")
+    actions = []
+    for item in value:
+        if not isinstance(item, Mapping) or set(item) != {
+            "tool",
+            "fixed",
+            "may_change",
+        }:
+            raise ValueError(
+                "each allow_actions entry needs tool, fixed and may_change"
+            )
+        _text(cast(str, item["tool"]), "allow_actions tool")
+        _action_arguments(item["fixed"], item["may_change"])
+        actions.append(FrozenJsonObject.from_mapping(item))
+    return tuple(actions)
+
+
+def _action_arguments(
+    fixed: object, may_change: object
+) -> tuple[FrozenJsonObject, tuple[str, ...]]:
+    if not isinstance(fixed, Mapping):
+        raise ValueError("an action's fixed arguments must be an object")
+    if not isinstance(may_change, (list, tuple)) or any(
+        not isinstance(name, str) or not name for name in may_change
+    ):
+        raise ValueError("an action's may_change must list argument names")
+    if len(set(may_change)) != len(may_change) or set(may_change) & set(fixed):
+        raise ValueError("an action's arguments are either fixed or may change, once")
+    frozen = FrozenJsonObject.from_mapping(fixed)
+    size = len(canonical_json((frozen, tuple(may_change))).encode("utf-8"))
+    if size > MAX_ACTION_GRANT_BYTES:
+        raise ValueError("an action's fixed arguments are too large")
+    return frozen, tuple(sorted(may_change))
+
+
 @dataclass(frozen=True, slots=True)
 class TableWriteGrant:
     """Writes to one table that a person let a routine make without asking.
@@ -507,6 +557,10 @@ class TableWriteGrant:
         )
 
     @property
+    def label(self) -> str:
+        return self.table
+
+    @property
     def digest(self) -> str:
         """The identity a receipt records for the grant that allowed its write."""
 
@@ -517,14 +571,84 @@ class TableWriteGrant:
     def covers(self, facts: Mapping[str, object]) -> bool:
         """Whether this grant allows the write a domain described as ``facts``."""
 
-        operations = set(cast(Iterable[str], facts["operations"]))
+        operations = set(cast(Iterable[str], facts.get("operations", ())))
         return (
-            facts["source_id"] == self.source_id
-            and facts["resource_id"] == self.resource_id
-            and facts["permission_fingerprint"] == self.permission_fingerprint
+            facts.get("source_id") == self.source_id
+            and facts.get("resource_id") == self.resource_id
+            and facts.get("permission_fingerprint") == self.permission_fingerprint
             and bool(operations)
             and operations <= set(self.operations)
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ActionGrant:
+    """Calls to one MCP action that a person let a routine make without asking.
+
+    A call must send every ``fixed`` argument with exactly that value, and any
+    other argument only when ``may_change`` names it. It adds no permission: the
+    action must still be enabled, and the grant applies only while the server
+    and the tool are the ones it was given for.
+    """
+
+    capability_id: str
+    # The name the model calls it by, then what a person knows it as.
+    tool_name: str
+    server: str
+    tool: str
+    fixed: FrozenJsonObject
+    may_change: tuple[str, ...]
+    permission_fingerprint: str
+
+    def __post_init__(self) -> None:
+        _text(self.capability_id, "grant capability_id")
+        _text(self.tool_name, "grant tool_name")
+        _text(self.server, "grant server")
+        _text(self.tool, "grant tool")
+        _digest(self.permission_fingerprint, "grant permission_fingerprint")
+        fixed, may_change = _action_arguments(self.fixed, self.may_change)
+        object.__setattr__(self, "fixed", fixed)
+        object.__setattr__(self, "may_change", may_change)
+
+    @property
+    def label(self) -> str:
+        return f"{self.server}, {self.tool}"
+
+    @property
+    def digest(self) -> str:
+        """The identity a receipt records for the grant that allowed its call."""
+
+        return text_digest(
+            canonical_json({name: getattr(self, name) for name in self.__slots__})
+        )
+
+    def covers(self, facts: Mapping[str, object]) -> bool:
+        """Whether this grant allows the call a domain described as ``facts``."""
+
+        arguments = facts.get("arguments")
+        return (
+            facts.get("capability_id") == self.capability_id
+            and facts.get("permission_fingerprint") == self.permission_fingerprint
+            and isinstance(arguments, Mapping)
+            and not self.differing(arguments)
+        )
+
+    def differing(self, arguments: Mapping[str, object]) -> tuple[str, ...]:
+        """The arguments that keep a call from being the one allowed, by name."""
+
+        return (
+            *(
+                name
+                for name, value in self.fixed.items()
+                # As JSON, so that 1 and true stay different values.
+                if name not in arguments
+                or canonical_json(arguments[name]) != canonical_json(value)
+            ),
+            *sorted(set(arguments) - {*self.fixed, *self.may_change}),
+        )
+
+
+RoutineGrant: TypeAlias = TableWriteGrant | ActionGrant
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,8 +695,9 @@ class ScheduledRoutine:
     missed_slots: int = 0
     overlapped_slots: int = 0
     recent_skips: tuple[RoutineSkippedSlot, ...] = ()  # newest first
-    # Writes its main run makes without a card; one per table.
-    grants: tuple[TableWriteGrant, ...] = ()
+    # What its main run does without a card: at most one entry per table, and one
+    # per MCP action and set of fixed arguments.
+    grants: tuple[RoutineGrant, ...] = ()
 
     def __post_init__(self) -> None:
         for value, name in (
@@ -644,44 +769,116 @@ class ScheduledRoutine:
         ):
             raise ValueError("routine recent skips do not match their totals")
         grants = tuple(self.grants)
-        if any(not isinstance(item, TableWriteGrant) for item in grants):
+        if any(not isinstance(item, (TableWriteGrant, ActionGrant)) for item in grants):
             raise TypeError("routine grants are invalid")
         if len(grants) > MAX_ROUTINE_IDENTITY_ITEMS or len(
-            {item.resource_id for item in grants}
+            {_grant_target(item) for item in grants}
         ) != len(grants):
-            raise ValueError("routine grants repeat a table or exceed their bound")
-        if not {item.source_id for item in grants} <= set(sources):
+            raise ValueError("routine grants repeat a target or exceed their bound")
+        if not {
+            item.source_id for item in grants if isinstance(item, TableWriteGrant)
+        } <= set(sources):
             raise ValueError("routine grants require their source to be named")
         object.__setattr__(self, "grants", grants)
         object.__setattr__(self, "source_ids", sources)
         object.__setattr__(self, "last_delivery_ids", last_delivery_ids)
         object.__setattr__(self, "recent_skips", recent_skips)
 
-    def allowing(self, facts: Mapping[str, object]) -> ScheduledRoutine:
-        """This routine with a grant that also covers the write ``facts`` describe.
+    @property
+    def can_allow_more(self) -> bool:
+        return len(self.grants) < MAX_ROUTINE_IDENTITY_ITEMS
 
-        A grant for the same table keeps its operations only while its permission
-        is still the current one; a lapsed one is replaced by what was just shown.
+    def why_asked(self, facts: Mapping[str, object]) -> str | None:
+        """Why an action this routine was allowed asks again, for its card."""
+
+        held = [
+            item
+            for item in self.grants
+            if isinstance(item, ActionGrant)
+            # By name: a server connected again has new IDs.
+            and (item.server, item.tool) == (facts.get("server"), facts.get("tool"))
+        ]
+        arguments = facts.get("arguments")
+        if not held or not isinstance(arguments, Mapping):
+            return None
+        current = [
+            item.differing(arguments)
+            for item in held
+            if item.permission_fingerprint == facts.get("permission_fingerprint")
+        ]
+        if not current:
+            return (
+                "Asking because the action or its server changed since you allowed it."
+            )
+        names = min(current, key=len)
+        # Quoted and cut: a call may name an argument whatever it likes.
+        shown = ", ".join(canonical_json(name[:40]) for name in names[:3])
+        if len(names) > 3:
+            shown += f" and {len(names) - 3} more"
+        verb = "is" if len(names) == 1 else "are"
+        return f"Asking because {shown} {verb} different from what you allowed."
+
+    def allowing(self, facts: Mapping[str, object]) -> ScheduledRoutine:
+        """This routine with a grant that also covers what ``facts`` describe.
+
+        An action's facts also carry ``may_change``, the arguments the person let
+        later calls vary. A grant for the same target keeps what it allowed only
+        while its permission is still the current one; a lapsed one is replaced by
+        what was just shown.
         """
 
-        asked = TableWriteGrant(**cast(dict[str, Any], dict(facts)))
+        asked = _asked_grant(facts)
         held = next(
-            (item for item in self.grants if item.resource_id == asked.resource_id),
+            (
+                item
+                for item in self.grants
+                if _grant_target(item) == _grant_target(asked)
+            ),
             None,
         )
         if (
             held is not None
             and held.permission_fingerprint == asked.permission_fingerprint
         ):
-            asked = replace(
-                asked,
-                operations=tuple(dict.fromkeys((*held.operations, *asked.operations))),
-            )
+            if isinstance(asked, TableWriteGrant):
+                assert isinstance(held, TableWriteGrant)
+                asked = replace(
+                    asked, operations=tuple({*held.operations, *asked.operations})
+                )
+            else:
+                assert isinstance(held, ActionGrant)
+                asked = replace(
+                    asked, may_change=tuple({*held.may_change, *asked.may_change})
+                )
         others = (item for item in self.grants if item is not held)
-        return replace(
-            self,
-            grants=tuple(sorted((*others, asked), key=lambda item: item.resource_id)),
-        )
+        return replace(self, grants=sorted_grants((*others, asked)))
+
+
+def _grant_target(grant: RoutineGrant) -> tuple[str, str]:
+    """What a routine holds at most one grant for."""
+
+    if isinstance(grant, TableWriteGrant):
+        return grant.resource_id, ""
+    return grant.capability_id, canonical_json(grant.fixed)
+
+
+def sorted_grants(grants: Iterable[RoutineGrant]) -> tuple[RoutineGrant, ...]:
+    return tuple(sorted(grants, key=_grant_target))
+
+
+def _asked_grant(facts: Mapping[str, object]) -> RoutineGrant:
+    values = cast(dict[str, Any], dict(facts))
+    if "arguments" not in values:
+        return TableWriteGrant(**values)
+    arguments = values.pop("arguments")
+    may_change = values.pop("may_change", ())
+    return ActionGrant(
+        **values,
+        fixed=FrozenJsonObject.from_mapping(
+            {name: item for name, item in arguments.items() if name not in may_change}
+        ),
+        may_change=may_change,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -847,8 +1044,9 @@ class ScheduledRoutineSummary:
 class ScheduledRoutineInspection:
     routine: ScheduledRoutine
     recent_occurrences: tuple[RoutineOccurrence, ...]
-    # Tables whose grant stopped applying because their write permission changed.
-    lapsed_grant_tables: tuple[str, ...] = ()
+    # Labels of the grants that stopped applying because the table's write
+    # permission, or the action's server or tool, changed.
+    lapsed_grants: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.routine, ScheduledRoutine):

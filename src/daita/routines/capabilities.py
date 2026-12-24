@@ -29,6 +29,7 @@ from .models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
     WRITE_OPERATIONS,
+    ActionGrant,
     RoutineControlAction,
     RoutineIntent,
     RoutineOccurrence,
@@ -36,6 +37,7 @@ from .models import (
     ScheduledRoutine,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
+    TableWriteGrant,
 )
 from .owner import (
     PreparedRoutine,
@@ -61,7 +63,8 @@ ROUTINE_SAVE_TOOL_NAME = "routine_save"
 ROUTINE_SAVE_DESCRIPTION = (
     "Save a routine: a self-contained prompt run on a schedule, optionally with "
     "only named sources. Omit routine_id to create; with it, omitted fields keep "
-    "their values. Runs ask before each write not in allow_writes."
+    "their values. Runs ask before each write or action not in allow_writes or "
+    "allow_actions."
 )
 ROUTINE_CONTROL_CAPABILITY_ID = "routines.control"
 ROUTINE_CONTROL_EXECUTOR_ID = "routines.control.executor"
@@ -386,7 +389,9 @@ def routine_capability_declarations(
         description="Inspect one routine and its recent occurrences.",
         input_schema=_routine_id_schema(),
         output_kind="routine.inspection",
-        output_schema=_object_output_schema(("routine", "recent_occurrences")),
+        output_schema=_object_output_schema(
+            ("routine", "recent_occurrences", "lapsed_grants")
+        ),
         executor_id=ROUTINE_INSPECT_EXECUTOR_ID,
         access_mode=AccessMode.NONE,
     )
@@ -571,7 +576,7 @@ def _save_schema(*, update: bool) -> dict[str, object]:
         "sources": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Names or ids; default all.",
+            "description": "Data source names or ids, not MCP servers; default all.",
         },
         "allow_writes": {
             "type": "array",
@@ -589,8 +594,27 @@ def _save_schema(*, update: bool) -> dict[str, object]:
                 "additionalProperties": False,
             },
             "description": (
-                "Writes runs may make without asking, when the person wants that; "
-                "needs sources. An upsert is insert and update. [] removes them."
+                "Writes runs may make without asking. Only when the person said not "
+                "to ask them; tell them what you allowed. Needs sources. An upsert "
+                "is insert and update. [] removes them."
+            ),
+        },
+        "allow_actions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string"},
+                    "fixed": {"type": "object"},
+                    "may_change": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["tool", "fixed", "may_change"],
+                "additionalProperties": False,
+            },
+            "description": (
+                "MCP actions runs may take without asking. Only when the person said "
+                "not to ask them. fixed holds arguments, with values, that every "
+                "call repeats, such as the destination; may_change names the others."
             ),
         },
     }
@@ -729,8 +753,24 @@ def routine_projection(item: ScheduledRoutine) -> dict[str, object]:
                 "operations": grant.operations,
             }
             for grant in item.grants
+            if isinstance(grant, TableWriteGrant)
         ),
+        "actions_without_asking": actions_projection(item),
     }
+
+
+def actions_projection(item: ScheduledRoutine) -> tuple[dict[str, object], ...]:
+    """The MCP actions a routine takes unasked, in the shape allow_actions takes."""
+
+    return tuple(
+        {
+            "tool": grant.tool_name,
+            "fixed": grant.fixed,
+            "may_change": grant.may_change,
+        }
+        for grant in item.grants
+        if isinstance(grant, ActionGrant)
+    )
 
 
 def _occurrence_payload(item: RoutineOccurrence) -> dict[str, object]:
@@ -758,7 +798,7 @@ def routine_inspection_projection(
         "recent_occurrences": tuple(
             _occurrence_payload(occurrence) for occurrence in item.recent_occurrences
         ),
-        "lapsed_grant_tables": item.lapsed_grant_tables,
+        "lapsed_grants": item.lapsed_grants,
     }
 
 
@@ -786,5 +826,6 @@ __all__ = [
     "ROUTINE_LIST_CAPABILITY_ID",
     "ROUTINE_UPDATE_CAPABILITY_ID",
     "RoutineCapabilityDomain",
+    "actions_projection",
     "routine_capability_declarations",
 ]

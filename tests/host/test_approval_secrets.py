@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from daita import ApprovalDecision, ApprovalRequest, SecretApproval
+from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
 from daita._json import FrozenJsonObject
 from daita.host.client import _answer
 from daita.host.codec import decode, encode
@@ -40,7 +40,7 @@ class _Bus(EventBus):
 
 async def _ask(
     hub: InteractionHub, request: ApprovalRequest, answer: dict[str, object]
-) -> ApprovalDecision | SecretApproval:
+) -> ApprovalDecision | AlwaysAllow | SecretApproval:
     handle = approval_handler(hub, "sales", InteractionKind.TOOL_APPROVAL)
     pending = asyncio.create_task(handle(request))
     await asyncio.sleep(0)
@@ -81,6 +81,29 @@ async def test_always_allow_is_accepted_only_where_the_card_offers_it() -> None:
     assert decode(encode(offered)) == offered
     with pytest.raises(ValueError, match="answer must be"):
         await _ask(InteractionHub(_Bus()), _request(None), answer)
+
+
+async def test_an_action_answer_names_only_the_calls_own_arguments() -> None:
+    offered = replace(
+        _request(None),
+        always_allow="call post_message on Slack",
+        always_allow_arguments=("channel", "text"),
+    )
+
+    async def person(request: ApprovalRequest) -> AlwaysAllow:
+        del request
+        return AlwaysAllow(("text",))
+
+    sent = await _answer(InteractionKind.TOOL_APPROVAL, person, {"approval": offered})
+    assert await _ask(InteractionHub(_Bus()), offered, sent) == AlwaysAllow(("text",))
+    assert decode(encode(offered)) == offered
+    for names in (["other"], "text", ["text", "text"], [["text"]]):
+        with pytest.raises(ValueError):
+            await _ask(
+                InteractionHub(_Bus()),
+                offered,
+                {"decision": "always_allow", "may_change": names},
+            )
 
 
 async def test_the_client_sends_the_secret_only_with_an_approval() -> None:

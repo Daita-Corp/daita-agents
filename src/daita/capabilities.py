@@ -1046,8 +1046,17 @@ class ApprovalRequest:
     # What ``ApprovalDecision.ALWAYS_ALLOW`` lets the asking routine do without a
     # card from now on; None when this request cannot be always allowed.
     always_allow: str | None = None
+    # The call's arguments, when an ``AlwaysAllow`` answer may name the ones later
+    # calls can change. The rest stay as they are in this call.
+    always_allow_arguments: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        names = tuple(self.always_allow_arguments)
+        if any(not isinstance(name, str) or not name for name in names) or (
+            names and self.always_allow is None
+        ):
+            raise ValueError("approval always_allow_arguments must be argument names")
+        object.__setattr__(self, "always_allow_arguments", names)
         if self.always_allow is not None:
             _text(self.always_allow, "approval always_allow")
             if len(self.always_allow) > 1_024:
@@ -1082,6 +1091,25 @@ MAX_APPROVAL_SECRET_BYTES = 64 * 1_024
 
 
 @dataclass(frozen=True, slots=True)
+class AlwaysAllow:
+    """``ALWAYS_ALLOW``, naming the arguments that later calls may change.
+
+    Only an ``ApprovalRequest`` with ``always_allow_arguments`` accepts it, and
+    only for those names. Plain ``ALWAYS_ALLOW`` lets none of them change.
+    """
+
+    may_change: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        names = tuple(self.may_change)
+        if any(not isinstance(name, str) for name in names) or len(set(names)) != len(
+            names
+        ):
+            raise ValueError("may_change must list argument names once each")
+        object.__setattr__(self, "may_change", names)
+
+
+@dataclass(frozen=True, slots=True)
 class SecretApproval:
     """Approve a request that asked for a secret, with the secret the person gave.
 
@@ -1103,7 +1131,7 @@ class SecretApproval:
 class ApprovalHandler(Protocol):
     async def __call__(
         self, request: ApprovalRequest
-    ) -> ApprovalDecision | SecretApproval: ...
+    ) -> ApprovalDecision | AlwaysAllow | SecretApproval: ...
 
 
 DEFAULT_APPROVAL_REASON = "Allow this exact side-effecting tool invocation once?"
@@ -1122,6 +1150,37 @@ def render_approval_arguments(arguments: Mapping[str, object]) -> str | None:
     if len(rendered) > MAX_APPROVAL_DOCUMENT_CHARACTERS:
         return None
     return rendered
+
+
+def looks_secret_shaped(value: str) -> bool:
+    # Inspect credential fields, not prose or legitimate budget/digest names.
+    # It only withholds: such a call can be neither approved on a card nor in advance.
+    def contains_secret(item: object) -> bool:
+        if isinstance(item, dict):
+            return any(
+                str(key).casefold()
+                in {
+                    "api_key",
+                    "authorization",
+                    "credential",
+                    "password",
+                    "private_key",
+                    "secret",
+                    "token",
+                    "access_token",
+                    "refresh_token",
+                }
+                or contains_secret(child)
+                for key, child in item.items()
+            )
+        if isinstance(item, list):
+            return any(contains_secret(child) for child in item)
+        return False
+
+    try:
+        return contains_secret(json.loads(value))
+    except ValueError:
+        return True
 
 
 class RecoveryKind(str, Enum):
@@ -3676,6 +3735,7 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalHandler",
     "MAX_APPROVAL_SECRET_BYTES",
+    "AlwaysAllow",
     "SecretApproval",
     "ApprovalRequest",
     "ArtifactPolicy",
@@ -3704,6 +3764,7 @@ __all__ = [
     "ToolView",
     "RESERVED_TOOL_NAMES",
     "recovery_details",
+    "looks_secret_shaped",
     "render_approval_arguments",
     "validate_tool_schema_value",
     "resolve_result_refs",

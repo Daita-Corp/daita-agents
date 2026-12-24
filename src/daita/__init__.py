@@ -26,6 +26,7 @@ from .artifacts import (
 )
 from .capabilities import (
     TOOLBOX_DEFINITIONS,
+    AlwaysAllow,
     ApprovalDecision,
     ApprovalHandler,
     ApprovalRequest,
@@ -157,6 +158,7 @@ __all__ = [
     "ArtifactPayload",
     "ArtifactRef",
     "ArtifactRequirement",
+    "AlwaysAllow",
     "ApprovalDecision",
     "ApprovalHandler",
     "ApprovalRequest",

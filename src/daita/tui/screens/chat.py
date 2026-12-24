@@ -14,7 +14,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, OptionList, Static, Tab, Tabs, TextArea
 
-from daita import ApprovalDecision, ApprovalRequest, SecretApproval
+from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
 
 from ..commands import NEXT_STEPS
 from ..models import MIN_APPROVAL_ROWS, TranscriptBlock
@@ -532,7 +532,7 @@ class ChatScreen(Screen[None]):
     async def request_approval(
         self,
         request: ApprovalRequest,
-    ) -> ApprovalDecision | SecretApproval | None:
+    ) -> ApprovalDecision | AlwaysAllow | SecretApproval | None:
         if request.requester is not None:
             return await self._request_background_approval(request)
         self._show_section("chat")
@@ -552,7 +552,7 @@ class ChatScreen(Screen[None]):
 
     async def _request_background_approval(
         self, request: ApprovalRequest
-    ) -> ApprovalDecision | SecretApproval | None:
+    ) -> ApprovalDecision | AlwaysAllow | SecretApproval | None:
         """Show a routine's or job's card without taking the keyboard."""
 
         panel = self.query_one(ApprovalPanel)

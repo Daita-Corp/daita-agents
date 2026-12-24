@@ -79,6 +79,7 @@ _SOURCES_SCHEMA = {
     "items": {"type": "string", "minLength": 1, "maxLength": 2048},
     "maxItems": MAX_JOB_SOURCES,
     "uniqueItems": True,
+    "description": "Data source names or ids, not MCP servers.",
 }
 
 

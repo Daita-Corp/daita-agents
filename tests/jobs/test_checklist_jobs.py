@@ -333,9 +333,8 @@ async def test_a_job_started_from_a_narrowed_run_stays_inside_it(
             if kind == "user" and "outside" in str(request.messages)
         )
         assert refused.output["error"]["code"] == "job_source_unknown"  # type: ignore[index]
-        assert refused.output["error"]["details"]["recovery"]["constraint"] == (  # type: ignore[index]
-            "Current sources: shop"
-        )
+        listed = refused.output["error"]["details"]["recovery"]["constraint"]  # type: ignore[index]
+        assert "shop" in listed and "staff" not in listed
         await wait_for_job(agent, narrowed.job_id, in_state(JobState.DONE), model=model)
 
         # A run over every source keeps a job that reads every current source.

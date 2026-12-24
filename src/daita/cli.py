@@ -578,7 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
         "routines",
         help=(
             "scheduled routines: a title, a prompt and a schedule; each run asks "
-            "before each write not in allow_writes (execution requires an open host)"
+            "before each write or action not allowed in advance (execution requires "
+            "an open host)"
         ),
     )
     routine_commands = routines.add_subparsers(
@@ -636,7 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--spec",
             type=Path,
             help="JSON file with title, prompt, schedule, sources, "
-            "allow_writes and run_immediately; flags override it",
+            "allow_writes, allow_actions and run_immediately; flags override it",
         )
         if command == "create":
             action.add_argument(

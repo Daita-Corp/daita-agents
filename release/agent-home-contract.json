@@ -151,6 +151,15 @@
       }
     ],
     "sqlite_record_fields": {
+      "ActionGrant": [
+        "capability_id",
+        "tool_name",
+        "server",
+        "tool",
+        "fixed",
+        "may_change",
+        "permission_fingerprint"
+      ],
       "AgentIdentity": [
         "id",
         "display_name",
@@ -2470,7 +2479,7 @@
       }
     }
   },
-  "contract_sha256": "3afda50d4197c48a20e6c98a118df4d84d528163dbfaad912ad453cf7de1a188",
+  "contract_sha256": "ed54b2f02a7ae7aa763012502dbb3cf3f6f8ccdea01e0ecc980abce1be66dd48",
   "home_revision": 5,
   "minimum_supported_home_revision": 1,
   "snapshot_format": 1

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from ..._json import FrozenJsonObject
 from ...routines.models import (
+    ActionGrant,
     AmbiguousTimePolicy,
     CalendarDaySelector,
     CalendarSchedule,
     IntervalSchedule,
     NonexistentTimePolicy,
     OnceSchedule,
+    RoutineGrant,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineSchedule,
@@ -32,6 +35,7 @@ from .common import (
     optional_datetime_decode,
     optional_datetime_encode,
     optional_text,
+    plain_encode,
     record,
     record_fields,
     sequence,
@@ -78,19 +82,7 @@ def encode_scheduled_routine(value: ScheduledRoutine) -> str:
                     )
                     for item in value.recent_skips
                 ],
-                "grants": [
-                    record(
-                        "TableWriteGrant",
-                        {
-                            "source_id": item.source_id,
-                            "resource_id": item.resource_id,
-                            "table": item.table,
-                            "operations": list(item.operations),
-                            "permission_fingerprint": item.permission_fingerprint,
-                        },
-                    )
-                    for item in value.grants
-                ],
+                "grants": [_encode_grant(item) for item in value.grants],
                 "created_at": datetime_encode(value.created_at),
                 "updated_at": datetime_encode(value.updated_at),
             },
@@ -213,7 +205,60 @@ def _decode_skipped_slot(value: JsonValue) -> RoutineSkippedSlot:
     )
 
 
-def _decode_grant(value: JsonValue) -> TableWriteGrant:
+def _encode_grant(value: RoutineGrant) -> dict[str, JsonValue]:
+    if isinstance(value, ActionGrant):
+        return record(
+            "ActionGrant",
+            {
+                "capability_id": value.capability_id,
+                "tool_name": value.tool_name,
+                "server": value.server,
+                "tool": value.tool,
+                "fixed": plain_encode(value.fixed),
+                "may_change": list(value.may_change),
+                "permission_fingerprint": value.permission_fingerprint,
+            },
+        )
+    return record(
+        "TableWriteGrant",
+        {
+            "source_id": value.source_id,
+            "resource_id": value.resource_id,
+            "table": value.table,
+            "operations": list(value.operations),
+            "permission_fingerprint": value.permission_fingerprint,
+        },
+    )
+
+
+def _decode_grant(value: JsonValue) -> RoutineGrant:
+    if isinstance(value, dict) and value.get("__record__") == "ActionGrant":
+        fields = record_fields(
+            value,
+            "ActionGrant",
+            (
+                "capability_id",
+                "tool_name",
+                "server",
+                "tool",
+                "fixed",
+                "may_change",
+                "permission_fingerprint",
+            ),
+        )
+        return ActionGrant(
+            capability_id=text(fields["capability_id"], "grant capability"),
+            tool_name=text(fields["tool_name"], "grant tool name"),
+            server=text(fields["server"], "grant server"),
+            tool=text(fields["tool"], "grant tool"),
+            fixed=FrozenJsonObject.from_mapping(
+                mapping(fields["fixed"], "grant fixed arguments")
+            ),
+            may_change=_text_sequence(fields["may_change"], "grant may_change"),
+            permission_fingerprint=text(
+                fields["permission_fingerprint"], "grant permission"
+            ),
+        )
     fields = record_fields(
         value,
         "TableWriteGrant",

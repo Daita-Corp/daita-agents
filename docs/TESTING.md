@@ -351,6 +351,12 @@ another write route. Enable them with `DAITA_RUN_LIVE_SCHEDULED_WRITE=1`;
 choose the model with `DAITA_LIVE_SCHEDULED_WRITE_MODEL_ID` and, under API
 billing, its key with `DAITA_LIVE_SCHEDULED_WRITE_LLM_API_KEY`.
 
+The action permission cases (`tests/live/routines/test_mcp_action_grants.py`)
+have a real model set up a routine that may send to one destination without
+asking, and check that "always allow" stops the next card. Others set up or change
+a routine without mentioning approval, and expect no permission. The MCP server is
+simulated. Enable them with `DAITA_RUN_LIVE_PHASE_F_MCP=1`.
+
 The background-job cases (`tests/live/jobs/test_jobs.py`) show a real model
 finishing a two-part job through `checklist_write` and `delegate`, a job that
 resumes after a restart, a job that asks with `ask_user` and uses the answer,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
@@ -10,8 +10,21 @@ from hashlib import sha256
 from typing import Protocol, cast
 from zoneinfo import ZoneInfo
 
-from .._json import FrozenJsonObject
-from ..capabilities import RecoveryKind, ToolRecovery, recovery_details
+from .._json import FrozenJsonObject, canonical_json
+from ..adapters.mcp import (
+    MCPBindingState,
+    MCPServerBinding,
+    MCPToolBinding,
+    mcp_action_fingerprint,
+    validate_mcp_schema_value,
+)
+from ..capabilities import (
+    OperationalEffect,
+    RecoveryKind,
+    ToolRecovery,
+    looks_secret_shaped,
+    recovery_details,
+)
 from ..distribution import Delivery, OutcomeArtifactReference
 from ..errors import DaitaError, ErrorRetryability
 from ..loop.models import LoopExit, Transcript
@@ -20,8 +33,10 @@ from ..sources.models import SourceRegistration
 from ..storage.sqlite_records import RelationalWriteScope
 from .models import (
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
+    MAX_ROUTINE_IDENTITY_ITEMS,
     MAX_ROUTINE_LIST_PAGE_SIZE,
     SCHEDULE_INTERPRETER_REVISION,
+    ActionGrant,
     AmbiguousTimePolicy,
     CalendarDaySelector,
     CalendarSchedule,
@@ -37,6 +52,7 @@ from .models import (
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
     TableWriteGrant,
+    sorted_grants,
     text_digest,
 )
 from .schedule import validate_schedule
@@ -150,6 +166,10 @@ class RoutineStore(Protocol):
     async def list_relational_write_scopes(
         self, agent_id: str, source_id: str
     ) -> tuple[RelationalWriteScope, ...]: ...
+
+    async def list_mcp_bindings(
+        self, agent_id: str
+    ) -> tuple[MCPServerBinding, ...]: ...
 
     async def load(self, run_id: str) -> Transcript: ...
 
@@ -374,18 +394,49 @@ class RoutineOwner:
         scopes = await self._write_scopes(
             source_ids if intent.allow_writes or current and current.grants else ()
         )
-        if intent.allow_writes is not None:
-            grants = _resolve_grants(
-                intent.allow_writes, source_ids, registrations, names, scopes, refs
+        held = () if current is None else current.grants
+        # A person approved the held grants for the current prompt and sources.
+        kept = (
+            held
+            if current is not None
+            and (prompt, source_ids)
+            == (current.authorized_instruction, current.source_ids)
+            else ()
+        )
+        actions = await self._mcp_actions(
+            intent.allow_actions or any(isinstance(g, ActionGrant) for g in kept)
+        )
+        grants = sorted_grants(
+            (
+                *(
+                    (item for item in kept if isinstance(item, TableWriteGrant))
+                    if intent.allow_writes is None
+                    else _resolve_grants(
+                        intent.allow_writes,
+                        source_ids,
+                        registrations,
+                        names,
+                        scopes,
+                        refs,
+                    )
+                ),
+                *(
+                    (item for item in kept if isinstance(item, ActionGrant))
+                    if intent.allow_actions is None
+                    else await _resolve_action_grants(
+                        intent.allow_actions,
+                        actions,
+                        sources_named=bool(source_ids) or not registrations,
+                    )
+                ),
             )
-        elif current is not None and (prompt, source_ids) == (
-            current.authorized_instruction,
-            current.source_ids,
-        ):
-            grants = current.grants
-        else:
-            # A person approved the old grants for another prompt or sources.
-            grants = ()
+        )
+        if len(grants) > MAX_ROUTINE_IDENTITY_ITEMS:
+            raise RoutineError(
+                "routine_grant_limit",
+                "A routine can hold at most "
+                f"{MAX_ROUTINE_IDENTITY_ITEMS} writes and actions without asking.",
+            )
         if current is None:
             new_id = (
                 "routine-"
@@ -430,16 +481,37 @@ class RoutineOwner:
                 updated_at=max(now, current.updated_at),
                 grants=grants,
             )
-        writes: dict[str, object] = {}
+        allowed: dict[str, object] = {}
+        for field, kind, asked, text in (
+            (
+                "writes_without_asking",
+                TableWriteGrant,
+                intent.allow_writes,
+                "None. Every write asks again.",
+            ),
+            (
+                "actions_without_asking",
+                ActionGrant,
+                intent.allow_actions,
+                "None. Every action asks again.",
+            ),
+        ):
+            if any(isinstance(item, kind) for item in grants):
+                allowed[field] = tuple(
+                    (
+                        _grant_text(item, names, scopes)
+                        if isinstance(item, TableWriteGrant)
+                        else _action_card(item, actions)
+                    )
+                    for item in grants
+                    if isinstance(item, kind)
+                )
+            elif any(isinstance(item, kind) for item in held):
+                allowed[field] = text + (
+                    " The prompt or sources changed." if asked is None else ""
+                )
         if grants:
-            writes["writes_without_asking"] = tuple(
-                _grant_text(item, names, scopes) for item in grants
-            )
-            writes["other_writes"] = "Ask each time"
-        elif current is not None and current.grants:
-            writes["writes_without_asking"] = "None. Every write asks again." + (
-                " The prompt or sources changed." if intent.allow_writes is None else ""
-            )
+            allowed["anything_else"] = "Asks each time"
         card = FrozenJsonObject.from_mapping(
             {
                 "title": routine.title,
@@ -454,7 +526,7 @@ class RoutineOwner:
                     if routine.source_ids
                     else "All current sources"
                 ),
-                **writes,
+                **allowed,
             }
         )
         return PreparedRoutine(
@@ -510,12 +582,30 @@ class RoutineOwner:
             limit=MAX_ROUTINE_HISTORY_PAGE_SIZE,
         )
         scopes = await self._write_scopes(
-            tuple(sorted({item.source_id for item in routine.grants}))
+            tuple(
+                sorted(
+                    {
+                        item.source_id
+                        for item in routine.grants
+                        if isinstance(item, TableWriteGrant)
+                    }
+                )
+            )
+        )
+        actions = await self._mcp_actions(
+            any(isinstance(item, ActionGrant) for item in routine.grants)
+        )
+        lapsed = (
+            item.label
+            for item in routine.grants
+            if not (
+                _applies(item, scopes)
+                if isinstance(item, TableWriteGrant)
+                else _action_applies(item, actions)
+            )
         )
         return ScheduledRoutineInspection(
-            routine,
-            tuple(occurrences),
-            tuple(item.table for item in routine.grants if not _applies(item, scopes)),
+            routine, tuple(occurrences), tuple(dict.fromkeys(lapsed))
         )
 
     async def list_active_occurrences(
@@ -636,6 +726,21 @@ class RoutineOwner:
             for scope in await self._store.list_relational_write_scopes(
                 self.agent_id, source_id
             )
+        }
+
+    async def _mcp_actions(
+        self, needed: object
+    ) -> dict[str, tuple[MCPServerBinding, MCPToolBinding]]:
+        """The MCP actions a person enabled, by the name the model calls them."""
+
+        if not needed:
+            return {}
+        return {
+            tool.local_name: (binding, tool)
+            for binding in await self._store.list_mcp_bindings(self.agent_id)
+            if binding.state is MCPBindingState.ACTIVE
+            for tool in binding.tools
+            if tool.operational_effect is not OperationalEffect.NONE
         }
 
     async def _load_owned(self, routine_id: str) -> ScheduledRoutine | None:
@@ -886,7 +991,10 @@ def _resolve_sources(
                 f"No single current source is named {requested_item!r}.",
                 ToolRecovery(
                     RecoveryKind.CORRECT_ARGUMENTS,
-                    ("Current sources: " + names)[:512] if names else "No sources.",
+                    (
+                        "MCP servers are not data sources. Current data sources: "
+                        + (names or "none")
+                    )[:512],
                 ),
             )
         resolved |= matches
@@ -985,14 +1093,133 @@ def _grant_text(
     return text + f", up to {scopes[grant.resource_id].max_rows} rows per write"
 
 
+async def _resolve_action_grants(
+    requested: tuple[FrozenJsonObject, ...],
+    actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]],
+    *,
+    sources_named: bool,
+) -> tuple[ActionGrant, ...]:
+    """Bind each requested call to an MCP action a person already enabled."""
+
+    if requested and not sources_named:
+        raise RoutineError(
+            "routine_grant_needs_sources",
+            "A routine that takes actions without asking must name its sources.",
+            ToolRecovery(
+                RecoveryKind.CORRECT_ARGUMENTS,
+                "List every source the routine reads or writes in sources.",
+            ),
+        )
+    grants: list[ActionGrant] = []
+    for item in requested:
+        name = str(item["tool"])
+        if name not in actions:
+            enabled = ", ".join(sorted(actions))
+            raise RoutineError(
+                "routine_action_not_enabled",
+                f"{name} is not an enabled MCP action. "
+                f"Enabled: {enabled or 'none'}."[:1_024],
+                ToolRecovery(
+                    RecoveryKind.CORRECT_ARGUMENTS,
+                    "Use an action's exact tool name; a person enables actions with "
+                    "/mcp.",
+                ),
+            )
+        binding, tool = actions[name]
+        fixed = cast(FrozenJsonObject, item["fixed"])
+        may_change = cast(tuple[str, ...], item["may_change"])
+        schema = tool.raw_input_schema or tool.input_schema
+        known = cast(Mapping[str, object], schema.get("properties", {}))
+        required = set(cast(Iterable[str], schema.get("required", ())))
+        given = {*fixed, *may_change}
+        if given - set(known) or required - given:
+            raise RoutineError(
+                "routine_action_arguments",
+                f"{name} takes {', '.join(sorted(known)) or 'no arguments'}; "
+                f"required: {', '.join(sorted(required)) or 'none'}. List each one "
+                "the routine sends in fixed or may_change."[:1_024],
+                ToolRecovery(
+                    RecoveryKind.CORRECT_ARGUMENTS,
+                    "List the action's own arguments, each in one of the two.",
+                ),
+            )
+        if looks_secret_shaped(canonical_json({**fixed, **dict.fromkeys(may_change)})):
+            raise RoutineError(
+                "routine_action_secret",
+                f"{name} takes a password, key or token as an argument, so a person "
+                "has to be asked each time.",
+            )
+        # Only the arguments given: the call supplies the rest when it is made.
+        partial = {
+            key: schema[key]
+            for key in ("$schema", "$defs", "definitions", "type", "properties")
+            if key in schema
+        }
+        try:
+            await validate_mcp_schema_value(partial, fixed)
+        except ValueError as error:
+            raise RoutineError(
+                "routine_action_arguments",
+                f"A fixed value does not match what {name} accepts.",
+                ToolRecovery(
+                    RecoveryKind.CORRECT_ARGUMENTS,
+                    "Give each fixed argument the type the action declares.",
+                ),
+            ) from error
+        grant = ActionGrant(
+            capability_id=tool.capability_id,
+            tool_name=name,
+            server=binding.local_label,
+            tool=tool.remote_name,
+            fixed=fixed,
+            may_change=may_change,
+            permission_fingerprint=mcp_action_fingerprint(binding, tool),
+        )
+        if any(
+            (held.capability_id, held.fixed) == (grant.capability_id, grant.fixed)
+            for held in grants
+        ):
+            raise RoutineError(
+                "routine_grant_repeated",
+                f"allow_actions lists {name} twice with the same fixed arguments.",
+            )
+        grants.append(grant)
+    return tuple(grants)
+
+
+def _action_applies(
+    grant: ActionGrant, actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]]
+) -> bool:
+    current = actions.get(grant.tool_name)
+    return (
+        current is not None
+        and mcp_action_fingerprint(*current) == grant.permission_fingerprint
+    )
+
+
+def _action_card(
+    grant: ActionGrant, actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]]
+) -> dict[str, object]:
+    return {
+        "action": grant.label
+        + (
+            ""
+            if _action_applies(grant, actions)
+            else " (asks: the server or the action changed)"
+        ),
+        "always": grant.fixed or "Nothing is fixed",
+        "may_change": grant.may_change or "Nothing else",
+    }
+
+
 def save_reason(card: Mapping[str, object], *, created: bool) -> str:
     """What the confirm card says above one routine save."""
 
     if not created:
         return "Save these changes to the routine?"
     asks = (
-        "makes the writes listed below without asking"
-        if "other_writes" in card
+        "does what is listed below without asking"
+        if "anything_else" in card
         else "asks before any write"
     )
     return f"Save this routine? Each run uses the agent's current model and {asks}."

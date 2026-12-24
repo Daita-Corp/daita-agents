@@ -44,6 +44,7 @@ from ..storage.sqlite_records import (
     EffectUnresolvedError,
     unexpected_is_retryable,
 )
+from .capabilities import actions_projection
 from .models import (
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
@@ -69,6 +70,10 @@ _QUOTA_HOLD_MAXIMUM = timedelta(hours=1)
 # shortcut: this many unanswered cards hold up the other routines until one is
 # answered or expires; stop counting waiting runs if that shows up.
 _PARALLEL_RUNS = 6
+# Half of what a run's payload may hold.
+# shortcut: a routine allowed more than this is not told which actions; its grants
+# still apply. List the tool names alone if a routine ever gets there.
+_MAX_ACTIONS_PAYLOAD_BYTES = 32 * 1024
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 
 RoutineRunExecutor = Callable[
@@ -730,13 +735,21 @@ def _run_input(
     scope: ExecutionScope,
     run_id: str,
 ) -> RunInput:
-    payload = {
+    payload: dict[str, object] = {
         "routine_id": routine.routine_id,
         "routine_revision": routine.revision,
         "occurrence_id": occurrence.occurrence_id,
         "scheduled_for": occurrence.scheduled_for.isoformat(),
         "slot_kind": occurrence.slot_kind.value,
     }
+    # The run needs the exact fixed values, or it would ask for want of them. This
+    # only informs it: the grants themselves decide.
+    actions = actions_projection(routine)
+    if (
+        actions
+        and len(canonical_json(actions).encode("utf-8")) <= _MAX_ACTIONS_PAYLOAD_BYTES
+    ):
+        payload["actions_without_asking"] = actions
     return RunInput(
         id=run_id,
         agent_id=routine.agent_id,

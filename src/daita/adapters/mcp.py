@@ -751,6 +751,36 @@ def mcp_execution_origin_digest(binding: MCPServerBinding, tool: MCPToolBinding)
     return "sha256:" + sha256(canonical_json(material).encode("utf-8")).hexdigest()
 
 
+def mcp_action_fingerprint(binding: MCPServerBinding, tool: MCPToolBinding) -> str:
+    """Identify what a person allows when a routine may use an action unasked.
+
+    Unlike the execution origin it leaves out revisions, versions and labels, so
+    checking the server again does not end the permission.
+    """
+
+    authentication = binding.authentication
+    material = {
+        "binding_id": binding.binding_id,
+        "endpoint": binding.endpoint,
+        "authentication_mode": authentication.mode.value,
+        "secret_reference": (
+            None
+            if authentication.secret_reference is None
+            else authentication.secret_reference.to_uri()
+        ),
+        "connection_id": authentication.connection_id,
+        "owner_principal_id": binding.owner_principal_id,
+        "remote_name": tool.remote_name,
+        "input_schema_digest": tool.input_schema_digest,
+        "access_mode": tool.access_mode.value,
+        "operational_effect": tool.operational_effect.value,
+        "result_sensitivity": tool.result_sensitivity.value,
+        "maximum_outbound_sensitivity": binding.maximum_outbound_sensitivity.value,
+        "tool_maximum_outbound_sensitivity": tool.maximum_outbound_sensitivity.value,
+    }
+    return "sha256:" + sha256(canonical_json(material).encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class MCPBindingStatus:
     binding: MCPServerBinding
@@ -1307,6 +1337,7 @@ __all__ = [
     "MCP_MAX_REQUEST_BYTES",
     "SDKMCPClientFactory",
     "canonical_mcp_schema",
+    "mcp_action_fingerprint",
     "mcp_binding_drift_reason",
     "mcp_binding_from_inspection",
     "normalize_mcp_endpoint",

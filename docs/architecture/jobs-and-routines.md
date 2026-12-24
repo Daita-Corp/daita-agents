@@ -250,19 +250,26 @@ result is never given another; the routine stays active, so its next slot skips
 rather than overlapping. An uncertain receipt pauses the routine until a person
 resolves it.
 
-A routine's grants (`TableWriteGrant`, invariant 5) live on its record. Each
+A routine's grants (invariant 5) live on its record. A `TableWriteGrant`
 names a source, a table, its operations and the fingerprint of the table's
-write permission when it was given, so changing that permission ends the grant.
+write permission when it was given, so changing that permission ends the grant. An
+`ActionGrant` names an MCP action, its fixed arguments and those that may change;
+its fingerprint (`mcp_action_fingerprint`) covers the address, sign-in, input
+schema and access of the action but no revision or label, so re-inspecting the
+server keeps it. A run is told its allowed actions in its payload, which grants
+nothing by itself.
 `RoutineOwner.prepare` drops them when an edit changes the prompt or sources
-without listing `allow_writes` again. At the approval step the runtime compares
+without listing `allow_writes` or `allow_actions` again. At the approval step the runtime compares
 the plan's `grant_facts` with the grants the routine holds; the transaction that
 reserves the receipt checks the digest against the routine again, so revoking,
-editing or pausing the routine stops a write not yet reserved. Only the main run
+editing or pausing the routine stops an effect not yet reserved. Only the main run
 matches, and it needs no approval handler to.
 
 `ApprovalDecision.ALWAYS_ALLOW` approves the open card and adds the grant its
 `always_allow` text describes. It is valid only for a request that carries that
-text. The save keeps the routine's revision, because the revision fences the run
+text. When the request also lists `always_allow_arguments`, the answer may be
+`AlwaysAllow(may_change)` (`{"decision": "always_allow", "may_change": [...]}`
+through the host); every argument it does not name stays fixed. The save keeps the routine's revision, because the revision fences the run
 that is still waiting to write; if the routine changed while the card was open,
 nothing is saved and the write is refused.
 

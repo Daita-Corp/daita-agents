@@ -15,7 +15,7 @@ from daita import (
     Transcript,
 )
 from daita._json import FrozenJsonObject
-from daita.capabilities import DEFAULT_APPROVAL_REASON
+from daita.capabilities import DEFAULT_APPROVAL_REASON, looks_secret_shaped
 from daita.distribution import DeliveryState, DeliveryView
 from daita.jobs import Job, JobState
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
@@ -1017,37 +1017,6 @@ def readable_arguments(arguments_text: str, indent: str = "") -> str:
     if not isinstance(document, (dict, list)) or not document:
         return indent + scalar(document)
     return "\n".join(lines(document, indent))
-
-
-def looks_secret_shaped(value: str) -> bool:
-    # Inspect credential fields, not prose or legitimate budget/digest names.
-    # The exact JSON remains visible; this is a display guard, never authority.
-    def contains_secret(item: object) -> bool:
-        if isinstance(item, dict):
-            return any(
-                str(key).casefold()
-                in {
-                    "api_key",
-                    "authorization",
-                    "credential",
-                    "password",
-                    "private_key",
-                    "secret",
-                    "token",
-                    "access_token",
-                    "refresh_token",
-                }
-                or contains_secret(child)
-                for key, child in item.items()
-            )
-        if isinstance(item, list):
-            return any(contains_secret(child) for child in item)
-        return False
-
-    try:
-        return contains_secret(json.loads(value))
-    except ValueError:
-        return True
 
 
 def _delivery_targets(plan: object) -> str:

@@ -18,10 +18,11 @@ from daita import (
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
 )
-from daita._json import FrozenJsonObject
+from daita._json import FrozenJsonObject, canonical_json
 from daita.routines.capabilities import (
     routine_inspection_projection,
 )
+from daita.routines.models import RoutineGrant, TableWriteGrant
 
 from ..sanitization import safe_display, sanitize_terminal_text
 from .confirm import ConfirmScreen
@@ -38,7 +39,7 @@ class RoutinesScreen(ModalScreen[None]):
         Binding("p", "pause", "Pause", priority=True),
         Binding("u", "resume", "Resume", priority=True),
         Binding("n", "run_now", "Run now", priority=True),
-        Binding("w", "revoke_writes", "Ask before writes", priority=True),
+        Binding("w", "revoke_writes", "Ask every time", priority=True),
         Binding("d", "disable", "Disable", priority=True),
     ]
 
@@ -182,7 +183,7 @@ class RoutinesScreen(ModalScreen[None]):
             title = safe_display(summary.title, fallback="selected routine")
             accepted = await self.app._await_modal(  # type: ignore[attr-defined]
                 ConfirmScreen(
-                    f"Make routine {title} ask before every write?"
+                    f"Make routine {title} ask before every write and action?"
                     if action == "revoke_writes"
                     else f"{action.replace('_', ' ').title()} routine {title}?"
                 )
@@ -372,7 +373,7 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         "Sources: " + (f"{len(sources)} named" if sources else "all current sources"),
         f"Used: {routine['charged_tokens']} tokens · ${routine['charged_cost_usd']} · {routine['attempt_count']} attempts",
         "Each run uses the agent's current model and normal run limits.",
-        *_write_lines(inspection),
+        *_grant_lines(inspection),
         "",
         "Recent runs",
     ]
@@ -406,25 +407,48 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
     )
 
 
-def _write_lines(inspection: ScheduledRoutineInspection) -> tuple[str, ...]:
+def _grant_lines(inspection: ScheduledRoutineInspection) -> tuple[str, ...]:
     grants = inspection.routine.grants
     if not grants:
-        return ("It asks before any write.",)
-    lapsed = inspection.lapsed_grant_tables
+        return ("It asks before any write or action.",)
     return (
         "",
-        "Writes without asking (w to revoke)",
+        "Without asking (w to revoke)",
         *(
-            f"{safe_display(item.table, fallback='table', maximum=256)}: "
-            + ", ".join(item.operations)
+            f"{safe_display(item.label, fallback='action', maximum=256)}: "
+            + _grant_terms(item)
             + (
-                " · asks: the table's write permission changed"
-                if item.table in lapsed
+                " · asks: its permission changed"
+                if item.label in inspection.lapsed_grants
                 else ""
             )
             for item in grants
         ),
-        "Any other write asks.",
+        "Any other write or action asks.",
+    )
+
+
+def _grant_terms(grant: RoutineGrant) -> str:
+    if isinstance(grant, TableWriteGrant):
+        return ", ".join(grant.operations)
+    return (
+        ", ".join(
+            (
+                *(
+                    f"{safe_display(name, fallback='argument')} always "
+                    + safe_display(
+                        value if isinstance(value, str) else canonical_json(value),
+                        fallback="empty",
+                    )
+                    for name, value in grant.fixed.items()
+                ),
+                *(
+                    f"{safe_display(name, fallback='argument')} may change"
+                    for name in grant.may_change
+                ),
+            )
+        )
+        or "no arguments"
     )
 
 

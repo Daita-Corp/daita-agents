@@ -743,7 +743,7 @@ class PresentationController:
         if action == "revoke_writes":
             return await self.require_agent().update_routine(
                 routine_id,
-                RoutineIntent(allow_writes=()),
+                RoutineIntent(allow_writes=(), allow_actions=()),
                 expected_revision=expected_revision,
             )
         operations = {

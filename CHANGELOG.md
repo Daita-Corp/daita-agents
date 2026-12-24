@@ -13,8 +13,16 @@ upgraded home; it says the home is newer and leaves it unchanged.
   Any other write still asks, as does one whose foreign keys cascade into another
   table. A new prompt, new sources or a change to the table's write permission
   ends it, and `w` in `/routines` revokes it. Each such write has a receipt marked
-  `approved_in_advance`. Routines saved before the upgrade keep asking. MCP
-  actions and jobs still ask every time.
+  `approved_in_advance`. Routines saved before the upgrade keep asking. Jobs
+  still ask every time.
+- **A routine can take MCP actions you name without asking each time**, such as
+  posting its report to one Slack channel. Say so when you create or change it,
+  or pass `allow_actions`: each entry names the action, the arguments that stay
+  exactly the same and those that may change. Or press `a` on the action's card
+  and mark what later calls may change. A call that differs in anything else
+  still asks. A new prompt, new sources, or a change to the server's address,
+  sign-in or the action itself ends it; checking the server again or connecting
+  another one does not. `w` in `/routines` now revokes writes and actions.
 - **The PostgreSQL approval card warns of a cascade only when the write can cause
   one.** An update to an ordinary column of a table others reference with
   `ON DELETE CASCADE` showed the warning. An upsert that changes a referenced key
