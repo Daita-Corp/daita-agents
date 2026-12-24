@@ -80,10 +80,10 @@ def job_receipts(
     rows = connection.execute(
         "SELECT data FROM effect_receipts "
         "WHERE agent_id = ? AND job_id = ? "
-        f"ORDER BY {connection.insertion_order} LIMIT 257",
+        f"ORDER BY {connection.insertion_order}",
         (agent_id, job_id),
-    ).fetchall()
-    return tuple(decode_receipt(row[0]) for row in rows[:256])
+    )
+    return tuple(decode_receipt(row[0]) for row in rows)
 
 
 def load_receipt(

@@ -7,10 +7,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Protocol
+from typing import Protocol, cast
 
 from .._json import canonical_json
-from ..capabilities import RecoveryKind, ToolRecovery
+from ..capabilities import EffectOutcome, RecoveryKind, ToolRecovery
 from ..distribution.models import (
     Delivery,
     DeliverySubjectKind,
@@ -58,6 +58,9 @@ from .models import (
 JOB_INBOX_SENSITIVITY = ModelSensitivity.RESTRICTED
 _LIMIT_QUESTION = "The job reached its limits. Raise them and continue?"
 _CONFLICT_RETRIES = 8
+# Ten totals with names this long stay well inside a sub-run's summary.
+_SUMMARY_TOTALS = 10
+_NAME_CHARACTERS = 128
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Separates a job's objective from the conversation context it started with.
 JOB_CONTEXT_HEADING = "\n\nContext from the conversation that started this job:\n"
@@ -267,6 +270,82 @@ class JobOwner:
     async def committed_writes(self, job_id: str) -> tuple[EffectReceipt, ...]:
         return await self._store.job_effect_receipts(self.agent_id, job_id)
 
+    async def write_totals(
+        self, receipts: Iterable[EffectReceipt], *, limit: int
+    ) -> tuple[Mapping[str, object], ...]:
+        """Writes totalled by table and operation, or by tool for an MCP action.
+
+        The latest written come first; one last entry counts those past ``limit``.
+        """
+
+        names = {
+            item.id: item.display_name
+            for item in await self._store.list_sources(self.agent_id)
+        }
+        totals: dict[tuple[object, ...], dict[str, object]] = {}
+        for receipt in receipts:
+            facts: Mapping[str, object] = receipt.payload or {}
+            table, source_id = facts.get("table"), facts.get("source_id")
+            operation = facts.get("operation")
+            tool = facts.get("remote_tool_name", receipt.capability_id)
+            key = (receipt.capability_id, source_id, table or tool, operation)
+            # Reinserted, so the latest written comes last.
+            total = totals.pop(key, None) or (
+                {"tool": _name(tool), "writes": 0}
+                if table is None
+                else {
+                    "operation": operation,
+                    "table": _name(table),
+                    "source": _name(names.get(str(source_id), source_id)),
+                    "rows": 0,
+                    "writes": 0,
+                }
+            )
+            total["writes"] = cast(int, total["writes"]) + 1
+            if table is not None:
+                # A write with an unknown outcome has only the rows it was to change.
+                rows = facts.get("affected_rows")
+                if rows is None:
+                    rows = facts.get("expected_affected_rows")
+                total["rows"] = cast(int, total["rows"]) + cast(int, rows or 0)
+            totals[key] = total
+        latest = tuple(reversed(totals.values()))
+        if others := latest[limit:]:
+            count = sum(cast(int, item["writes"]) for item in others)
+            rest = {"other_tables_or_tools": len(others), "writes": count}
+            return (*latest[:limit], rest)
+        return latest
+
+    async def _written(self, job_id: str, delegation_id: str) -> str:
+        """What a sub-run wrote, one line per certainty, or empty text."""
+
+        job = await self.inspect(job_id)
+        run_ids = {
+            item.run_id
+            for item in (() if job is None else job.delegations)
+            if item.id == delegation_id
+        }
+        receipts = [
+            item
+            for item in await self.committed_writes(job_id)
+            if item.run_id in run_ids
+        ]
+        lines = []
+        for label, outcomes in (
+            ("Written", {EffectOutcome.SUCCEEDED}),
+            (
+                "Outcome unknown, may have been written",
+                {EffectOutcome.STARTED, EffectOutcome.UNCERTAIN},
+            ),
+        ):
+            totals = await self.write_totals(
+                (item for item in receipts if item.outcome in outcomes),
+                limit=_SUMMARY_TOTALS,
+            )
+            if totals:
+                lines.append(f"{label}: " + "; ".join(map(_total_text, totals)) + ".")
+        return "\n".join(lines)
+
     async def answer(self, job_id: str, text: str) -> Job:
         """Answer a job's question, or raise a limit it stopped at, and resume."""
 
@@ -428,9 +507,21 @@ class JobOwner:
         tokens: int,
         sensitivity: ModelSensitivity = ModelSensitivity.PUBLIC,
     ) -> Job | None:
-        """Record a sub-run's end; its item is done, or pending again."""
+        """Record a sub-run's end; its item is done, or pending again.
 
-        text = clean_text(summary, MAX_SUMMARY_CHARACTERS, lines=True) or None
+        The summary opens with what the sub-run wrote, from its receipts, so
+        no length limit cuts it off.
+        """
+
+        written = await self._written(job_id, delegation_id)
+        text = (
+            clean_text(
+                f"{written}\n\n{summary}" if written else summary,
+                MAX_SUMMARY_CHARACTERS,
+                lines=True,
+            )
+            or None
+        )
 
         def change(job: Job) -> Job | None:
             current = next(
@@ -643,6 +734,23 @@ class JobOwner:
     def _notify(self) -> None:
         if self._wake is not None:
             self._wake()
+
+
+def _name(value: object) -> str:
+    return clean_text(str(value), _NAME_CHARACTERS)
+
+
+def _total_text(total: Mapping[str, object]) -> str:
+    writes = f"{total['writes']:,} write" + ("" if total["writes"] == 1 else "s")
+    if "tool" in total:
+        return f"{total['tool']}, {writes}"
+    if "table" not in total:
+        return f"{total['other_tables_or_tools']} other tables or tools, {writes}"
+    rows = f"{total['rows']:,} row" + ("" if total["rows"] == 1 else "s")
+    return (
+        f"{total['operation']}, {total['table']} on {total['source']}, "
+        f"{rows} in {writes}"
+    )
 
 
 def _ended(job: Job) -> bool:

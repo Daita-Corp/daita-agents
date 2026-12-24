@@ -47,13 +47,18 @@ they spend is charged to the occurrence.
 ## Surviving restarts
 
 A job continues by starting a new run from what it saved: its objective,
-checklist, sub-run summaries, your answers, the writes already made and the
+checklist, sub-run summaries, your answers, what it has already written (rows
+and writes for each table, calls for each MCP action) and the
 last message of its previous run. That happens when the host restarts, when a
 run's context fills up or its time runs out, and when you answer a question. Sub-runs that were
 running at a restart are reported to the job as interrupted, with what they had
 spent charged to it, and it can start them again. Sub-runs never outlive the
 run that started them: any still running when it ends are stopped and
-reported. A write from an earlier version whose outcome is uncertain holds the
+reported. If a sub-run wrote anything, its summary opens with what it wrote,
+taken from the [receipts](EFFECT_RECEIPTS.md) and not from the model, however it
+ended, so the job can leave those rows out when it tries again. Daita tells the
+model this but does not block a repeat; an upsert is safer to run twice than a
+plain insert. A write from an earlier version whose outcome is uncertain holds the
 job until you resolve it under [Effects](EFFECT_RECEIPTS.md).
 
 ## Limits
