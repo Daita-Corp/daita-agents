@@ -34,6 +34,14 @@ POLICY = ModelCallPolicy(
     read_timeout_seconds=0.7,
     cleanup_timeout_seconds=0.15,
 )
+# For requests that end without a deadline, so a slow runner cannot reach one.
+ROOMY_POLICY = ModelCallPolicy(
+    max_request_seconds=5,
+    max_attempt_seconds=5,
+    first_progress_timeout_seconds=4,
+    progress_idle_timeout_seconds=3,
+    cleanup_timeout_seconds=0.2,
+)
 
 
 def request(**kwargs):
@@ -60,6 +68,12 @@ def request(**kwargs):
 async def test_actual_sdk_liveness_and_release(family, scenario, monkeypatch):
     sdk: Any
     provider: Any
+    native_decode_failure = family == "gemini" and scenario == "comments"
+    times_out = (
+        scenario not in {"complete", "eof_without_terminal"}
+        and not native_decode_failure
+    )
+    call = request() if times_out else replace(request(), call_policy=ROOMY_POLICY)
     attempts = []
     finish = AttemptLifecycle.finish
 
@@ -98,9 +112,9 @@ async def test_actual_sdk_liveness_and_release(family, scenario, monkeypatch):
         start = asyncio.get_running_loop().time()
         try:
             # A later emergency guard is never an accepted production outcome.
-            async with asyncio.timeout(3):
+            async with asyncio.timeout(3 if times_out else 6):
                 try:
-                    async for event in provider.stream(request()):
+                    async for event in provider.stream(call):
                         events.append(event)
                 except ModelProviderError as error:
                     failure = error
@@ -116,11 +130,10 @@ async def test_actual_sdk_liveness_and_release(family, scenario, monkeypatch):
                 )
                 assert failure.diagnostic is not None
                 assert failure.diagnostic.attempt is not None
-                native_decode_failure = family == "gemini" and scenario == "comments"
                 assert failure.code is (
-                    ProviderErrorCode.MALFORMED_RESPONSE
-                    if scenario == "eof_without_terminal" or native_decode_failure
-                    else ProviderErrorCode.TIMEOUT
+                    ProviderErrorCode.TIMEOUT
+                    if times_out
+                    else ProviderErrorCode.MALFORMED_RESPONSE
                 )
                 if native_decode_failure:
                     assert failure.diagnostic.code == "native_response_decode_failed"
@@ -128,10 +141,7 @@ async def test_actual_sdk_liveness_and_release(family, scenario, monkeypatch):
                         failure.diagnostic.attempt["first_substantive_progress_seconds"]
                         is None
                     )
-                if (
-                    scenario not in {"eof_without_terminal"}
-                    and not native_decode_failure
-                ):
+                if times_out:
                     diagnostic = failure.diagnostic.attempt
                     assert diagnostic["progress_mode"] == "observable"
                     assert diagnostic["timeout_reason"] in (
@@ -223,18 +233,11 @@ async def warm_native_sdk_imports():
         openai.AsyncOpenAI(api_key="offline", base_url=url, max_retries=0) as sdk,
     ):
         provider = OpenAIResponsesProvider("test", client=cast(Any, sdk))
-        policy = ModelCallPolicy(
-            max_request_seconds=5,
-            max_attempt_seconds=5,
-            first_progress_timeout_seconds=4,
-            progress_idle_timeout_seconds=3,
-            cleanup_timeout_seconds=0.2,
-        )
         async with asyncio.timeout(6):
             events = [
                 event
                 async for event in provider.stream(
-                    replace(request(), call_policy=policy)
+                    replace(request(), call_policy=ROOMY_POLICY)
                 )
             ]
         assert isinstance(events[-1], ModelStreamCompleted)
