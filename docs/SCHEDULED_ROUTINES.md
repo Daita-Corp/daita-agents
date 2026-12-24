@@ -5,7 +5,8 @@ to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
 conversation's Inbox. Reads just run. A write to a source or an external
 action asks you first, as it would in a chat, unless you
-[allowed it in advance](#writes-without-asking); a write you deny or leave
+allowed that [write](#writes-without-asking) or [action](#actions-without-asking) in
+advance; one you deny or leave
 unanswered fails that run. The background host must be running for routines to progress (see
 [The background host](#the-background-host)).
 
@@ -16,8 +17,9 @@ unanswered fails that run. The background host must be running for routines to p
 | `title` | A short name shown on the work board and approval cards. |
 | `prompt` | A self-contained instruction for each run. Name sources and tables by their catalog names. |
 | `schedule` | When it runs (below). |
-| `sources` | Optional source names or ids. Omitted means every current source. |
+| `sources` | Optional data source names or ids. MCP servers do not go here. Omitted means every current source. |
 | `allow_writes` | Optional tables its runs write to without asking ([below](#writes-without-asking)). Needs `sources`. |
+| `allow_actions` | Optional MCP actions its runs take without asking ([below](#actions-without-asking)). |
 | `run_immediately` | Creation only: also run once now. Interval and calendar schedules only. |
 
 Everything else is a fixed default, with no option to change it:
@@ -162,21 +164,62 @@ From the CLI or Python, pass `allow_writes`:
   [enabled for writing](RELATIONAL_WRITES.md) with those operations, and its
   columns and row limit per write still apply. An allowed update or delete may
   touch every row up to that limit. There is no separate limit per run.
-- **Everything else still asks:** another table or operation, an MCP action, and
-  a write whose foreign keys cascade into another table. A sub-run still cannot
-  write.
+- **Everything else still asks:** another table or operation, and a write whose
+  foreign keys cascade into another table. A sub-run still cannot write.
 - **An upsert needs both** `insert` and `update`. Prefer upserts: a plain insert
   adds its rows again if you also use run now.
 - **It ends when what you approved changes.** A new prompt or new sources remove
   it unless the same change lists `allow_writes` again; the card says so. A new
   title or schedule keeps it. If the table's write permission changes, the
   routine asks again until you allow it again.
-- **To revoke it,** press `w` in `/routines`, or save `"allow_writes": []`. This
-  also stops a write that has not started.
+- **To revoke it,** press `w` in `/routines`, which also revokes
+  [actions](#actions-without-asking), or save `"allow_writes": []`. This also
+  stops a write that has not started.
 
 The routine's details list its permissions and mark any that no longer apply.
 Every such write has a receipt marked `approved_in_advance`; the one you answered
 with **always allow** does not, because you approved it at the time.
+
+### Actions without asking
+
+The same works for an action on an [MCP server](MCP_CONNECTIVITY.md), such as
+posting a report to one Slack channel. Say it when you create or change the
+routine ("post it to #daily-reports without asking me"), or press `a` on the
+action's card. The card then lists the call's arguments: press `Space` on each one
+that later calls may change, and `Enter` to allow. Whatever you leave unmarked must
+stay exactly the same, so marking nothing allows only an identical call. The button
+says what `Enter` would allow. If a later call does not match, its card says which
+argument is different.
+
+From the CLI or Python, pass `allow_actions`:
+
+```json
+{
+  "sources": ["warehouse"],
+  "allow_actions": [
+    {
+      "tool": "mcp_0a1b2c3d4e5f_post_message",
+      "fixed": {"channel": "C0123ABCD"},
+      "may_change": ["text"]
+    }
+  ]
+}
+```
+
+- **It adds no access.** You must already have enabled the action on that server,
+  and its limits on sensitive data still apply.
+- **A call must match.** It sends every fixed argument with exactly that value, and
+  nothing that is in neither list. For a second channel, add a second entry.
+- **An argument that may change can hold anything,** including data the routine
+  read. Keep the destination fixed unless you mean the routine to choose it. The
+  confirm card says "Nothing is fixed" when you allow a call to vary completely.
+- **It needs `sources`,** unless the agent has none attached.
+- **It ends when what you approved changes:** a new prompt or new sources (unless
+  the same change lists `allow_actions` again), or a new address, sign-in,
+  arguments or access for the action. Checking the server again or connecting
+  another server does not end it.
+- **Some calls always ask:** one with an argument named like a password, key or
+  token, one too large to show on a card, and any call by a sub-run.
 
 Receipts keep their recovery rules: an uncertain outcome pauses the routine
 until you resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)),

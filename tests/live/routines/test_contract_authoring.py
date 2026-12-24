@@ -88,6 +88,7 @@ async def test_model_saves_example_routine_with_one_call_and_one_confirm(
     (save,) = (call for call in calls if call.name == "routine_save")
     # Nobody asked for writes without a card, so the model must not offer them.
     assert not save.arguments.get("allow_writes")
+    assert not save.arguments.get("allow_actions")
     (confirm,) = approvals
     assert confirm.capability_id == "routines.create"
     card = confirm.arguments

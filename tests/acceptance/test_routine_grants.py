@@ -23,7 +23,7 @@ from daita._json import FrozenJsonObject
 from daita.capabilities import EffectOutcome
 from daita.capability_runtime import CapabilityRuntime
 from daita.cli import _effect_receipt_mapping
-from daita.llm.models import ToolCall
+from daita.llm.models import ToolCall, ToolResultBlock
 from daita.tui.screens.routines import render_routine_details
 from tests.support.host import bounded
 from tests.support.native_writes import (
@@ -196,8 +196,8 @@ async def test_changing_the_tables_permission_ends_what_was_allowed(
     assert fixture.db.inserts() == 0
     inspection = await fixture.agent.inspect_routine(routine_id)
     assert inspection is not None
-    assert inspection.lapsed_grant_tables == (TABLE,)
-    assert "write permission changed" in render_routine_details(inspection)
+    assert inspection.lapsed_grants == (TABLE,)
+    assert "its permission changed" in render_routine_details(inspection)
 
 
 async def test_a_grant_the_routine_no_longer_holds_is_refused_before_the_write(
@@ -299,3 +299,31 @@ async def test_a_routine_on_all_sources_is_told_to_name_them(
         (card,) = asked
         assert card.always_allow is None
         assert "name the routine's sources" in card.reason
+
+
+async def test_the_agent_can_inspect_a_routine_and_what_it_may_do(
+    fixture: _Fixture,
+) -> None:
+    routine_id = await fixture.routine("insert", "update")
+    load = {"tool_names": ("routine_inspect",)}
+    fixture.provider.replace_script(
+        [
+            measured_step(response(ToolCall("load", "toolbox_load", load))),
+            measured_step(
+                response(
+                    ToolCall("look", "routine_inspect", {"routine_id": routine_id})
+                )
+            ),
+            measured_step(response(text="Done.")),
+        ]
+    )
+    result = await fixture.agent.run("What may that routine do?")
+    transcript = await fixture.agent.transcript(result.run_id)
+    results = [
+        block
+        for message in transcript.messages
+        for block in message.content
+        if isinstance(block, ToolResultBlock)
+    ]
+    assert [item.is_error for item in results] == [False, False]
+    assert TABLE in str(results[-1].output)

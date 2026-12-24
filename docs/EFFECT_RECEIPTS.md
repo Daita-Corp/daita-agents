@@ -14,8 +14,8 @@ where the file went, its hash, and whether its outcome is uncertain. An
 uncertain save is reported to the run and does not hold a job, pause a routine
 or block other actions; open the folder to see what happened.
 
-A routine's write that matches a permission saved with the routine runs without
-a card; its receipt names that permission (`capability_grant_digest`, and
+A routine's write or MCP action that matches a permission saved with the routine
+runs without a card; its receipt names that permission (`capability_grant_digest`, and
 `approved_in_advance` in `daita effects`). A person approves every other effect
 at the time, in a chat, a job's main run or a routine's run. Approve, and the receipt is reserved and the action
 dispatched once; deny, and nothing is written: a chat or job run continues with

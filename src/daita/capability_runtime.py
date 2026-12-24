@@ -25,6 +25,7 @@ from .capabilities import (
     RESERVED_TOOL_NAMES,
     TOOLBOX_DEFINITIONS,
     AccessMode,
+    AlwaysAllow,
     ApprovalDecision,
     ApprovalHandler,
     ApprovalRequest,
@@ -2902,9 +2903,15 @@ class CapabilityRuntime:
         approval_secret: str | None = None
         facts = plan.grant_facts
         routine = None if facts is None else await self._routine_with_grants(run)
+        # Without named sources, one attached later would feed what it sends out.
+        sources_named = routine is not None and (
+            bool(routine.source_ids)
+            or run.execution_scope is None
+            or not run.execution_scope.allowed_source_ids
+        )
         grant_digest = (
             None
-            if facts is None or routine is None
+            if facts is None or routine is None or not sources_named
             else next(
                 (item.digest for item in routine.grants if item.covers(facts)), None
             )
@@ -2940,8 +2947,20 @@ class CapabilityRuntime:
                     ToolBatchCertainty.DEFINITE,
                 )
             reason, always_allow = plan.approval_reason, None
-            if facts is not None and routine is not None:
-                if facts["source_id"] in routine.source_ids:
+            allow_arguments: tuple[str, ...] = ()
+            if facts is not None and routine is not None and sources_named:
+                # First, because a long reason is cut at the end.
+                if (why := routine.why_asked(facts)) is not None:
+                    reason = f"{why} {reason}"
+            if facts is not None and routine is not None and routine.can_allow_more:
+                if "arguments" in facts and sources_named:
+                    allow_arguments = tuple(
+                        cast(Mapping[str, object], facts["arguments"])
+                    )
+                    always_allow = f"call {facts['tool']} on {facts['server']}" + (
+                        " with the values you keep fixed" if allow_arguments else ""
+                    )
+                elif facts.get("source_id") in routine.source_ids:
                     verbs = " and ".join(cast(tuple[str, ...], facts["operations"]))
                     always_allow = f"{verbs} rows in {facts['table']}"
                 else:
@@ -2958,6 +2977,7 @@ class CapabilityRuntime:
                 requester=None if session is None else session.options.requester,
                 secret_label=plan.secret_label,
                 always_allow=always_allow,
+                always_allow_arguments=allow_arguments,
             )
             self._emit_approval_requested(
                 run,
@@ -2988,6 +3008,12 @@ class CapabilityRuntime:
                     None,
                     ToolBatchCertainty.DEFINITE,
                 )
+            may_change: tuple[str, ...] = ()
+            if isinstance(decision, AlwaysAllow) and set(decision.may_change) <= set(
+                allow_arguments
+            ):
+                may_change = decision.may_change
+                decision = ApprovalDecision.ALWAYS_ALLOW
             if isinstance(decision, SecretApproval):
                 # A secret answers only the request that asked for one.
                 if plan.secret_label is None:
@@ -3076,7 +3102,11 @@ class CapabilityRuntime:
                     run.agent_id,
                     routine.routine_id,
                     expected_revision=routine.revision,
-                    grant_facts=facts,
+                    grant_facts=(
+                        {**facts, "may_change": may_change}
+                        if "arguments" in facts
+                        else facts
+                    ),
                 )
             self._emit_approval_decided(
                 run,

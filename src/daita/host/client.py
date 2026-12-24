@@ -40,7 +40,12 @@ from ..artifacts.models import (
     ArtifactPayload,
     ArtifactRef,
 )
-from ..capabilities import ApprovalDecision, ApprovalHandler, SecretApproval
+from ..capabilities import (
+    AlwaysAllow,
+    ApprovalDecision,
+    ApprovalHandler,
+    SecretApproval,
+)
 from ..catalog.models import (
     CatalogChange,
     CatalogResource,
@@ -1545,6 +1550,11 @@ async def _answer(
     decision = await handler(request["approval"])
     if isinstance(decision, SecretApproval):
         return {"decision": ApprovalDecision.APPROVE.value, "secret": decision.secret}
+    if isinstance(decision, AlwaysAllow):
+        return {
+            "decision": ApprovalDecision.ALWAYS_ALLOW.value,
+            "may_change": decision.may_change,
+        }
     return {"decision": ApprovalDecision(decision).value}
 
 

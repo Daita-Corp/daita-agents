@@ -24,8 +24,10 @@ authentication-failed binding yields one bounded tool error without switching
 servers or retrying the remote call.
 
 MCP selections default to reads; explicit action selections need approval at the
-time, in foreground and in scheduled and job runs alike. A selection records no
-unattended eligibility. Tool and binding outbound ceilings apply to the full
+time, in foreground and in scheduled and job runs alike, except a routine's call
+that one of its `ActionGrant`s covers (see
+[jobs and routines](jobs-and-routines.md)). A selection records no unattended
+eligibility. Tool and binding outbound ceilings apply to the full
 request classification. No remote annotation grants authority.
 
 The existing MCP executor preflights without dispatch, then sends exactly one

@@ -26,6 +26,7 @@ from ..adapters.mcp import (
     MCPServerBinding,
     MCPToolBinding,
     check_personal_connection,
+    mcp_action_fingerprint,
     mcp_binding_drift_reason,
     mcp_execution_origin_digest,
     validate_mcp_schema_value,
@@ -46,7 +47,9 @@ from ..capabilities import (
     ToolOutput,
     ToolRecovery,
     ToolView,
+    looks_secret_shaped,
     recovery_details,
+    render_approval_arguments,
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
 from ..llm.models import ModelSensitivity, ToolCall
@@ -718,20 +721,22 @@ class MCPCapabilityDomain:
         del call
         del run
         binding, tool = self._binding_by_capability[capability.id]
+        approval_arguments = FrozenJsonObject.from_mapping(
+            {
+                "binding_id": binding.binding_id,
+                "binding_revision": binding.revision,
+                "server_name": binding.server_name,
+                "endpoint": binding.endpoint,
+                "remote_tool_name": tool.remote_name,
+                "access_mode": tool.access_mode.value,
+                "operational_effect": tool.operational_effect.value,
+                "arguments": execution.arguments,
+                "completion_evidence": "server_reported_invocation_only",
+            }
+        )
+        shown = render_approval_arguments(approval_arguments)
         return SideEffectPlan(
-            approval_arguments=FrozenJsonObject.from_mapping(
-                {
-                    "binding_id": binding.binding_id,
-                    "binding_revision": binding.revision,
-                    "server_name": binding.server_name,
-                    "endpoint": binding.endpoint,
-                    "remote_tool_name": tool.remote_name,
-                    "access_mode": tool.access_mode.value,
-                    "operational_effect": tool.operational_effect.value,
-                    "arguments": execution.arguments,
-                    "completion_evidence": "server_reported_invocation_only",
-                }
-            ),
+            approval_arguments=approval_arguments,
             approval_reason="Approve this exact MCP action once? A valid response proves only server-reported invocation, not verified downstream business completion. Ambiguous outcomes block further effects until explicit recovery; no automatic replay.",
             effect_intent=FrozenJsonObject.from_mapping(
                 {
@@ -741,6 +746,21 @@ class MCPCapabilityDomain:
                     "origin_digest": fingerprint["origin_digest"],
                     "argument_fingerprint": fingerprint["argument_fingerprint"],
                 }
+            ),
+            # What no card could show a person, no advance approval covers.
+            grant_facts=(
+                None
+                if shown is None or looks_secret_shaped(shown)
+                else FrozenJsonObject.from_mapping(
+                    {
+                        "capability_id": tool.capability_id,
+                        "tool_name": tool.local_name,
+                        "server": binding.local_label,
+                        "tool": tool.remote_name,
+                        "permission_fingerprint": mcp_action_fingerprint(binding, tool),
+                        "arguments": execution.arguments,
+                    }
+                )
             ),
         )
 

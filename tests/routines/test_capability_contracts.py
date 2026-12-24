@@ -230,7 +230,7 @@ def test_shared_calendar_constraints_reject_invalid_values_in_every_selector(
         _parse(schedule)
 
 
-def test_routine_save_is_at_most_2k_characters_as_sent():
+def test_routine_save_is_at_most_2500_characters_as_sent():
     declarations = routine_capability_declarations(
         RoutineOwner.__new__(RoutineOwner)  # schemas only; no store is touched
     )
@@ -251,7 +251,7 @@ def test_routine_save_is_at_most_2k_characters_as_sent():
             "input_schema": merged,
         }
     )
-    assert len(sent) <= 2_000
+    assert len(sent) <= 2_500
 
 
 @pytest.mark.parametrize(

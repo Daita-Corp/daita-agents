@@ -3,22 +3,49 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 
+from rich.segment import Segment
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Input, Label, Static
+from textual.content import Content
+from textual.strip import Strip
+from textual.widgets import Button, Input, Label, SelectionList, Static
 
-from daita import ApprovalDecision, ApprovalRequest, SecretApproval
+from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
+from daita._json import canonical_json
 
 from ..models import MIN_APPROVAL_ROWS
-from ..projection import approval_review_document
+from ..projection import approval_review_document, safe_part
 from ..sanitization import sanitize_terminal_text
 
-Answer = ApprovalDecision | SecretApproval
+Answer = ApprovalDecision | AlwaysAllow | SecretApproval
 # A routine's or job's card takes the keyboard of an idle chat only after this
 # long with nothing typed, so a key meant for a message never answers it.
 KEYS_AFTER_SECONDS = 0.5
+
+
+class _ArgumentList(SelectionList[str]):
+    """An action's arguments; a mark lets later calls change that one."""
+
+    # Space marks, as in every list; Enter must answer instead of marking too.
+    BINDINGS = [Binding("enter", "allow", "Allow", show=False)]
+
+    def action_allow(self) -> None:
+        self.screen.query_one(ApprovalPanel).confirm_always_allow()
+
+    def render_line(self, y: int) -> Strip:
+        # Textual draws the same X on every row and tells marks apart by colour.
+        strip = super().render_line(y)
+        row = self.scroll_offset.y + y
+        if (
+            row >= self.option_count
+            or self.get_option_at_index(row).value in self.selected
+        ):
+            return strip
+        left, mark, *rest = strip
+        return Strip([left, Segment(" ", mark.style), *rest], strip.cell_length)
 
 
 class ApprovalPanel(Vertical):
@@ -43,6 +70,10 @@ class ApprovalPanel(Vertical):
         self._reviewable = False
         self._asks_secret = False
         self._offers_always = False
+        # An action's arguments, and whether the person is marking them now.
+        self._arguments: tuple[str, ...] = ()
+        self._shown_arguments: tuple[tuple[str, str], ...] = ()
+        self._choosing = False
         self._background = False
         self._key = ("", "")
         # Cards put aside with Esc; they no longer take the keyboard by themselves.
@@ -57,6 +88,12 @@ class ApprovalPanel(Vertical):
             id="approval-inline-unreviewable",
             markup=False,
         )
+        yield Label(
+            "Space marks what later calls may change. The rest must stay exactly the "
+            "same.",
+            id="approval-inline-choose",
+        )
+        yield _ArgumentList(id="approval-inline-arguments")
         # Only for a request that needs a secret; the value never leaves this card
         # except as the approval itself.
         yield Input(password=True, id="approval-inline-secret")
@@ -64,6 +101,8 @@ class ApprovalPanel(Vertical):
             yield Button("y approve once", id="approval-inline-yes", compact=True)
             yield Button("n deny", id="approval-inline-no", compact=True)
             yield Button("a always allow", id="approval-inline-always", compact=True)
+            yield Button("enter allow", id="approval-inline-allow", compact=True)
+            yield Button("esc back", id="approval-inline-back", compact=True)
             yield Button("esc later", id="approval-inline-later", compact=True)
             yield Button("close", id="approval-inline-close", compact=True)
             yield Label(
@@ -105,6 +144,8 @@ class ApprovalPanel(Vertical):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in ("later", "cancel"):
             return self._background == (action == "later")
+        if self._choosing and action in ("approve", "deny", "always_allow"):
+            return False
         if action == "always_allow":
             return self._offers_always
         return super().check_action(action, parameters)
@@ -138,19 +179,15 @@ class ApprovalPanel(Vertical):
             always_allow=request.always_allow,
         )
         self._offers_always = self._reviewable and request.always_allow is not None
+        self._arguments = request.always_allow_arguments
+        self._list_arguments(request)
         self.query_one("#approval-inline-text", Static).update(
             self._document_text(document)
         )
         self.query_one("#approval-inline-unreviewable", Label).display = (
             not self._reviewable
         )
-        self.query_one("#approval-inline-yes", Button).display = self._reviewable
-        self.query_one("#approval-inline-no", Button).display = self._reviewable
-        self.query_one("#approval-inline-always", Button).display = self._offers_always
-        self.query_one("#approval-inline-later", Button).display = (
-            self._background and self._reviewable
-        )
-        self.query_one("#approval-inline-close", Button).display = not self._reviewable
+        self._show_choosing(False)
         self._show_hint()
         for button in self.query(Button):
             button.disabled = False
@@ -181,12 +218,89 @@ class ApprovalPanel(Vertical):
                 self._future = None
                 self.display = False
 
+    def _list_arguments(self, request: ApprovalRequest) -> None:
+        listing = self.query_one(_ArgumentList)
+        listing.clear_options()
+        values = request.arguments.get("arguments")
+        self._shown_arguments = tuple(
+            (
+                safe_part(name, "argument"),
+                safe_part(
+                    value if isinstance(value, str) else canonical_json(value), "empty"
+                ),
+            )
+            for name in self._arguments
+            for value in (values.get(name) if isinstance(values, Mapping) else None,)
+        )
+        listing.add_options(
+            (self._argument_row(index, False), str(index))
+            for index in range(len(self._arguments))
+        )
+        self._show_allowed()
+
+    def _show_allowed(self) -> None:
+        """Say on the button what Enter would allow."""
+
+        marked = self.query_one(_ArgumentList).selected
+        if not marked:
+            allowed = "only this exact call"
+        elif len(marked) > 1:
+            allowed = f"· {len(marked)} values may change"
+        else:
+            name = self._shown_arguments[int(marked[0])][0]
+            allowed = f"· {name if len(name) <= 24 else '1 value'} may change"
+        self.query_one("#approval-inline-allow", Button).label = Content(
+            f"enter allow {allowed}"
+        )
+
+    def _argument_row(self, index: int, may_change: bool) -> Content:
+        # In words: a permission never hangs on the colour of a mark.
+        name, value = self._shown_arguments[index]
+        return Content(
+            f"{name}: may change (now {value})"
+            if may_change
+            else f"{name}: always {value}"
+        )
+
+    def on_selection_list_selection_toggled(
+        self, event: SelectionList.SelectionToggled[str]
+    ) -> None:
+        event.stop()
+        index = event.selection_index
+        event.selection_list.replace_option_prompt_at_index(
+            index,
+            self._argument_row(
+                index, event.selection.value in event.selection_list.selected
+            ),
+        )
+        self._show_allowed()
+
+    def _show_choosing(self, choosing: bool) -> None:
+        """Show the card, or the list of arguments that takes its place."""
+
+        self._choosing = choosing
+        for name, shown in (
+            ("choose", choosing),
+            ("arguments", choosing),
+            ("allow", choosing),
+            ("back", choosing),
+            ("document", not choosing),
+            ("yes", self._reviewable and not choosing),
+            ("no", self._reviewable and not choosing),
+            ("always", self._offers_always and not choosing),
+            ("later", self._background and self._reviewable and not choosing),
+            ("close", not self._reviewable),
+        ):
+            self.query_one(f"#approval-inline-{name}").display = shown
+
     def review(self) -> bool:
         """Move to the open card; False when the window is too short to read it."""
 
         if not self.active or not self.display:
             return False
-        if self._asks_secret:
+        if self._choosing:
+            self.query_one(_ArgumentList).focus()
+        elif self._asks_secret:
             self.query_one("#approval-inline-secret", Input).focus()
         else:
             self.query_one(
@@ -243,13 +357,46 @@ class ApprovalPanel(Vertical):
             self._decide(ApprovalDecision.DENY)
 
     def action_always_allow(self) -> None:
-        if self._offers_always:
+        if not self._offers_always:
+            return
+        if not self._arguments:
             self._decide(ApprovalDecision.ALWAYS_ALLOW)
+            return
+        listing = self.query_one(_ArgumentList)
+        listing.display = True
+        listing.highlighted = 0
+        # Before the focused button goes, so the keyboard never leaves the card.
+        listing.focus()
+        self._show_choosing(True)
+
+    def confirm_always_allow(self) -> None:
+        if self._choosing:
+            marked = {int(item) for item in self.query_one(_ArgumentList).selected}
+            self._decide(
+                AlwaysAllow(
+                    tuple(
+                        name
+                        for index, name in enumerate(self._arguments)
+                        if index in marked
+                    )
+                )
+            )
+
+    def _back(self) -> None:
+        self.query_one("#approval-inline-no", Button).display = True
+        self.query_one("#approval-inline-no", Button).focus()
+        self._show_choosing(False)
 
     def action_cancel(self) -> None:
-        self._decide(None)
+        if self._choosing:
+            self._back()
+        else:
+            self._decide(None)
 
     def action_later(self) -> None:
+        if self._choosing:
+            self._back()
+            return
         self._later.add(self._key)
         self._decide(None)
 
@@ -265,6 +412,10 @@ class ApprovalPanel(Vertical):
             self.action_deny()
         elif event.button.id == "approval-inline-always":
             self.action_always_allow()
+        elif event.button.id == "approval-inline-allow":
+            self.confirm_always_allow()
+        elif event.button.id == "approval-inline-back":
+            self._back()
         elif event.button.id == "approval-inline-later":
             self.action_later()
         elif self._future is not None:

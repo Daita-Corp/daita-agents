@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from textual.widgets import Input
+from textual.widgets import Input, SelectionList
 
-from daita import SecretApproval
+from daita import AlwaysAllow, SecretApproval
 from daita.tui.widgets.approval import KEYS_AFTER_SECONDS
 from tests.tui._support import (
     CAPABILITY_LABELS,
@@ -286,6 +286,54 @@ async def test_approval_that_needs_a_key_takes_it_privately():
         assert field.display is False
         await pilot.press("y")
         assert await plain is ApprovalDecision.APPROVE
+
+
+@pytest.mark.tui_driven
+async def test_always_allow_on_an_action_asks_which_arguments_may_change():
+    request = replace(
+        _background_request(),
+        tool_name="mcp_post_message",
+        capability_id="mcp.post_message",
+        arguments=FrozenJsonObject.from_mapping(
+            {"arguments": {"channel": "C1", "text": "[red]Monday"}}
+        ),
+        always_allow="call post_message on Slack",
+        always_allow_arguments=("channel", "text"),
+        requester=None,
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(80, 24)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        panel = chat.query_one(ApprovalPanel)
+        answer = asyncio.create_task(app.handle_approval(request))
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        listing = panel.query_one("#approval-inline-arguments", SelectionList)
+        assert listing.has_focus and not answer.done()
+        assert "[red]Monday" in str(listing.get_option_at_index(1).prompt)
+        allow = panel.query_one("#approval-inline-allow", Button)
+        assert "only this exact call" in str(allow.label)
+        assert not any("X" in listing.render_line(row).text for row in (0, 1))
+        # Esc goes back to the card, where the usual keys work again.
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not listing.display and not answer.done()
+        await pilot.press("a", "down", "space")
+        await pilot.pause()
+        rows = [str(listing.get_option_at_index(row).prompt) for row in (0, 1)]
+        assert "channel: always C1" in rows[0] and "text: may change" in rows[1]
+        assert "text may change" in str(allow.label)
+        drawn = [listing.render_line(row).text for row in (0, 1)]
+        assert "X" not in drawn[0] and "X" in drawn[1]
+        # The card's own keys answer nothing while the list is open.
+        await pilot.press("y", "n")
+        await pilot.pause()
+        assert not answer.done()
+        await pilot.press("enter")
+        assert await answer == AlwaysAllow(("text",))
 
 
 def _background_request(title: str = "Nightly load") -> ApprovalRequest:

@@ -13,6 +13,7 @@ from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.theme import Theme
 
 from daita import (
+    AlwaysAllow,
     ApprovalDecision,
     ApprovalRequest,
     LocalWorkspace,
@@ -246,7 +247,7 @@ class DaitaApp(App[int]):
 
     async def handle_approval(
         self, request: ApprovalRequest
-    ) -> ApprovalDecision | SecretApproval:
+    ) -> ApprovalDecision | AlwaysAllow | SecretApproval:
         background = request.requester is not None
         if not background:
             # This chat's own run goes before a waiting routine or job card,

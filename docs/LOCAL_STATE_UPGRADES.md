@@ -149,7 +149,7 @@ call limits. No record is dropped and no table changes.
 
 - **Routines.** Each routine gains a count of missed and of overlapped slots and a
   list of its latest skipped slots. All start empty: earlier skips were only
-  logged. Each also gains an empty list of writes it may make without asking, so
+  logged. Each also gains an empty list of writes and actions it may do without asking, so
   every existing routine keeps asking.
 - **`config.json`.** Each saved model call limit that still equals its old default
   moves to the new one; a limit you changed is kept.

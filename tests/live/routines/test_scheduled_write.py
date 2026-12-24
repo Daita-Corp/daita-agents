@@ -129,6 +129,29 @@ class _Scheduled:
             )
         )
 
+    async def chat(
+        self, message: str
+    ) -> tuple[Any, list[ApprovalRequest], tuple[Any, ...]]:
+        """Ask in a conversation, approving each card; return it all."""
+
+        cards: list[ApprovalRequest] = []
+
+        async def confirm(request: ApprovalRequest) -> ApprovalDecision:
+            cards.append(request)
+            return ApprovalDecision.APPROVE
+
+        remote = await connect(
+            NAME,
+            cwd=self.harness.work(),
+            root=self.harness.root,
+            approval_handler=confirm,
+        )
+        try:
+            result = await remote.run(message)
+            return result, cards, tuple(await remote.list_routines())
+        finally:
+            await remote.close()
+
     async def run_now(self, routine_id: str) -> Any:
         """Start one occurrence now; return the routine as it was before."""
 
@@ -329,28 +352,12 @@ async def test_live_routine_allowed_in_advance_writes_without_asking(
 
     async with _scheduled() as scheduled:
         domain, name, url = scheduled.source.parameters
-        cards: list[ApprovalRequest] = []
-
-        async def confirm(request: ApprovalRequest) -> ApprovalDecision:
-            cards.append(request)
-            return ApprovalDecision.APPROVE
-
-        remote = await connect(
-            NAME,
-            cwd=scheduled.harness.work(),
-            root=scheduled.harness.root,
-            approval_handler=confirm,
+        result, cards, routines = await scheduled.chat(
+            "Every morning at 6 Chicago time, upsert this company into "
+            f"write_acceptance.companies, keyed on domain: domain {domain}, name "
+            f"{name}, evidence URL {url}. Set that up as a routine. It may insert "
+            "and update rows in that table without asking me each time."
         )
-        try:
-            result = await remote.run(
-                "Every morning at 6 Chicago time, upsert this company into "
-                f"write_acceptance.companies, keyed on domain: domain {domain}, name "
-                f"{name}, evidence URL {url}. Set that up as a routine. It may insert "
-                "and update rows in that table without asking me each time."
-            )
-            routines = await remote.list_routines()
-        finally:
-            await remote.close()
         record_property("setup", result.reason)
         record_property("cards", [dict(card.arguments) for card in cards])
         assert result.kind is LoopExitKind.COMPLETED, result.reason
@@ -374,6 +381,25 @@ async def test_live_routine_allowed_in_advance_writes_without_asking(
         (receipt,) = (item for item in receipts if item.routine_id is not None)
         assert receipt.outcome is EffectOutcome.SUCCEEDED
         assert receipt.capability_grant_digest == grant.digest
+
+
+async def test_live_table_routine_gets_no_permission_nobody_asked_for(
+    record_property: Callable[[str, object], None],
+) -> None:
+    async with _scheduled() as scheduled:
+        domain, name, url = scheduled.source.parameters
+        result, cards, routines = await scheduled.chat(
+            "Every morning at 6 Chicago time, upsert this company into "
+            f"write_acceptance.companies, keyed on domain: domain {domain}, name "
+            f"{name}, evidence URL {url}. Set that up as a routine."
+        )
+        record_property("setup", result.final_text)
+        assert result.kind is LoopExitKind.COMPLETED, result.reason
+        (card,) = cards
+        assert card.capability_id == "routines.create"
+        assert "writes_without_asking" not in card.arguments
+        assert len(routines) == 1
+        assert not await scheduled.source.rows()
 
 
 async def test_live_always_allow_answer_stops_the_next_run_asking(

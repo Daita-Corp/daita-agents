@@ -14,6 +14,7 @@ import daita.storage.sql as sqlite_module
 import daita.storage.sql_deliveries as delivery_store_module
 import daita.storage.sql_routines as routine_store_module
 import daita.storage.sql_validation as validation_module
+from daita._json import FrozenJsonObject
 from daita.distribution import DeliverySubjectKind, OutcomeState
 from daita.jobs import JobState
 from daita.jobs.owner import JobOwner
@@ -33,6 +34,7 @@ from daita.loop.models import (
     RunStartEnvelope,
 )
 from daita.routines.models import (
+    ActionGrant,
     OnceSchedule,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
@@ -63,7 +65,16 @@ def test_routine_codec_v1_round_trip_is_exact() -> None:
         operations=("insert", "update"),
         permission_fingerprint="sha256:" + "1" * 64,
     )
-    routine = replace(routine_record(), grants=(grant,))
+    action = ActionGrant(
+        capability_id="mcp.notify",
+        tool_name="mcp_notify",
+        server="Slack",
+        tool="post_message",
+        fixed=FrozenJsonObject.from_mapping({"channel": "C1", "options": {"n": [1]}}),
+        may_change=("text",),
+        permission_fingerprint="sha256:" + "2" * 64,
+    )
+    routine = replace(routine_record(), grants=(grant, action))
     assert (
         decode_scheduled_routine(
             encode_scheduled_routine(routine),

@@ -654,6 +654,7 @@ def test_public_surface_is_focused():
         "ApprovalDecision",
         "ApprovalHandler",
         "ApprovalRequest",
+        "AlwaysAllow",
         "SecretApproval",
         "AmbiguousTimePolicy",
         "CalendarDaySelector",

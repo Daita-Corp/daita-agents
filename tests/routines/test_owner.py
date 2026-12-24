@@ -268,6 +268,7 @@ async def test_sources_resolve_by_name_or_id_and_unknown_names_are_refused(
         )
     assert unknown.value.code == "routine_source_unknown"
     assert "Sales" in str(unknown.value.details)
+    assert "MCP servers are not data sources" in str(unknown.value.details)
 
 
 async def test_two_sources_sharing_a_name_are_refused_as_ambiguous(
