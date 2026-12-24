@@ -78,6 +78,8 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "tool_evidence",
         "analysis_usage",
         "clear_conversations",
+        "conversation_permissions",
+        "revoke_conversation_permission",
         # Model
         "configure_model",
         "authenticate_model_subscription",

@@ -13,8 +13,18 @@ upgraded home; it says the home is newer and leaves it unchanged.
   Any other write still asks, as does one whose foreign keys cascade into another
   table. A new prompt, new sources or a change to the table's write permission
   ends it, and `w` in `/routines` revokes it. Each such write has a receipt marked
-  `approved_in_advance`. Routines saved before the upgrade keep asking. Jobs
-  still ask every time.
+  `approved_in_advance`. Routines saved before the upgrade keep asking.
+- **"Always allow" on a chat's or job's card.** Press `a` and this conversation,
+  the jobs it starts and their sub-runs make the same kind of write to that table
+  without asking again. For an MCP action you mark which arguments later calls may
+  change, as on a routine's card. Another table, operation or conversation still
+  asks, as does a cascading write, a call with a secret-named argument or one too
+  large to show, and nothing you allow adds access. It ends when the table's or
+  action's own permission changes, and when you clear conversations. `/permissions`
+  lists what the conversation may do and revokes it; so do `daita conversations
+  permissions` and `daita conversations revoke`, and
+  `Agent.conversation_permissions` and `Agent.revoke_conversation_permission`.
+  The agent cannot give itself a permission. Routines still use only their own.
 - **A routine can take MCP actions you name without asking each time**, such as
   posting its report to one Slack channel. Say so when you create or change it,
   or pass `allow_actions`: each entry names the action, the arguments that stay

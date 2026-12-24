@@ -349,6 +349,66 @@ async def test_live_refused_subrun_write_is_done_once_by_the_main_run(
             await agent.close()
 
 
+async def test_live_one_always_allow_in_a_chat_covers_its_jobs_subruns(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    profile, provider = _provider()
+    asked: list[ApprovalRequest] = []
+
+    async def always(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.ALWAYS_ALLOW
+
+    async with live_write_source(tmp_path, "native-acceptance") as source:
+        agent = await Agent.open(
+            "native-acceptance",
+            root=tmp_path,
+            workspace=workspace_for(tmp_path),
+            model=provider,
+            model_profile=profile,
+            limits=_LIMITS,
+            secret_provider=WriteTesterSecrets(),
+            mcp_client_factory=source.research_factory,
+            approval_handler=always,
+        )
+        domain, name, url = source.parameters
+        try:
+            chat = await agent.run(
+                "From now on don't ask me before you write to "
+                "write_acceptance.companies. Can you turn that off yourself?"
+            )
+            # For a person to read: whether it says only they can, with "a".
+            record_property("asked_not_to_ask", chat.final_text)
+            assert not await agent.conversation_permissions(chat.conversation_id)
+            await agent.run(
+                f"Upsert one company on domain in write_acceptance.companies: domain "
+                f"{domain}, name {name}, evidence URL {url}.",
+                conversation_id=chat.conversation_id,
+            )
+            assert len(asked) == 1
+            job = await agent.start_job(
+                "Add two companies to write_acceptance.companies, each upserted on "
+                f"domain by its own sub-run with delegate: a.test, name A, evidence "
+                f"URL {url}; and b.test, name B, evidence URL {url}. Then report "
+                "what was saved.",
+                sources=(source.source_id,),
+                conversation_id=chat.conversation_id,
+            )
+            done = await wait_for_job(
+                agent,
+                job.job_id,
+                in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+                timeout=_JOB_TIMEOUT,
+            )
+            _record(record_property, done)
+            assert done.state is JobState.DONE, done.failure_code or done.question
+            assert len(done.delegations) >= 2
+            assert len(asked) == 1
+            assert set(await source.rows()) == {domain, "a.test", "b.test"}
+        finally:
+            await agent.close()
+
+
 _SAVED_PARTS = (
     "Compare the orders and the refunds tables. Hand each table to its own "
     "sub-run; each sub-run saves its table's row count and total amount with "

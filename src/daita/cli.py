@@ -51,6 +51,7 @@ from .artifacts.models import (
 )
 from .distribution import delivery_inspection_projection, delivery_view_projection
 from .errors import StateCompatibilityError
+from .grants import ConversationPermission, TableWriteGrant
 from .jobs.capabilities import job_payload
 from .jobs.models import JobState
 from .llm import (
@@ -97,6 +98,29 @@ def _effect_receipt_mapping(receipt: EffectReceipt) -> dict[str, object]:
             ),
         }
     ).to_dict()
+
+
+def _permission_mapping(item: ConversationPermission) -> dict[str, object]:
+    grant = item.grant
+    allowed: dict[str, object] = (
+        {
+            "source": item.source,
+            "table": grant.table,
+            "operations": list(grant.operations),
+        }
+        if isinstance(grant, TableWriteGrant)
+        else {
+            "server": grant.server,
+            "tool": grant.tool,
+            "fixed": grant.fixed.to_dict(),
+            "may_change": list(grant.may_change),
+        }
+    )
+    return {
+        "permission_id": item.permission_id,
+        **allowed,
+        "asks_again": item.lapsed,
+    }
 
 
 def _mcp_authentication(
@@ -365,6 +389,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes",
         action="store_true",
         help="confirm transcript deletion",
+    )
+    conversation_permissions = conversation_commands.add_parser(
+        "permissions",
+        help="list what one conversation and its jobs do without asking",
+    )
+    conversation_permissions.add_argument("name")
+    conversation_permissions.add_argument("conversation_id")
+    conversation_revoke = conversation_commands.add_parser(
+        "revoke",
+        help="make one of those ask again",
+    )
+    conversation_revoke.add_argument("name")
+    conversation_revoke.add_argument("conversation_id")
+    conversation_revoke.add_argument(
+        "permission_id", help="as listed by conversations permissions"
     )
 
     artifacts = commands.add_parser("artifacts", help="save a known run artifact by ID")
@@ -1318,10 +1357,23 @@ async def _execute(args: argparse.Namespace) -> object:
         finally:
             await agent.close()
     if args.command == "conversations":
-        if not args.yes:
+        if args.conversations_command == "clear" and not args.yes:
             raise ValueError("conversations clear requires --yes")
         agent = await _open_agent(args, workspace, {"config": AgentConfig()})
         try:
+            if args.conversations_command == "permissions":
+                return [
+                    _permission_mapping(item)
+                    for item in await agent.conversation_permissions(
+                        args.conversation_id
+                    )
+                ]
+            if args.conversations_command == "revoke":
+                if not await agent.revoke_conversation_permission(
+                    args.conversation_id, args.permission_id
+                ):
+                    raise ValueError("the conversation does not hold that permission")
+                return {"permission_id": args.permission_id, "revoked": True}
             return {
                 "name": args.name,
                 "cleared_runs": await agent.clear_conversations(),

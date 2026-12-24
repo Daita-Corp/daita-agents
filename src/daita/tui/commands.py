@@ -87,6 +87,11 @@ COMMAND_GROUPS = (
             ("/resume ", "/resume <id>", "Return to an earlier conversation"),
             ("/conversation", "/conversation", "Show this conversation's ID"),
             (
+                "/permissions",
+                "/permissions",
+                "See and revoke what this conversation does without asking",
+            ),
+            (
                 "/conversation clear",
                 "/conversation clear",
                 "Delete all conversation history",

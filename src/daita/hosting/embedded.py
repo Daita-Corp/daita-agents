@@ -171,6 +171,7 @@ from ..domains.source_connect import (
     source_connect_declarations,
 )
 from ..errors import DaitaError
+from ..grants import ConversationPermission, TableWriteGrant, lapsed
 from ..identity import AgentIdentity
 from ..jobs.capabilities import (
     JOB_DOMAIN_OWNER_ID,
@@ -3251,6 +3252,56 @@ class EmbeddedAgent:
             )
         except ValueError:
             return False
+
+    async def conversation_permissions(
+        self, conversation_id: str, *, caller_principal_id: str | None = None
+    ) -> tuple[ConversationPermission, ...]:
+        """What a person let this conversation, and jobs it starts, do unasked."""
+
+        self._require_open()
+        _validate_conversation_id(conversation_id)
+        await self._require_conversation_caller(
+            conversation_id, self._resolve_caller_principal(caller_principal_id)
+        )
+        held = await self._store.load_conversation_permissions(
+            self.identity.id, conversation_id
+        )
+        asks_again = await lapsed(self._store, self.identity.id, held.grants)
+        names = {
+            item.id: item.display_name
+            for item in await self._store.list_sources(self.identity.id)
+        }
+        return tuple(
+            ConversationPermission(
+                permission_id=item.digest,
+                source=(
+                    names.get(item.source_id, item.source_id)
+                    if isinstance(item, TableWriteGrant)
+                    else None
+                ),
+                grant=item,
+                lapsed=item in asks_again,
+            )
+            for item in held.grants
+        )
+
+    async def revoke_conversation_permission(
+        self,
+        conversation_id: str,
+        permission_id: str,
+        *,
+        caller_principal_id: str | None = None,
+    ) -> bool:
+        """Remove one; a write already reserved under it still finishes."""
+
+        self._require_open()
+        _validate_conversation_id(conversation_id)
+        await self._require_conversation_caller(
+            conversation_id, self._resolve_caller_principal(caller_principal_id)
+        )
+        return await self._store.revoke_conversation_permission(
+            self.identity.id, conversation_id, permission_id
+        )
 
     async def list_jobs(
         self,

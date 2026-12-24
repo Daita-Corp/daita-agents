@@ -904,6 +904,7 @@ def approval_review_document(
     reason: str | None = None,
     requester: str | None = None,
     always_allow: str | None = None,
+    always_allow_scope: str = "routine",
 ) -> tuple[str | None, bool]:
     """Return the review document and whether it is reviewable.
 
@@ -931,7 +932,12 @@ def approval_review_document(
         else ""
     )
     standing = (
-        "Always allow would let this routine "
+        "Always allow would let this "
+        + (
+            "routine "
+            if always_allow_scope == "routine"
+            else "conversation and its jobs "
+        )
         + sanitize_terminal_text(
             always_allow, maximum=1_024, preserve_lines=False, fallback="write"
         )

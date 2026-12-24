@@ -397,10 +397,16 @@ status = await agent.attach_mcp_server(
 ```
 
 Admitting an action grants no standing authority. Every invocation requires
-exact approval at the time through the ordinary runtime, unless a person
-[allowed it in advance](SCHEDULED_ROUTINES.md#actions-without-asking) for that
-routine. So only a chat run, a job's main run or a routine's run can invoke one;
-a sub-run or one-shot run is refused at once with `approval_unavailable`. The public typed
+exact approval at the time through the ordinary runtime, unless a person allowed
+it for that [routine](SCHEDULED_ROUTINES.md#actions-without-asking) or that
+conversation. Press `a` on a chat's or job's card, mark with `Space` the arguments
+later calls may change, and `Enter` allows such calls in the conversation, its jobs
+and their sub-runs; anything unmarked must stay exactly the same. A call with a
+secret-named argument, or one too large to show in full, always asks. The agent is
+told the values you kept fixed, so that it can match them. `/permissions` lists and
+revokes them (see [Writes without asking](RELATIONAL_WRITES.md#writes-without-asking)).
+A sub-run or one-shot run cannot ask, so any other call there is refused at once with
+`approval_unavailable`. The public typed
 admission API is a local operator control and must not be delegated to
 model-written content.
 
@@ -456,7 +462,7 @@ run-now, resume, changed arguments, revision and new effectful clones. Exact hum
 recovery records a receipt-linked decision without invoking anything. See
 [effect receipts and recovery](EFFECT_RECEIPTS.md) and
 [scheduled assignments](SCHEDULED_ROUTINES.md). A background job's MCP action
-asks for approval, and an uncertain receipt holds the job until it is resolved. This implementation and
+asks for approval unless its conversation allows it, and an uncertain receipt holds the job until it is resolved. This implementation and
 its deterministic fake-I/O acceptance are not production release approval.
 
 The [offline assignment and recovery walkthrough](../examples/03_offline_assignments_and_recovery.py)

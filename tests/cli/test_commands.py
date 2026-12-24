@@ -1267,7 +1267,7 @@ def test_cli_parser_keeps_direct_knowledge_and_confirmed_lifecycle_commands():
         "table",
     )
     conversations = _subcommands(commands["conversations"])
-    assert set(conversations) == {"clear"}
+    assert set(conversations) == {"clear", "permissions", "revoke"}
     assert _surface(conversations["clear"]) == (
         ("name",),
         frozenset({"-h", "--help", "--yes"}),

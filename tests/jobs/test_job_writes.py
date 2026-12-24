@@ -14,11 +14,8 @@ from typing import Any, cast
 
 import pytest
 
-from daita import Agent
-from daita.adapters.mcp import SDKMCPClientFactory
 from daita.capabilities import (
     ApprovalDecision,
-    ApprovalHandler,
     ApprovalRequest,
     EffectOutcome,
 )
@@ -27,6 +24,7 @@ from daita.jobs.models import APPROVAL_REFUSED_QUESTION, UNANSWERED_APPROVAL_QUE
 from daita.llm.models import ModelRequest, ModelResponse, ToolCall
 from daita.run_modes import MODE_POLICIES, RunMode
 from daita.storage.sqlite_records import EffectResolutionDecision
+from tests.support.job_writes import open_write_agent, write_steps
 from tests.support.jobs import (
     JobModel,
     in_state,
@@ -36,46 +34,11 @@ from tests.support.jobs import (
     tool_result,
     wait_for_job,
 )
-from tests.support.mcp import mock_transport
-from tests.support.native_writes import create_fixture
-from tests.support.workspace import workspace_for
 from tests.support.write_database import Connection
 
 pytestmark = pytest.mark.integration
 
 OBJECTIVE = "Record New Co in the companies table."
-
-
-def write_steps(batch: Mapping[str, object]) -> list[Any]:
-    """Load the write tool and write the fixture's one row in one call."""
-
-    return [
-        reply(ToolCall("load", "toolbox_load", {"tool_names": ["data_write"]})),
-        reply(ToolCall("write", "data_write", dict(batch))),
-    ]
-
-
-async def _open(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    model: JobModel,
-    approve: ApprovalHandler | None,
-) -> tuple[Agent, Any, Mapping[str, object]]:
-    agent, _provider, db, alpha, *_rest, batch, clock, _approvals = (
-        await create_fixture(tmp_path, monkeypatch)
-    )
-    await agent.close()
-    reopened = await Agent.open(
-        "native-acceptance",
-        root=tmp_path,
-        workspace=workspace_for(tmp_path),
-        model=model,
-        model_profile=model.model_profile,
-        clock=lambda: clock[0],
-        mcp_client_factory=SDKMCPClientFactory(http_transport=mock_transport(alpha)),
-        approval_handler=approve,
-    )
-    return reopened, db, batch
 
 
 async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
@@ -99,7 +62,7 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
         seen["payload"] = job_payload(request)
         return reply(text="New Co is recorded.")
 
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
     model.script(main=[*write_steps(batch), wrote, resumed])
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -144,7 +107,7 @@ async def test_a_write_cut_off_by_a_close_holds_the_job_after_the_reopen(
 
     monkeypatch.setattr(Connection, "commit", lost_commit)
     model = JobModel()
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
     model.script(main=write_steps(batch))
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -198,7 +161,7 @@ async def test_a_chat_write_waits_its_turn_while_a_job_write_commits(
         return reply(text="Recorded.")
 
     model = JobModel()
-    agent, _db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    agent, _db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
     second = {
         **batch,
         "parameters": ("second.test", "Second Co", "https://source.test/2"),
@@ -235,7 +198,9 @@ async def test_an_unanswered_job_approval_holds_the_job_as_needs_you(
         raise AssertionError("unreachable")
 
     model = JobModel()
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, never_answered)
+    agent, db, batch = await open_write_agent(
+        tmp_path, monkeypatch, model, never_answered
+    )
     model.script(main=write_steps(batch))
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -252,7 +217,7 @@ async def test_a_job_with_no_approval_handler_refuses_and_waits_for_you(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = JobModel()
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, None)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, None)
     model.script(main=[*write_steps(batch), reply(text="Finished without it.")])
     try:
         job = await agent.start_job(OBJECTIVE)
@@ -276,7 +241,7 @@ async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
         return ApprovalDecision.APPROVE
 
     model = JobModel()
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
     model.script(
         main=[
             *write_steps(batch),
@@ -315,7 +280,7 @@ async def test_a_subrun_write_is_refused_and_the_subrun_reports_it(
         return ApprovalDecision.APPROVE
 
     model = JobModel()
-    agent, db, batch = await _open(tmp_path, monkeypatch, model, approve)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
     subrun_steps = [*write_steps(batch), reply(text="The write was refused.")]
     model.script(
         main=[

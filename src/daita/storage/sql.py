@@ -50,11 +50,13 @@ from ..distribution.models import (
     DeliveryState,
     OutcomeArtifactReference,
 )
+from ..grants import MAX_GRANTS, ConversationPermissions
 from ..identity import AgentIdentity, AgentIdentityConflictError
 from ..jobs.models import MAX_JOB_LIST_PAGE_SIZE, Job, JobState
 from ..llm.models import (
     CanonicalMessage,
     MessageRole,
+    ModelSensitivity,
 )
 from ..loop.analysis import AnalysisEvidence
 from ..loop.models import (
@@ -673,6 +675,67 @@ class SQLStateStore:
                 grant_facts=grant_facts,
             ),
         )
+
+    async def load_conversation_permissions(
+        self, agent_id: str, conversation_id: str
+    ) -> ConversationPermissions:
+        def read() -> ConversationPermissions:
+            with _connect_read_only(self._database) as connection:
+                return _conversation_store.load_permissions(
+                    connection, agent_id, conversation_id
+                )
+
+        return await settled_thread(read)
+
+    async def run_permissions(self, run: RunInput) -> ConversationPermissions | None:
+        """What the person allowed in the conversation ``run`` works for, if any."""
+
+        def read() -> ConversationPermissions | None:
+            with _connect_read_only(self._database) as connection:
+                return _conversation_store.run_permissions(connection, run)
+
+        return await settled_thread(read)
+
+    async def allow_in_conversation(
+        self,
+        agent_id: str,
+        conversation_id: str,
+        *,
+        grant_facts: Mapping[str, object],
+        sensitivity: ModelSensitivity,
+    ) -> None:
+        """Add one permission a person gave on a card."""
+
+        def write(connection: SQLConnection) -> None:
+            held = _conversation_store.load_permissions(
+                connection, agent_id, conversation_id
+            )
+            if len(held.grants) >= MAX_GRANTS:
+                # Another card took the last place: this write goes on, and the
+                # next one like it asks.
+                return
+            _conversation_store.save_permissions(
+                connection, held.allowing(grant_facts, sensitivity)
+            )
+
+        await run_sql_transaction(self._database, write)
+
+    async def revoke_conversation_permission(
+        self, agent_id: str, conversation_id: str, digest: str
+    ) -> bool:
+        """Remove one permission; False when the conversation does not hold it."""
+
+        def write(connection: SQLConnection) -> bool:
+            held = _conversation_store.load_permissions(
+                connection, agent_id, conversation_id
+            )
+            left = held.without(digest)
+            if left == held:
+                return False
+            _conversation_store.save_permissions(connection, left)
+            return True
+
+        return await run_sql_transaction(self._database, write)
 
     async def transition_scheduled_routine(
         self,

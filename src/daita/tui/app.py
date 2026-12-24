@@ -65,7 +65,7 @@ from .screens.onboarding import (
 )
 from .screens.permissions import PermissionsScreen
 from .screens.result import ResultScreen
-from .screens.routines import RoutinesScreen
+from .screens.routines import RoutinesScreen, conversation_permission_text
 from .screens.selection import SelectionScreen
 from .screens.source_edit import SourceEditScreen
 from .widgets.approval import ApprovalPanel
@@ -814,6 +814,32 @@ class DaitaApp(App[int]):
             if self.chat() is chat:
                 chat.action_focus_conversation()
 
+    async def _manage_conversation_permissions(self) -> None:
+        """List what this conversation does without asking; choosing one revokes it."""
+
+        while permissions := await self.controller.conversation_permissions():
+            options = tuple(
+                PickerOption(item.permission_id, conversation_permission_text(item))
+                for item in permissions
+            )
+            chosen = await self._await_modal(
+                SelectionScreen(
+                    title="Without asking, in this conversation and its jobs",
+                    options=options,
+                    show_confirm_action=False,
+                )
+            )
+            if chosen is None:
+                return
+            text = next(item.label for item in options if item.identity == chosen[0])
+            if await self._await_modal(
+                ConfirmScreen(f"Ask again before this?\n{text}")
+            ):
+                await self.controller.revoke_conversation_permission(chosen[0])
+        chat = self.chat()
+        if chat is not None:
+            chat.show_notice("This conversation asks before every write and action.")
+
     async def dismiss_work_result(self, delivery_id: str) -> None:
         """Acknowledge one result from the work board, then refresh it."""
 
@@ -1077,6 +1103,9 @@ class DaitaApp(App[int]):
             return
         if screen_name == "edit_user":
             await self._edit_memory_target("user")
+            return
+        if screen_name == "conversation_permissions":
+            await self._manage_conversation_permissions()
             return
         if screen_name == "confirm_clear_conversations":
             accepted = await self._await_modal(ConfirmScreen(message))

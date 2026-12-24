@@ -13,7 +13,7 @@ from datetime import datetime
 from ..capabilities import EffectEvidenceBasis, EffectObservation, ExecutionScopeKind
 from ..jobs.models import JobState
 from ..routines.models import RoutineOccurrenceDisposition, RoutineState
-from . import sql_jobs as _job_store
+from . import sql_conversations as _conversation_store, sql_jobs as _job_store
 from .sql_connection import SQLConnection, required_row
 from .sql_routines import (
     _load_routine_occurrence_row,
@@ -226,7 +226,15 @@ def start_receipt(
         else None
     )
     if receipt.capability_grant_digest is not None and receipt.routine_id is None:
-        raise EffectReceiptConflictError("only a routine's receipt can carry a grant")
+        # In this transaction, so revoking stops a write that has not started.
+        permissions = _conversation_store.run_permissions(connection, run)
+        if permissions is None or receipt.capability_grant_digest not in {
+            item.digest for item in permissions.grants
+        }:
+            raise EffectReceiptConflictError(
+                "the person no longer allows this in the conversation without "
+                "asking; nothing was written"
+            )
     if job_id is not None:
         job = _job_store.load_job(connection, receipt.agent_id, job_id)
         if (

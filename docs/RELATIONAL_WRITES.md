@@ -63,9 +63,9 @@ All of these must permit a write:
 2. **Daita write scope:** a person enabled that table, operation and those columns.
    Delete is enabled per table and never implied.
 3. **Live checks:** the table and role pass Daita's non-mutating checks.
-4. **Approval:** a person approves every write, one call at a time, except a routine's
-   writes they allowed in advance (see [Routines and jobs](#routines-and-jobs)). Daita
-   builds the preview itself.
+4. **Approval:** a person approves every write, one call at a time, except those they
+   allowed a conversation or a routine to make (see
+   [Writes without asking](#writes-without-asking)). Daita builds the preview itself.
 
 The model cannot enable permissions, grant privileges or approve its own write.
 The catalog is not involved: a table with no catalog entry can be enabled and
@@ -176,8 +176,8 @@ its warnings and how far Daita can verify:
 | `count` | Only the number of rows, and how many were inserted or updated, is compared | Everything else: a table with no such key, an update of every key, a generated key |
 
 Verify the source, table and SQL before **Approve once**. Denying performs no write.
-A routine's card can also offer **always allow** (see
-[Writes without asking](SCHEDULED_ROUTINES.md#writes-without-asking)).
+The card can also offer **always allow** (see
+[Writes without asking](#writes-without-asking)).
 Approval is bound to that SQL, parameters, table structure, row identity and count, and
 cannot be reused. New row values join that binding only when the statement is free of
 time, randomness and functions whose result can change. Otherwise the sample shows new
@@ -262,12 +262,32 @@ Detaching the source removes its scopes and credential, not database grants.
 A job's main run and a routine's run ask for approval as a chat does, and their clock
 stops while the card is open. A job card nobody answers within 10 minutes holds the job
 as Needs you; a routine write that is denied or unanswered within 10 minutes writes
-nothing and fails the occurrence. A sub-run of either cannot write: its card would
-hold the run that delegated it, so the write is refused at once with
+nothing and fails the occurrence. A sub-run of either cannot ask: its card would
+hold the run that delegated it, so a write that needs one is refused at once with
 `approval_unavailable` and no card opens.
 
-A routine can hold a standing permission for a table and its operations (see
-[Writes without asking](SCHEDULED_ROUTINES.md#writes-without-asking)). Its write skips
+## Writes without asking
+
+Press `a` (**always allow**) on a write's card in a chat or a job. It approves that
+write, and from then on the conversation, the jobs it starts and their sub-runs make
+the same kind of write to that table without a card. The card says exactly what it
+would allow. An upsert needs both insert and update. Prefer upserts: if a job repeats
+a plain insert, the rows are added twice and no card stops it.
+
+- **Everything else still asks:** another table or operation, and another conversation.
+- **It ends** when you revoke it, when the table's write permission changes, and when
+  you clear conversations; a job still running then asks again.
+- **To see or revoke them,** use `/permissions` in the chat,
+  `daita conversations permissions <agent> <conversation-id>` and
+  `daita conversations revoke <agent> <conversation-id> <permission-id>`, or
+  `Agent.conversation_permissions` and `Agent.revoke_conversation_permission` in
+  Python. Revoking also stops a write that has not started.
+- **Only you can give one.** The agent cannot, whatever it is told in the chat.
+
+A routine uses only [its own permissions](SCHEDULED_ROUTINES.md#writes-without-asking),
+never a conversation's.
+
+A write allowed either way skips
 only the card: the checks above, the preview, the row limit, the comparison before
 commit and the receipt all still apply. A write whose foreign keys cascade into another
 table always asks. In PostgreSQL that means a delete with `ON DELETE CASCADE`,

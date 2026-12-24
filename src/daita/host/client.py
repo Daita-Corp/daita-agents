@@ -53,6 +53,7 @@ from ..catalog.models import (
     CatalogSummary,
 )
 from ..distribution import DeliveryInspection, DeliveryView
+from ..grants import ConversationPermission
 from ..hosting.embedded import (
     EmbeddedAgent,
     SourceEditConfirmationHandler,
@@ -1010,6 +1011,20 @@ class RemoteAgent:
         self, conversation_id: str, *, caller_principal_id: str | None = None
     ) -> bool:
         return await self._call("conversation_exists", locals())
+
+    async def conversation_permissions(
+        self, conversation_id: str, *, caller_principal_id: str | None = None
+    ) -> tuple[ConversationPermission, ...]:
+        return await self._call("conversation_permissions", locals())
+
+    async def revoke_conversation_permission(
+        self,
+        conversation_id: str,
+        permission_id: str,
+        *,
+        caller_principal_id: str | None = None,
+    ) -> bool:
+        return await self._call("revoke_conversation_permission", locals())
 
     async def list_jobs(
         self,

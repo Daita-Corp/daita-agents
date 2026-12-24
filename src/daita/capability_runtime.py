@@ -119,6 +119,13 @@ from .capability_toolbox import (
     _validate_step_surface,
 )
 from .errors import DaitaError
+from .grants import (
+    MAX_GRANTS,
+    ConversationPermissions,
+    Grant,
+    always_allow_offer,
+    why_asked,
+)
 from .llm.errors import (
     ToolCatalogLimitExceeded,
     ToolManifestLimitExceeded,
@@ -214,6 +221,17 @@ class EffectReceiptStore(Protocol):
         expected_revision: int,
         grant_facts: Mapping[str, object],
     ) -> bool: ...
+    async def run_permissions(
+        self, run: RunInput
+    ) -> ConversationPermissions | None: ...
+    async def allow_in_conversation(
+        self,
+        agent_id: str,
+        conversation_id: str,
+        *,
+        grant_facts: Mapping[str, object],
+        sensitivity: ModelSensitivity,
+    ) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,7 +315,7 @@ class SideEffectPlan:
     approval_reason: str = DEFAULT_APPROVAL_REASON
     recheck_after_approval: bool = True
     effect_intent: FrozenJsonObject | None = None
-    # What a routine's grant must cover for this write to need no card. None
+    # What a grant must cover for this write to need no card. None
     # means no grant can cover it, so it always asks.
     grant_facts: FrozenJsonObject | None = None
     # Approving also asks the person for this one secret (for example an API
@@ -2903,18 +2921,28 @@ class CapabilityRuntime:
         approval_secret: str | None = None
         facts = plan.grant_facts
         routine = None if facts is None else await self._routine_with_grants(run)
+        conversation = (
+            None
+            if facts is None or self._effect_receipts is None
+            else await self._effect_receipts.run_permissions(run)
+        )
         # Without named sources, one attached later would feed what it sends out.
         sources_named = routine is not None and (
             bool(routine.source_ids)
             or run.execution_scope is None
             or not run.execution_scope.allowed_source_ids
         )
+        # A routine's run has only its routine's grants, any other run only its
+        # conversation's; the store never gives a routine's run the latter.
+        held: tuple[Grant, ...] = ()
+        if routine is not None and sources_named:
+            held = routine.grants
+        elif conversation is not None:
+            held = conversation.grants
         grant_digest = (
             None
-            if facts is None or routine is None or not sources_named
-            else next(
-                (item.digest for item in routine.grants if item.covers(facts)), None
-            )
+            if facts is None
+            else next((item.digest for item in held if item.covers(facts)), None)
         )
         if plan.approval_required and grant_digest is None:
             rule = run.approval_rule
@@ -2948,25 +2976,25 @@ class CapabilityRuntime:
                 )
             reason, always_allow = plan.approval_reason, None
             allow_arguments: tuple[str, ...] = ()
-            if facts is not None and routine is not None and sources_named:
+            if facts is not None:
                 # First, because a long reason is cut at the end.
-                if (why := routine.why_asked(facts)) is not None:
+                if (why := why_asked(held, facts)) is not None:
                     reason = f"{why} {reason}"
-            if facts is not None and routine is not None and routine.can_allow_more:
-                if "arguments" in facts and sources_named:
-                    allow_arguments = tuple(
-                        cast(Mapping[str, object], facts["arguments"])
-                    )
-                    always_allow = f"call {facts['tool']} on {facts['server']}" + (
-                        " with the values you keep fixed" if allow_arguments else ""
-                    )
-                elif facts.get("source_id") in routine.source_ids:
-                    verbs = " and ".join(cast(tuple[str, ...], facts["operations"]))
-                    always_allow = f"{verbs} rows in {facts['table']}"
-                else:
-                    reason += (
-                        " To be able to always allow it, name the routine's sources."
-                    )
+                if conversation is not None:
+                    if len(conversation.grants) < MAX_GRANTS:
+                        always_allow, allow_arguments = always_allow_offer(facts)
+                elif routine is not None and len(routine.grants) < MAX_GRANTS:
+                    if (
+                        sources_named
+                        if "arguments" in facts
+                        else facts.get("source_id") in routine.source_ids
+                    ):
+                        always_allow, allow_arguments = always_allow_offer(facts)
+                    else:
+                        reason += (
+                            " To be able to always allow it, name the routine's "
+                            "sources."
+                        )
             request = ApprovalRequest(
                 run_id=run.id,
                 call_id=call.id,
@@ -2978,6 +3006,9 @@ class CapabilityRuntime:
                 secret_label=plan.secret_label,
                 always_allow=always_allow,
                 always_allow_arguments=allow_arguments,
+                always_allow_scope=(
+                    "routine" if conversation is None else "conversation"
+                ),
             )
             self._emit_approval_requested(
                 run,
@@ -3094,20 +3125,30 @@ class CapabilityRuntime:
                     ToolBatchCertainty.DEFINITE,
                 )
             if decision is ApprovalDecision.ALWAYS_ALLOW:
-                assert routine is not None and facts is not None
-                assert self._effect_receipts is not None
-                # If the routine changed meanwhile nothing is saved, and reserving
-                # the receipt below refuses this write for the same reason.
-                await self._effect_receipts.allow_routine_write(
-                    run.agent_id,
-                    routine.routine_id,
-                    expected_revision=routine.revision,
-                    grant_facts=(
-                        {**facts, "may_change": may_change}
-                        if "arguments" in facts
-                        else facts
-                    ),
+                assert facts is not None and self._effect_receipts is not None
+                grant_facts = (
+                    {**facts, "may_change": may_change}
+                    if "arguments" in facts
+                    else facts
                 )
+                if conversation is not None:
+                    await self._effect_receipts.allow_in_conversation(
+                        run.agent_id,
+                        conversation.conversation_id,
+                        grant_facts=grant_facts,
+                        sensitivity=sensitivity,
+                    )
+                else:
+                    assert routine is not None
+                    # If the routine changed meanwhile nothing is saved, and
+                    # reserving the receipt below refuses this write for the same
+                    # reason.
+                    await self._effect_receipts.allow_routine_write(
+                        run.agent_id,
+                        routine.routine_id,
+                        expected_revision=routine.revision,
+                        grant_facts=grant_facts,
+                    )
             self._emit_approval_decided(
                 run,
                 call,
@@ -3143,7 +3184,7 @@ class CapabilityRuntime:
         if (
             scope is None
             or scope.routine_id is None
-            # A sub-run's writes are refused; only its main run holds the grants.
+            # A routine's sub-runs are refused; only its main run holds the grants.
             or not run.approval_rule.asks_person
             or self._effect_receipts is None
         ):
@@ -3423,7 +3464,8 @@ class CapabilityRuntime:
                 "receipt-bearing effects require a canonical domain intent"
             )
         # Every effect is approved by a person (invariant 5), at the time or in
-        # advance through a routine's grant. A domain never waives that itself.
+        # advance through a routine's or conversation's grant. A domain never waives
+        # that itself.
         if not plan.approval_required:
             raise ValueError("external effects require a person's approval")
 

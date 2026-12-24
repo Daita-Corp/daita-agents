@@ -63,6 +63,7 @@ from .distribution import (
     OutcomeReference,
     OutcomeState,
 )
+from .grants import ConversationPermission
 from .host import connect
 from .jobs import (
     ChecklistItem,
@@ -166,6 +167,7 @@ __all__ = [
     "AmbiguousTimePolicy",
     "CalendarDaySelector",
     "CalendarSchedule",
+    "ConversationPermission",
     "ConversationRun",
     "CatalogSummary",
     "LocalFileAccess",

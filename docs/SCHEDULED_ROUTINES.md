@@ -165,7 +165,8 @@ From the CLI or Python, pass `allow_writes`:
   columns and row limit per write still apply. An allowed update or delete may
   touch every row up to that limit. There is no separate limit per run.
 - **Everything else still asks:** another table or operation, and a write whose
-  foreign keys cascade into another table. A sub-run still cannot write.
+  foreign keys cascade into another table. A sub-run still cannot write. What you
+  allowed in a chat does not count here: a routine has only its own permissions.
 - **An upsert needs both** `insert` and `update`. Prefer upserts: a plain insert
   adds its rows again if you also use run now.
 - **It ends when what you approved changes.** A new prompt or new sources remove

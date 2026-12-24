@@ -14,15 +14,16 @@ from textual.widgets import Button, Footer, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from daita import (
+    ConversationPermission,
     RoutineState,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
 )
 from daita._json import FrozenJsonObject, canonical_json
+from daita.grants import Grant, TableWriteGrant
 from daita.routines.capabilities import (
     routine_inspection_projection,
 )
-from daita.routines.models import RoutineGrant, TableWriteGrant
 
 from ..sanitization import safe_display, sanitize_terminal_text
 from .confirm import ConfirmScreen
@@ -428,7 +429,20 @@ def _grant_lines(inspection: ScheduledRoutineInspection) -> tuple[str, ...]:
     )
 
 
-def _grant_terms(grant: RoutineGrant) -> str:
+def conversation_permission_text(item: ConversationPermission) -> str:
+    name = (
+        item.grant.label
+        if item.source is None
+        else f"{item.source}, {item.grant.label}"
+    )
+    return (
+        f"{safe_display(name, fallback='action', maximum=256)}: "
+        + _grant_terms(item.grant)
+        + (" · asks: its permission changed" if item.lapsed else "")
+    )
+
+
+def _grant_terms(grant: Grant) -> str:
     if isinstance(grant, TableWriteGrant):
         return ", ".join(grant.operations)
     return (
@@ -466,6 +480,7 @@ def render_routine_inspection(inspection: ScheduledRoutineInspection) -> Text:
 
 __all__ = [
     "RoutinesScreen",
+    "conversation_permission_text",
     "render_routine_details",
     "render_routine_inspection",
     "render_routine_overview",

@@ -30,6 +30,7 @@ from .distribution import (
     encode_outcome_contract,
     encode_outcome_reference,
 )
+from .grants import decode_conversation_permissions, encode_conversation_permissions
 from .identity import (
     decode_identifier,
     decode_identity,
@@ -74,6 +75,7 @@ __all__ = [
     "decode_catalog_source_state",
     "decode_catalog_sync",
     "decode_conversation_inbox_target",
+    "decode_conversation_permissions",
     "decode_delivery",
     "decode_distribution_plan",
     "decode_identifier",
@@ -101,6 +103,7 @@ __all__ = [
     "encode_catalog_source_state",
     "encode_catalog_sync",
     "encode_conversation_inbox_target",
+    "encode_conversation_permissions",
     "encode_delivery",
     "encode_distribution_plan",
     "encode_identifier",
