@@ -24,6 +24,7 @@ from daita.capabilities import EffectOutcome
 from daita.capability_runtime import CapabilityRuntime
 from daita.cli import _effect_receipt_mapping
 from daita.llm.models import ToolCall, ToolResultBlock
+from daita.routines.models import TableWriteGrant
 from daita.tui.screens.routines import render_routine_details
 from tests.support.host import bounded
 from tests.support.native_writes import (
@@ -211,6 +212,7 @@ async def test_a_grant_the_routine_no_longer_holds_is_refused_before_the_write(
         routine = await load(self, run)
         assert routine is not None
         (grant,) = routine.grants
+        assert isinstance(grant, TableWriteGrant)
         wider = replace(grant, operations=("insert", "update", "delete"))
         return replace(routine, grants=(wider,))
 
@@ -240,6 +242,7 @@ async def test_always_allow_writes_now_and_stops_asking(
         inspection = await opened.agent.inspect_routine(routine_id)
         assert inspection is not None
         (grant,) = inspection.routine.grants
+        assert isinstance(grant, TableWriteGrant)
         assert (grant.table, grant.operations) == (TABLE, ("insert", "update"))
 
         # A cascade is outside every grant, so that card cannot offer it, and an

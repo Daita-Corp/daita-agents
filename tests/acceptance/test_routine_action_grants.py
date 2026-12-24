@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -30,7 +30,7 @@ ROOM = {"destination": "fixed-room"}
 class _Fixture(ActionFixture):
     deliveries = 0
 
-    def allow(self, fixed: dict[str, object], *may_change: str) -> FrozenJsonObject:
+    def allow(self, fixed: Mapping[str, object], *may_change: str) -> FrozenJsonObject:
         return FrozenJsonObject.from_mapping(
             {
                 "tool": self.tool.local_name,

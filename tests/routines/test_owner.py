@@ -28,6 +28,7 @@ from daita.routines.models import (
     RoutineControlAction,
     RoutineIntent,
     RoutineState,
+    TableWriteGrant,
 )
 from daita.routines.owner import RoutineError, RoutineOwner
 from daita.scope import scope_refs
@@ -519,7 +520,9 @@ async def test_allowed_writes_last_until_the_prompt_or_sources_change(
         "sales, public.daily: insert, update, up to 500 rows per write",
     )
     saved = await owner.save(prepared)
-    assert [item.operations for item in saved.grants] == [("insert", "update")]
+    (table_grant,) = saved.grants
+    assert isinstance(table_grant, TableWriteGrant)
+    assert table_grant.operations == ("insert", "update")
 
     async def edited(**changes: object):
         return await owner.prepare(

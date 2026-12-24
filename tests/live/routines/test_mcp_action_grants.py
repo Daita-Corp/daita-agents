@@ -50,7 +50,8 @@ _TIMEOUT = 10 * 60
 class _Live(ActionFixture):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
-        self.model_profile, self.model = live_provider(model_ids()[0])
+        self.model_profile, model = live_provider(model_ids()[0])
+        self.model = model  # type: ignore[assignment]
         self.limits = limits()
 
     async def run_now(self, routine_id: str) -> Any:
