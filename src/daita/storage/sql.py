@@ -1320,7 +1320,10 @@ class SQLStateStore:
         receipt: EffectReceipt,
         *,
         max_receipts_per_run: int = 64,
+        grant_facts: Mapping[str, object] | None = None,
     ) -> EffectReceipt:
+        """Reserve one effect; ``grant_facts`` describe one allowed in advance."""
+
         if (
             not isinstance(receipt, EffectReceipt)
             or receipt.outcome is not EffectOutcome.STARTED
@@ -1334,7 +1337,7 @@ class SQLStateStore:
         return await run_sql_transaction(
             self._database,
             lambda connection: _effect_store.start_receipt(
-                connection, receipt, max_receipts_per_run
+                connection, receipt, max_receipts_per_run, grant_facts
             ),
         )
 

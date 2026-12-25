@@ -208,6 +208,7 @@ class EffectReceiptStore(Protocol):
         receipt: EffectReceipt,
         *,
         max_receipts_per_run: int = 64,
+        grant_facts: Mapping[str, object] | None = None,
     ) -> EffectReceipt: ...
     async def finish_effect_receipt(self, receipt: EffectReceipt) -> EffectReceipt: ...
     async def load_scheduled_routine(
@@ -3563,9 +3564,10 @@ class CapabilityRuntime:
         cancellations_before_reservation = (
             0 if active_task is None else active_task.cancelling()
         )
-        await store.start_effect_receipt(
+        receipt = await store.start_effect_receipt(
             receipt,
             max_receipts_per_run=min(self._limits.max_tool_calls_per_run, 256),
+            grant_facts=plan.grant_facts,
         )
         execution = replace(execution, effect_receipt_id=receipt.receipt_id)
         observation: EffectObservation | None = None

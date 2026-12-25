@@ -21,9 +21,9 @@ from daita import (
     cli,
 )
 from daita._json import FrozenJsonObject
-from daita.grants import ActionGrant
+from daita.grants import ActionGrant, TableWriteGrant
 from daita.jobs import DelegationState, JobState
-from daita.llm.models import ModelRequest, ToolCall
+from daita.llm.models import ModelRequest, ModelSensitivity, ToolCall
 from daita.storage.sql import SQLStateStore
 from tests.support.host import bounded
 from tests.support.job_writes import open_write_agent, write_steps
@@ -211,6 +211,44 @@ async def test_revoking_stops_a_write_that_has_not_started(
     await writes.chat(conversation_id)
     assert writes.outcomes[-1] != "written" and writes.db.inserts() == 1
     assert len(await writes.agent.list_effects()) == 1
+
+
+async def test_widening_a_permission_keeps_a_write_that_has_not_started(
+    writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_id = await writes.chat()
+    (before,) = await writes.agent.conversation_permissions(conversation_id)
+    held = before.grant
+    assert isinstance(held, TableWriteGrant)
+    start = SQLStateStore.start_effect_receipt
+
+    async def widened_first(self: SQLStateStore, *args: Any, **kwargs: Any) -> Any:
+        # As another run's card would, while this write is on its way.
+        await self.allow_in_conversation(
+            writes.agent.id,
+            conversation_id,
+            grant_facts={
+                "source_id": held.source_id,
+                "resource_id": held.resource_id,
+                "table": held.table,
+                "operations": ("delete",),
+                "permission_fingerprint": held.permission_fingerprint,
+            },
+            sensitivity=ModelSensitivity.PUBLIC,
+        )
+        return await start(self, *args, **kwargs)
+
+    monkeypatch.setattr(SQLStateStore, "start_effect_receipt", widened_first)
+    await writes.chat(conversation_id)
+
+    assert writes.outcomes[-1] == "written" and writes.db.inserts() == 2
+    assert len(writes.asked) == 1
+    (now,) = await writes.agent.conversation_permissions(conversation_id)
+    assert now.permission_id != before.permission_id
+    # The receipt names the permission as it stood when the write went through.
+    assert now.permission_id in {
+        item.capability_grant_digest for item in await writes.agent.list_effects()
+    }
 
 
 async def test_the_command_line_lists_and_revokes(
