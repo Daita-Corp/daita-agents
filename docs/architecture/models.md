@@ -79,7 +79,8 @@ because it rejects a cache point after a tool result. Reasoning uses adaptive
 thinking with `output_config.effort` in `additionalModelRequestFields`. Bedrock
 usage is unpriced, so a dollar limit does not apply and the token limit bounds the run. AWS error text never
 leaves the adapter: failures become fixed messages, which keeps account IDs and ARNs
-out of transcripts. Text a model writes inside `<thinking>…</thinking>` (Nova v1 does
+out of transcripts. A refusal that names a tool gets the diagnostic code
+`tool_definition_rejected`, without the tool or the reason, and the failure notice says so. Text a model writes inside `<thinking>…</thinking>` (Nova v1 does
 so whenever tools are offered) is split from the answer, including mid-stream through
 `ThinkingFilter`, and kept with Bedrock reasoning text under the assistant message's
 `provider_metadata["thinking"]`. The TUI shows it only when the host setting
