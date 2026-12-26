@@ -144,13 +144,16 @@ simplifies routines. This revision drops or resets data:
 
 ### Revision 5 (1.4.0)
 
-Adds skipped-slot history and write permissions to routines and raises the model
-call limits. No record is dropped and no table changes.
+Adds skipped-slot history and write permissions to routines, adds permissions for
+conversations and raises the model call limits. No record is dropped and no existing
+table changes.
 
 - **Routines.** Each routine gains a count of missed and of overlapped slots and a
   list of its latest skipped slots. All start empty: earlier skips were only
   logged. Each also gains an empty list of writes and actions it may do without asking, so
   every existing routine keeps asking.
+- **Conversations.** A new, empty table, `conversation_permissions`, holds what you
+  allow in each conversation, so every existing one keeps asking.
 - **`config.json`.** Each saved model call limit that still equals its old default
   moves to the new one; a limit you changed is kept.
 

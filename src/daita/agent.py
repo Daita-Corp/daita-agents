@@ -42,6 +42,7 @@ from .catalog.models import (
 )
 from .config import AgentConfig
 from .distribution import DeliveryInspection, DeliveryView
+from .grants import ConversationPermission
 from .hosting.embedded import (
     AgentAlreadyExistsError,
     AgentHomeError,
@@ -609,6 +610,28 @@ class Agent:
 
         return await self._embedded.conversation_exists(
             conversation_id, caller_principal_id=caller_principal_id
+        )
+
+    async def conversation_permissions(
+        self, conversation_id: str, *, caller_principal_id: str | None = None
+    ) -> tuple[ConversationPermission, ...]:
+        """What a person let one conversation, and jobs it starts, do without asking."""
+
+        return await self._embedded.conversation_permissions(
+            conversation_id, caller_principal_id=caller_principal_id
+        )
+
+    async def revoke_conversation_permission(
+        self,
+        conversation_id: str,
+        permission_id: str,
+        *,
+        caller_principal_id: str | None = None,
+    ) -> bool:
+        """Make one of them ask again; False when the conversation does not hold it."""
+
+        return await self._embedded.revoke_conversation_permission(
+            conversation_id, permission_id, caller_principal_id=caller_principal_id
         )
 
     async def list_jobs(

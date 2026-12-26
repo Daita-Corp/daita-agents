@@ -12,7 +12,7 @@ from decimal import Decimal
 from enum import Enum
 from hashlib import sha256
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 
 from ._json import FrozenJsonObject, canonical_json
 from ._json_schema import project_json_schema, validate_json_schema_value
@@ -1043,14 +1043,19 @@ class ApprovalRequest:
     # Set when approving also needs one secret from the person, such as an API
     # key: the card asks for it privately and it never reaches the model.
     secret_label: str | None = None
-    # What ``ApprovalDecision.ALWAYS_ALLOW`` lets the asking routine do without a
-    # card from now on; None when this request cannot be always allowed.
+    # What ``ApprovalDecision.ALWAYS_ALLOW`` lets happen without a card from now
+    # on; None when this request cannot be always allowed.
     always_allow: str | None = None
     # The call's arguments, when an ``AlwaysAllow`` answer may name the ones later
     # calls can change. The rest stay as they are in this call.
     always_allow_arguments: tuple[str, ...] = ()
+    # Whom ``always_allow`` covers: the asking routine, or the conversation with
+    # its jobs and their sub-runs.
+    always_allow_scope: Literal["routine", "conversation"] = "routine"
 
     def __post_init__(self) -> None:
+        if self.always_allow_scope not in ("routine", "conversation"):
+            raise ValueError("approval always_allow_scope is invalid")
         names = tuple(self.always_allow_arguments)
         if any(not isinstance(name, str) or not name for name in names) or (
             names and self.always_allow is None

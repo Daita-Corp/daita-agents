@@ -660,6 +660,7 @@ def test_public_surface_is_focused():
         "CalendarDaySelector",
         "CalendarSchedule",
         "ConversationInboxTarget",
+        "ConversationPermission",
         "ConversationRun",
         "CatalogSummary",
         "Delivery",

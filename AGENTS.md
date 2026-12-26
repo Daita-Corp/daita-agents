@@ -88,7 +88,7 @@ Runs come from two places:
   routine asks only before external writes and refuses local saves that would
   need a card, without failing.
   Sub-runs refuse effects at once, since a card would hold the run that
-  delegated them.
+  delegated them, except what a job's conversation already allows.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
@@ -147,20 +147,23 @@ These protect users. Each comes with the reason it exists.
 5. **External effects are approved by a person, receipted and never replayed.**
    Every external effect is approved by a person, either at the time, bound to
    its exact arguments, or in advance through a narrow grant. A grant is shown
-   to the person when they give it, on the routine's or job's card or on the
-   card of a write or action it asks for, and names what it allows: for a
+   to the person when they give it, on the routine's card or on the card of a
+   write or action a chat, job or routine asks for, and names what it allows: for a
    table the source, table and kinds of operation (never "any SQL"); for an MCP
    action the tool, the arguments that stay fixed and those that may change. It
-   becomes void when the routine's or job's prompt or sources change, and can
-   be revoked. Approving one refused action allows it once; widening a grant is a
+   belongs to one routine, and is void when that routine's prompt or sources
+   change; or to one conversation, where it also covers the jobs started there and
+   their sub-runs, and ends when the conversation is cleared. It is void when the
+   table's or action's own permission changes, and can be revoked. The agent can
+   neither give itself one nor ask for one: only the person can, on a card.
+   Approving one refused action allows it once; widening a grant is a
    separate choice the person sees. Every effect is receipted before dispatch
    and never retried or replayed, and an uncertain outcome stays uncertain
    until a person resolves it. A run that can neither ask a person nor rely on
-   a matching grant refuses the effect at once. Routines hold grants for
-   database tables and MCP actions; jobs ask at the time. *Why: duplicate or
+   a matching grant refuses the effect at once. *Why: duplicate or
    unexplained writes to a user's systems are the worst failure Daita can
    cause, and unattended work is where nobody would notice them; but a person
-   approving the same scheduled write every day stops reading the card.*
+   approving the same write again and again stops reading the card.*
    Saving a file on the person's own computer (`file_write` with a path,
    `file_edit`) is not an external effect in this sense. It is approved by its
    card, or, for a new file in Downloads or a saved export folder, by the
@@ -602,7 +605,7 @@ what protects the user in its place.
 - **Foreground run / machine run**: a run a person started, versus a machine
   run: a routine occurrence, job run or sub-run. A job's main run and a
   routine occurrence ask a person for approval; sub-runs refuse effects at
-  once.
+  once, unless a job's conversation already allows them.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and
@@ -645,6 +648,7 @@ what protects the user in its place.
 | `src/daita/loop/models.py` | run, transcript, limits, and exit records |
 | `src/daita/capabilities.py` | declarations and registry |
 | `src/daita/capability_runtime.py` | common execution mechanics |
+| `src/daita/grants.py` | what a person allowed without asking, for a routine or a conversation |
 | `src/daita/capability_toolbox.py`, `capability_results.py`, `capability_domain_calls.py`, `capability_programmatic_reads.py` | runtime helpers: toolbox contracts, result shaping, domain hooks, analysis child reads |
 | `src/daita/context.py` | model-request construction |
 | `src/daita/scope.py` | effective source scope: admitted sources, tables and display names |

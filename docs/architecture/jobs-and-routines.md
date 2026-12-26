@@ -270,13 +270,22 @@ reserves the receipt checks the digest against the routine again, so revoking,
 editing or pausing the routine stops an effect not yet reserved. Only the main run
 matches, and it needs no approval handler to.
 
+A conversation's grants are the same two records, in `conversation_permissions`;
+`grants.py` holds the matching, merging and card text both share. A chat run uses its
+own conversation's, and a job's runs and sub-runs those of `job.conversation_id`,
+never their own run's conversation (`sql_conversations.run_permissions`). That is
+derived from the stored run and job again inside the transaction that reserves the
+receipt. The row also keeps the highest sensitivity of the calls its MCP values came
+from, since runs are told those values. Clearing conversations deletes it.
+
 `ApprovalDecision.ALWAYS_ALLOW` approves the open card and adds the grant its
 `always_allow` text describes. It is valid only for a request that carries that
 text. When the request also lists `always_allow_arguments`, the answer may be
 `AlwaysAllow(may_change)` (`{"decision": "always_allow", "may_change": [...]}`
 through the host); every argument it does not name stays fixed. The save keeps the routine's revision, because the revision fences the run
 that is still waiting to write; if the routine changed while the card was open,
-nothing is saved and the write is refused.
+nothing is saved and the write is refused. `always_allow_scope` says whether the
+grant is for the routine or the conversation.
 
 The retry is decided in the transaction that settles the finished run
 (`sql_routines.finalize_occurrence`), so the normal path and restart recovery

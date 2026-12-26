@@ -38,6 +38,7 @@ from .sql_connection import SQLConnection
 from .sql_routines import _datetime_us
 from .sqlite_codecs import (
     decode_catalog_link,
+    decode_conversation_permissions,
     decode_delivery,
     decode_identity,
     decode_loop_exit,
@@ -276,6 +277,15 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
             )
         if identity is not None and receipt.agent_id != identity.id:
             raise ValueError("stored effect receipt belongs to another agent")
+
+    for agent_id, conversation_id, data in connection.execute(
+        "SELECT agent_id, conversation_id, data FROM conversation_permissions"
+    ):
+        decode_conversation_permissions(
+            data, agent_id=agent_id, conversation_id=conversation_id
+        )
+        if identity is not None and agent_id != identity.id:
+            raise ValueError("stored conversation permission belongs to another agent")
 
     for agent_id, annotation_id, data in connection.execute(
         "SELECT agent_id, id, data FROM semantic_annotations"
