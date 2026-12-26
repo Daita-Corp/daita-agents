@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -27,6 +28,7 @@ from tests.support.native_writes import (
     create_fixture,
     response,
 )
+from tests.support.write_database import write_guardrails
 
 
 def _script(provider: ScriptedResearchModel, batch: Mapping[str, object]) -> None:
@@ -197,6 +199,57 @@ async def test_a_foreground_write_shows_the_exact_sql_and_keeps_one_receipt(
         assert "Connection: Company research" in text
         assert "SQL: INSERT INTO public.companies" in text
         assert "1 insert, 0 update, 0 delete" in text
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    (
+        ([["id"], ["domain"]], {"domain": "new.test"}),
+        # Keys the statement does not list still name the row that exists.
+        ([["id", "domain"]], {"id": 42, "domain": "new.test"}),
+        # A key named like a credential would make the card unapprovable.
+        ([["token"], ["domain"]], {"domain": "new.test"}),
+        ([["token"]], None),
+        ([], None),
+    ),
+)
+async def test_an_upsert_card_names_the_row_it_updates_and_can_be_approved(
+    tmp_path, monkeypatch, keys, expected
+):
+    agent, provider, db, *_rest, batch, _clock, approvals = await create_fixture(
+        tmp_path, monkeypatch
+    )
+    db.guardrails = write_guardrails(keys=json.dumps(keys))
+    db.rows["new.test"] = {
+        "id": 42,
+        "domain": "new.test",
+        "name": "Old Co",
+        "evidence_url": "https://source.test/old",
+        "notes": None,
+        "__xmin": "7",
+    }
+    try:
+        _script(provider, batch)
+        await agent.run("Save the company.")
+        (approval,) = approvals
+        document = data_write_approval(approval)
+        assert document is not None
+        (sample,) = document["preview"]["samples"]
+        assert sample["action"] == "update"
+        assert sample.get("key") == expected
+        assert ("updated_rows_not_identified" in document["preview"]["warnings"]) is (
+            expected is None
+        )
+        _text, reviewable = approval_review_document(
+            tool_name=approval.tool_name,
+            capability_id=approval.capability_id,
+            arguments_text=approval.render_arguments_for_review(),
+        )
+        assert reviewable
+        # The recheck after approval read the same sample, so the write went through.
+        assert db.rows["new.test"]["name"] == "New Co"
     finally:
         await agent.close()
 
