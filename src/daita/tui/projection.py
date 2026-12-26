@@ -18,6 +18,7 @@ from daita._json import FrozenJsonObject
 from daita.capabilities import DEFAULT_APPROVAL_REASON, looks_secret_shaped
 from daita.distribution import DeliveryState, DeliveryView
 from daita.jobs import Job, JobState
+from daita.llm.errors import TOOL_DEFINITION_REJECTED
 from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
 
 from .models import ToolCardDetails, ToolCardState, ToolTablePreview, TranscriptBlock
@@ -789,6 +790,14 @@ def run_failure_notice(result: LoopExit, transcript: Transcript | None = None) -
         reason = "The remaining token budget was too small for the next model request."
     elif result.reason == "cost_limit_reached":
         reason = "The run reached its model cost limit before completing its answer."
+    elif (
+        result.provider_failure is not None
+        and result.provider_failure.code == TOOL_DEFINITION_REJECTED
+    ):
+        reason = (
+            "The model provider refused the definition of one of the tools it was "
+            f"offered ({result.reason}). Another model may accept it."
+        )
     else:
         reason = f"{result.kind.value}: {result.reason}."
     notice = (

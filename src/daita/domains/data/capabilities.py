@@ -2176,7 +2176,8 @@ def relational_write_capability_declarations(
             "sql": {"type": "string", "minLength": 1, "maxLength": MAX_SQL_CHARACTERS},
             "parameters": {
                 "type": "array",
-                "maxItems": 32_767,
+                # No maxItems: a model may refuse the bound itself, and the source's
+                # 64 KiB limit on SQL plus values already applies.
                 "description": (
                     f"{hints}."
                     if hints

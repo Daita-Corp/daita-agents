@@ -12,7 +12,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -75,6 +75,29 @@ def test_model_never_sees_an_id_or_a_handle() -> None:
         for text in model_visible_text(request)
     )
     assert len(requests) >= 4 and identity_leaks(requests, definitions) == []
+
+
+def test_every_array_bound_is_one_all_models_accept() -> None:
+    """A Bedrock model refuses the whole request over one array bound above 10,000."""
+
+    def bounds(value: object) -> Iterator[int]:
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                if key == "maxItems" and isinstance(item, int):
+                    yield item
+                yield from bounds(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from bounds(item)
+
+    _, definitions = capture_requests()
+    too_large = {
+        definition.name
+        for definition in definitions
+        if any(bound > 10_000 for bound in bounds(definition.input_schema))
+    }
+    assert any(definition.name == "data_write" for definition in definitions)
+    assert not too_large
 
 
 async def test_later_turns_refusals_and_semantic_context_show_only_names(
