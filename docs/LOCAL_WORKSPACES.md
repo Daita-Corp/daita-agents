@@ -37,6 +37,11 @@ working directory. Use
 omits attached source, MCP, and source-job tools. Ordinary user turns may use
 both the session folder source and the attached data sources.
 
+An agent in the Daita host works in one folder at a time. Opening it from another
+folder moves it there when it is idle. While a chat, job or routine run is in
+progress it stays where it is: you can still open it and list its work from
+anywhere, but a question from another folder is refused until the run finishes.
+
 For headless use:
 
 ```bash

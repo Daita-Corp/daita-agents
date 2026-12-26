@@ -104,7 +104,7 @@ class JobModel:
 
     def __init__(self) -> None:
         self.main: list[Step | SubrunStep] = []
-        self.user: list[Step] = []
+        self.user: list[Step | SubrunStep] = []
         self.subruns: dict[str, SubrunStep] = {}
         self.requests: list[tuple[str, ModelRequest]] = []
         self.errors: list[Exception] = []
@@ -113,7 +113,7 @@ class JobModel:
         self,
         *,
         main: Iterable[Step | SubrunStep] = (),
-        user: Iterable[Step] = (),
+        user: Iterable[Step | SubrunStep] = (),
         subruns: dict[str, SubrunStep] | None = None,
     ) -> None:
         self.main.extend(main)

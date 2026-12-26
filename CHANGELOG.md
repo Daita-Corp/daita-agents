@@ -66,6 +66,14 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A tool definition Bedrock refuses is named as the cause.** The run said only
   `invalid_request`. It now says the provider refused one of the tools it was
   offered. AWS's own text is still never shown or stored.
+- **Opening an agent from another folder no longer cuts off its background work.**
+  Any command from a different folder, even `daita jobs list`, closed and reopened
+  the agent there, which stopped a running job, its sub-runs or a routine midway.
+  Saving a new model did the same. The agent now stays where it is while a run is
+  in progress: listing and opening work from anywhere, and a question from another
+  folder is refused until the run finishes. A new model saved meanwhile applies
+  within seconds of the agent becoming idle. `daita.connect()` from another folder
+  therefore attaches to a busy agent, and `run()` raises `WorkspaceBusyError`.
 
 ## 1.3.11 (2026-12-21)
 

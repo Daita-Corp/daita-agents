@@ -196,8 +196,8 @@ class Host:
         return self._shutdown
 
     async def maintain(self) -> None:
-        """Every sweep: reopen agents whose background work stopped, close idle
-        ones, notify new work, exit when idle (§10.7)."""
+        """Every sweep: reopen agents whose background work stopped or whose saved
+        changes waited, close idle ones, notify new work, exit when idle (§10.7)."""
 
         empty_since: float | None = None
         while True:
@@ -208,6 +208,7 @@ class Host:
                         self.notifier.background_stopped(
                             name, restart_host=restart_host
                         )
+                    await self.registry.reopen_changed()
                 await self.registry.close_idle(self.idle_seconds)
                 await self._notify_work()
             except Exception:
