@@ -25,6 +25,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   permissions` and `daita conversations revoke`, and
   `Agent.conversation_permissions` and `Agent.revoke_conversation_permission`.
   The agent cannot give itself a permission. Routines still use only their own.
+- **Lists you choose one item from work from the keyboard.** The first entry starts
+  highlighted, the arrow keys move from the filter box, and Enter chooses. Before,
+  Enter did nothing until you moved into the list and highlighted an entry.
 - **A routine can take MCP actions you name without asking each time**, such as
   posting its report to one Slack channel. Say so when you create or change it,
   or pass `allow_actions`: each entry names the action, the arguments that stay

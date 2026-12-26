@@ -21,6 +21,8 @@ class SelectionScreen(ModalScreen[tuple[str, ...] | None]):
         Binding("escape", "cancel", "Cancel", show=True),
         Binding("enter", "confirm", "Confirm", show=True),
         Binding("space", "toggle_selected", "Toggle", show=False),
+        Binding("up", "move(-1)", "Up", show=False),
+        Binding("down", "move(1)", "Down", show=False),
     ]
 
     def __init__(
@@ -144,6 +146,20 @@ class SelectionScreen(ModalScreen[tuple[str, ...] | None]):
         )
         self._render_options(visible)
 
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        # Several choices are confirmed only by their own button.
+        if not self._multi:
+            self.action_confirm()
+
+    def action_move(self, step: int) -> None:
+        """Move through the list while the filter keeps focus."""
+
+        listing = self.query_one("#picker-options", OptionList)
+        if step > 0:
+            listing.action_cursor_down()
+        else:
+            listing.action_cursor_up()
+
     def _render_options(self, options: tuple[PickerOption, ...]) -> None:
         listing = self.query_one("#picker-options", OptionList)
         listing.clear_options()
@@ -168,6 +184,8 @@ class SelectionScreen(ModalScreen[tuple[str, ...] | None]):
                     id=option.identity,
                 )
             )
+        if options and not self._multi:
+            listing.highlighted = 0
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "picker-confirm":

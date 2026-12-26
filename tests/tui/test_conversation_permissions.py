@@ -12,6 +12,7 @@ from daita import ConversationPermission
 from daita._json import FrozenJsonObject
 from daita.capabilities import ApprovalDecision, ApprovalRequest
 from daita.grants import ActionGrant, TableWriteGrant
+from daita.tui.models import PickerOption
 from daita.tui.screens.chat import ChatScreen
 from daita.tui.widgets.approval import ApprovalPanel
 from tests.tui._support import (
@@ -79,6 +80,41 @@ async def test_permissions_lists_them_and_revokes_the_one_confirmed(
         assert first not in held
         await pilot.press("escape")
         await shown
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+@pytest.mark.parametrize(
+    ("keys", "multi", "chosen"),
+    [
+        (("enter",), False, ("a",)),
+        (("down", "enter"), False, ("b",)),
+        (("c", "enter"), False, ("c",)),
+        # Enter while filtering must not save an unfinished set of choices.
+        (("enter", "escape"), True, None),
+    ],
+)
+async def test_a_picker_is_answered_from_the_keyboard(
+    keys: tuple[str, ...], multi: bool, chosen: tuple[str, ...] | None
+) -> None:
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await app.push_screen(ChatScreen())
+        answers: list[tuple[str, ...] | None] = []
+        await app.push_screen(
+            SelectionScreen(
+                title="Choose",
+                options=tuple(PickerOption(name, name) for name in "abc"),
+                multi=multi,
+                allow_empty=multi,
+                show_confirm_action=multi,
+            ),
+            answers.append,
+        )
+        await pilot.pause()
+        await pilot.press(*keys)
+        await settle_until(pilot, lambda: bool(answers))
+        assert answers == [chosen]
         app.exit(0)
 
 
