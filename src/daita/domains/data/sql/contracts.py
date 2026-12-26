@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ...._json import FrozenJsonObject, canonical_json
+from ....capabilities import looks_secret_shaped
 from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourceReadMode,
@@ -574,6 +575,30 @@ def write_facts(arguments: Mapping[str, object]) -> WriteFacts:
     item = arguments["_write"]
     assert isinstance(item, Mapping)
     return WriteFacts.from_mapping(item)
+
+
+def shown_row_key(
+    keys: Sequence[tuple[str, ...]], facts: WriteFacts
+) -> tuple[str, ...]:
+    """Which unique, not-null key names an updated row on the approval card, if any.
+
+    Best is one the statement leaves alone and, for an upsert, lists, since a person
+    can match it to the request; the old values of any other still name the row. A
+    column named like a credential is never shown: its card could not be approved.
+    """
+
+    usable = [
+        key
+        for key in keys
+        if not looks_secret_shaped(canonical_json(dict.fromkeys(key)))
+    ]
+    assigned = {column.lower() for column in facts.update_columns}
+    listed = {column.lower() for column in facts.insert_columns}
+    for key in usable:
+        names = {column.lower() for column in key}
+        if not names & assigned and (facts.operation != "insert" or names <= listed):
+            return key
+    return next(iter(usable), ())
 
 
 def write_permission_issue(
