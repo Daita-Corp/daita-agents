@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,6 +20,7 @@ from ..._lifecycle import (
     execute_stream_attempt,
 )
 from ...errors import (
+    TOOL_DEFINITION_REJECTED,
     ModelProviderError,
     ProviderErrorCode,
     ProviderFailureDiagnostic,
@@ -84,6 +86,8 @@ _CREDENTIAL_FAILURES = frozenset(
         "invalidclienttokenid",
     }
 )
+# How a validation message names one tool: "tools[0].…" or "toolConfig.tools.0.…".
+_TOOL_DEFINITION_PATH = re.compile(r"\btools(?:\[\d+\]|\.\d+)")
 _CREDENTIAL_HINT = (
     "AWS credentials for Amazon Bedrock are missing or expired. "
     "Run `aws sso login` or configure ~/.aws for this computer."
@@ -447,8 +451,14 @@ class BedrockProvider:
                 )
                 return None
             attempt.transport_failure(error, phase="count")
+            normalized = _normalize_error(error)
             raise before_generation(
-                _normalize_error(error), code="input_token_count_failed"
+                normalized,
+                code=(
+                    "input_token_count_failed"
+                    if normalized.diagnostic is None
+                    else normalized.diagnostic.code
+                ),
             ) from None
         tokens = _field(counted, "inputTokens", None)
         if type(tokens) is not int or tokens < 0:
@@ -638,6 +648,7 @@ def _normalize_error(error: BaseException) -> ModelProviderError:
     code, status = _error_identity(error)
     message = _error_message(error)
     hint: str | None = None
+    diagnostic: ProviderFailureDiagnostic | None = None
     if code in _CREDENTIAL_FAILURES:
         normalized, hint = ProviderErrorCode.AUTHENTICATION_ERROR, _CREDENTIAL_HINT
     elif code == "accessdeniedexception" or status == 403:
@@ -668,12 +679,20 @@ def _normalize_error(error: BaseException) -> ModelProviderError:
         status is not None and 400 <= status < 500 and status != 429
     ):
         normalized = ProviderErrorCode.INVALID_REQUEST
+        if _TOOL_DEFINITION_PATH.search(message):
+            hint = "Amazon Bedrock refused a tool definition in the request."
+            diagnostic = ProviderFailureDiagnostic(
+                phase=ProviderFailurePhase.PROVIDER_BOUNDARY,
+                code=TOOL_DEFINITION_REJECTED,
+            )
     else:
         # ModelNotReady, ServiceUnavailable, InternalServer, ModelStreamError,
         # connection failures and anything unrecognized.
         normalized = ProviderErrorCode.PROVIDER_UNAVAILABLE
     return ModelProviderError(
-        normalized, hint or f"Amazon Bedrock request failed: {normalized.value}"
+        normalized,
+        hint or f"Amazon Bedrock request failed: {normalized.value}",
+        diagnostic=diagnostic,
     )
 
 

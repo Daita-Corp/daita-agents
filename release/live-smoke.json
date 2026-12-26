@@ -1,11 +1,11 @@
 {
-  "surface_digest": "sha256:9c6af43aac9ab408100dacab1e93ba6e35b3f14fb38d6a67ca22729b18f0603e",
-  "recorded_on": "2026-12-23",
+  "surface_digest": "sha256:3c48a022c70b7da773d87ee2975876cdd5f3772d78068aba6d4614258fb5bba7",
+  "recorded_on": "2026-12-25",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
     "tests/live/analysis/test_public_journeys.py::test_real_model_tui_python_and_broker": "passed",
-    "tests/live/artifacts/test_lifecycle.py::test_live_model_artifact_creation_reuse_and_deletion_survive_reopen": "passed",
+    "tests/live/artifacts/test_lifecycle.py::test_live_model_artifact_creation_reuse_and_deletion_survive_reopen": "passed_on_rerun",
     "tests/live/benchmarks/test_catalog_scale.py::test_immediate_target_survives_catalog_distractors[64]": "passed",
     "tests/live/benchmarks/test_paraphrases.py::test_paraphrased_immediate_reads_do_not_create_jobs[quick-lookup]": "passed",
     "tests/live/data/test_api_fetch.py::test_live_model_fetches_pages_and_totals_them": "passed",

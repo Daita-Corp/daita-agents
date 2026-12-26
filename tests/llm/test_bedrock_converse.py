@@ -12,7 +12,11 @@ from botocore.exceptions import (  # type: ignore[import-untyped]
     NoCredentialsError,
 )
 
-from daita.llm.errors import ModelProviderError, ProviderErrorCode
+from daita.llm.errors import (
+    TOOL_DEFINITION_REJECTED,
+    ModelProviderError,
+    ProviderErrorCode,
+)
 from daita.llm.models import (
     CanonicalMessage,
     FinishReason,
@@ -422,6 +426,47 @@ async def test_aws_failures_normalize_without_leaking_aws_text(error, code):
 
     assert caught.value.code is code
     assert "123456789012" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "model", ["amazon.nova-lite-v1:0", "us.anthropic.claude-sonnet-4-6"]
+)
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "tools[0].parameters: 'maxItems' must not exceed 10000 for 123456789012",
+        "The value at toolConfig.tools.0.toolSpec is invalid for 123456789012",
+    ],
+)
+async def test_a_refused_tool_definition_is_told_apart_without_aws_text(model, reason):
+    refusal = _client_error("ValidationException", reason, 400)
+    # Claude counts first, so there the count is what gets refused.
+    provider = _provider(model, _StubRuntime(responses=[refusal], count=refusal))
+
+    with pytest.raises(ModelProviderError) as caught:
+        await provider.generate(
+            ModelRequest(
+                messages=(_question(),), tools=(TOOL,), max_total_tokens=10_000
+            )
+        )
+
+    failure = caught.value
+    assert failure.code is ProviderErrorCode.INVALID_REQUEST
+    assert failure.diagnostic is not None
+    assert failure.diagnostic.code == TOOL_DEFINITION_REJECTED
+    assert "123456789012" not in f"{failure} {failure.diagnostic}"
+
+
+async def test_another_invalid_request_does_not_blame_a_tool():
+    refusal = _client_error("ValidationException", "messages.0 is malformed", 400)
+    provider = _provider("amazon.nova-lite-v1:0", _StubRuntime(responses=[refusal]))
+
+    with pytest.raises(ModelProviderError) as caught:
+        await provider.generate(ModelRequest(messages=(_question(),), tools=(TOOL,)))
+
+    assert caught.value.code is ProviderErrorCode.INVALID_REQUEST
+    assert caught.value.diagnostic is not None
+    assert caught.value.diagnostic.code != TOOL_DEFINITION_REJECTED
 
 
 def test_bedrock_ids_map_to_reviewed_vendor_models_by_rule():

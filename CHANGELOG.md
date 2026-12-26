@@ -57,6 +57,15 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.
+- **Writing to a database no longer fails on models that limit array sizes.** On
+  Bedrock's `us.amazon.ergo-1.0` every run that loaded `data_write` failed with
+  `invalid_request` before the approval card, because the tool declared a maximum of
+  32,767 bound values and the model accepts no maximum above 10,000. The tool no
+  longer declares one. A write's SQL and values must still fit in 64 KiB together,
+  which was always the lower limit.
+- **A tool definition Bedrock refuses is named as the cause.** The run said only
+  `invalid_request`. It now says the provider refused one of the tools it was
+  offered. AWS's own text is still never shown or stored.
 
 ## 1.3.11 (2026-12-21)
 
