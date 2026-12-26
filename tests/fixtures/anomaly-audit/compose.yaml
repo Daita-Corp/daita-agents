@@ -1,0 +1,25 @@
+name: daita-anomaly-audit
+
+# Disposable server; seed.sql runs once when the container is created.
+services:
+  postgres:
+    image: postgres:16.14-alpine
+    environment:
+      POSTGRES_DB: daita_anomaly_audit
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: fixture_admin_password
+    ports:
+      - "127.0.0.1:${DAITA_ANOMALY_AUDIT_POSTGRES_PORT:-55436}:5432"
+    volumes:
+      - ./seed.sql:/docker-entrypoint-initdb.d/001-anomaly-audit.sql:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "psql -U postgres -d daita_anomaly_audit -tAc 'SELECT ready FROM fixture.status' | grep -qx t",
+        ]
+      interval: 2s
+      timeout: 5s
+      retries: 120
+    tmpfs:
+      - /var/lib/postgresql/data
