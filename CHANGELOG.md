@@ -105,6 +105,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   In Python, `Agent.use_workspace()` moves an open agent, and `workspace=` on
   `run()` or `learn()` sets one run's folder. `WorkspaceBusyError` can no longer
   happen and is removed from `daita.host.protocol`.
+- **A chat ends its answer once it has started a job.** It could keep checking on the
+  job until its step limit, which kept the chat busy and gave you the result twice.
+  The agent is now told to leave the job running; the result arrives by itself.
 
 ## 1.3.11 (2026-12-21)
 

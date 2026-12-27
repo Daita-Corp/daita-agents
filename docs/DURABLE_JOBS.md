@@ -8,7 +8,8 @@ job hands the pieces to sub-runs. The job shows
 on the Work board straight away; there is no confirm card, and you can cancel
 it at any time. When it starts from a chat, `job_start` carries a short
 `context` of what was discussed into the job, and Daita's reply names the job's
-objective, sources and limits and how to cancel it.
+objective, sources and limits and how to cancel it. The answer ends there: Daita is
+told not to wait for the job, and you can go on chatting.
 
 A job is an ordinary agent run that keeps going in the Daita host. It:
 

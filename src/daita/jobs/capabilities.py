@@ -568,7 +568,9 @@ def job_capability_declarations(owner: JobOwner) -> JobCapabilityDeclarations:
         "objective and context together keep at most "
         f"{MAX_OBJECTIVE_CHARACTERS:,} characters. A job runs at most "
         f"{JOB_RUN_LIMIT} runs of {_JOB_RUN_MINUTES} minutes each. Tell the person "
-        "the job's objective, sources and limits and how to cancel it.",
+        "the job's objective, sources and limits and how to cancel it, then end your "
+        "answer. Do not wait for the job or check on it: its result arrives in this "
+        "conversation by itself.",
         {
             "type": "object",
             "properties": {
