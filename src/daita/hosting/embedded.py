@@ -3141,6 +3141,7 @@ class EmbeddedAgent:
         )
         return project_work_board(
             jobs=(*live_jobs, *finished_jobs),
+            runs_awaiting_approval=self._admission_coordinator.runs_awaiting_approval,
             routines=routines,
             active_occurrences=active,
             result_occurrences=results,

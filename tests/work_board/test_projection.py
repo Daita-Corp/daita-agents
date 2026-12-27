@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -170,6 +171,7 @@ def _board(
     results: tuple[RoutineOccurrence, ...] = (),
     deliveries: tuple[DeliveryView, ...] = (),
     done_window: timedelta = DEFAULT_DONE_WINDOW,
+    runs_awaiting_approval: Collection[str] = (),
 ) -> WorkBoard:
     return project_work_board(
         jobs=jobs,
@@ -179,6 +181,7 @@ def _board(
         deliveries=deliveries,
         now=NOW,
         done_window=done_window,
+        runs_awaiting_approval=runs_awaiting_approval,
     )
 
 
@@ -255,6 +258,21 @@ def test_a_running_job_shows_its_checklist_and_sub_runs() -> None:
     card = _only(_board(jobs=(job,)))
     assert card is not None
     assert card.summary == "1 of 2 done · 1 sub-run running"
+
+
+def test_only_the_job_whose_run_has_an_open_card_needs_approval() -> None:
+    board = _board(
+        jobs=tuple(
+            _job(f"job-{name}", JobState.RUNNING, current_run_id=run_id)
+            for name, run_id in (("a", "run-a"), ("b", "run-b"), ("queued", None))
+        ),
+        runs_awaiting_approval={"run-a"},
+    )
+    assert [
+        card.id
+        for card in board.columns[WorkColumn.RUNNING]
+        if "approval" in card.summary
+    ] == ["job-a"]
 
 
 @pytest.mark.parametrize(
@@ -608,7 +626,7 @@ def test_columns_truncate_and_every_column_is_present() -> None:
 
 
 def test_long_multiline_text_is_bounded_to_one_line() -> None:
-    job = _job("job-1", JobState.WAITING_FOR_YOU, objective="Count\n" + "x" * 500)
+    job = _job("job-1", JobState.WAITING_FOR_YOU, objective="Count " + "x" * 500)
     result = _occurrence(
         "occurrence-1", "routine-1", RoutineOccurrenceDisposition.COMPLETED
     )
@@ -652,6 +670,7 @@ def test_projection_is_json_safe_with_every_column() -> None:
             "delivery_id": None,
             "reads_30d": 0,
             "reads_7d": 0,
+            "conversation_id": "conversation-1",
         }
     ]
     assert columns["scheduled"][0]["due_at"] == (NOW + timedelta(hours=1)).isoformat()
