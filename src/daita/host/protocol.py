@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import Enum
-from pathlib import Path
 from types import MappingProxyType
 from typing import Final
 
@@ -220,6 +219,9 @@ CLIENT_SIDE_ANNOTATIONS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "delete": frozenset({"root", "keychain", "config"}),
         "list": frozenset({"root"}),
         "inspect_home": frozenset({"root"}),
+        # A client's runs work in the folder it connected from.
+        "run": frozenset({"workspace"}),
+        "learn": frozenset({"workspace"}),
         "authenticate_model_subscription": frozenset(
             {"on_verification", "on_progress"}
         ),
@@ -248,14 +250,6 @@ class ConversationBusyError(RuntimeError):
         self.conversation_id = conversation_id
 
 
-class WorkspaceBusyError(RuntimeError):
-    """The agent is busy in another folder, so it cannot switch to this one."""
-
-    def __init__(self, message: str, *, folder: Path) -> None:
-        super().__init__(message)
-        self.folder = folder
-
-
 class InteractionResolvedError(RuntimeError):
     """The interaction was already answered, dismissed or expired."""
 
@@ -274,7 +268,6 @@ ERROR_CODES: Final[Mapping[type[BaseException], str]] = MappingProxyType(
     {
         HostVersionMismatch: "version_mismatch",
         ConversationBusyError: "conversation_busy",
-        WorkspaceBusyError: "workspace_busy",
         InteractionResolvedError: "already_resolved",
         AgentLockedError: "agent_locked",
         HostShuttingDownError: "shutting_down",
@@ -423,7 +416,6 @@ __all__ = [
     "HostShuttingDownError",
     "HostVersionMismatch",
     "InteractionResolvedError",
-    "WorkspaceBusyError",
     "error_envelope",
     "error_from_envelope",
     "event_envelope",

@@ -144,7 +144,7 @@ class LocalArtifactDelivery:
         agent_home: Path,
         artifacts: AgentHomeArtifactStore,
         sources: DeliverySourceReader,
-        exact_target_resolver: ExactBoundFileResolver | None,
+        exact_target_resolver: Callable[[], ExactBoundFileResolver | None],
         clock: Callable[[], datetime] = _utc_now,
         id_factory: Callable[[str], str] = _new_id,
     ) -> None:
@@ -173,7 +173,9 @@ class LocalArtifactDelivery:
         agent_home: Path,
         artifacts: AgentHomeArtifactStore,
         sources: DeliverySourceReader,
-        exact_target_resolver: ExactBoundFileResolver | None = None,
+        exact_target_resolver: Callable[
+            [], ExactBoundFileResolver | None
+        ] = lambda: None,
         downloads_directory: Path | None,
         clock: Callable[[], datetime] = _utc_now,
         id_factory: Callable[[str], str] = _new_id,
@@ -534,7 +536,7 @@ class LocalArtifactDelivery:
         self,
         binding: ArtifactLocalFileBinding,
     ) -> LocalBoundFileTarget:
-        resolver = self._exact_target_resolver
+        resolver = self._exact_target_resolver()
         if resolver is None:
             raise ArtifactError(
                 "artifact_edit_binding_invalid",

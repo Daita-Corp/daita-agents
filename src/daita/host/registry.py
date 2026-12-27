@@ -33,7 +33,6 @@ from .protocol import (
     ERROR_CODES,
     AgentLockedError,
     EventType,
-    WorkspaceBusyError,
 )
 from .runs import CURRENT_RUN, RunManager
 
@@ -119,7 +118,9 @@ class AgentRegistry:
     async def get(
         self, name: str, cwd: Path | None = None, *, recover: bool = True
     ) -> Agent:
-        """Return the open agent, reopening it in the client's folder when idle.
+        """Return the open agent, moved to the client's folder.
+
+        Moving never closes the agent: runs in progress keep their own folder.
 
         With ``recover``, saved model settings this release cannot admit open the
         agent without them, so a client can replace them.
@@ -372,13 +373,10 @@ class AgentRegistry:
             return await self._admit(name, workspace, "opened", recover)
         if entry.workspace == workspace:
             return entry.agent
-        if self._busy(name):
-            raise WorkspaceBusyError(
-                f"Daita is busy in {entry.workspace.root}. Wait for it to "
-                "finish, or ask without local files.",
-                folder=entry.workspace.root,
-            )
-        return await self._replace(name, entry, workspace)
+        await entry.agent.use_workspace(workspace)
+        entry.workspace = workspace
+        self._bus.publish(name, EventType.AGENT_STATE, {"state": "moved"})
+        return entry.agent
 
     def _busy(self, name: str) -> bool:
         """Whether closing the agent now would cut off a run or a question.

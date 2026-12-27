@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from difflib import get_close_matches
 from hashlib import sha256
 from typing import cast
@@ -92,7 +92,7 @@ class CatalogDataView:
         service: CatalogService,
         sources: SourcePermissionStore,
         source_types: SourceTypeRegistry,
-        session_source: SessionFolderSource | None = None,
+        session_source: Callable[[], SessionFolderSource | None] = lambda: None,
     ) -> None:
         if not isinstance(store, CatalogStore):
             raise TypeError("store must implement CatalogStore")
@@ -114,7 +114,11 @@ class CatalogDataView:
         self._service = service
         self._sources = sources
         self._source_types = source_types
-        self._session_source = session_source
+        self._read_session_source = session_source
+
+    @property
+    def _session_source(self) -> SessionFolderSource | None:
+        return self._read_session_source()
 
     @property
     def session_source_id(self) -> str | None:

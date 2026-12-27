@@ -307,18 +307,18 @@ async def test_a_host_reset_reloads_the_transcript_and_work_board(
 
 
 @pytest.mark.tui_driven
-async def test_a_busy_host_in_another_folder_keeps_the_draft(
+async def test_the_app_is_answered_while_a_run_waits_in_another_folder(
     start_host: StartHost,
 ) -> None:
     # The other client's run still waits when the test ends; drain it quickly.
-    harness = await start_host(model=_remembering("unused"), drain_seconds=1)
+    harness = await start_host(model=_remembering("Sales rose."), drain_seconds=1)
     agent = await remote_agent(harness, "sales")
     app = _app(harness)
     app.controller.agent = agent
     async with app.run_test(size=SIZE) as pilot:
         try:
             await app._show_chat()
-            # Another client's run moves the agent to its folder and waits there.
+            # Another client's run works in its own folder and waits there.
             await harness.submit(
                 message="Remember revenue.", cwd=str(harness.work("other"))
             )
@@ -328,13 +328,9 @@ async def test_a_busy_host_in_another_folder_keeps_the_draft(
             assert app._run_task is not None
             await app._run_task
             await pilot.pause()
-            chat = app.chat()
-            assert chat is not None
-            notice = str(chat.query_one("#notice-bar", Static).content)
-            assert "Daita is busy in" in notice and str(harness.work("other")) in notice
-            assert "ask without local files" in notice
-            assert chat.composer().text == "What changed this week?"
-            assert "What changed this week?" not in _transcript(app)
+            assert "Sales rose." in _transcript(app)
+            # The other run still waits for its answer.
+            assert await pending_interaction(harness.http, "sales")
         finally:
             app.exit(0)
 

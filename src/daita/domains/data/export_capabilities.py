@@ -13,6 +13,7 @@ from typing import Protocol, cast
 
 from ..._json import FrozenJsonObject, canonical_json
 from ...adapters.local_workspace import LocalWorkspaceBackend, LocalWorkspaceError
+from ...adapters.session_folders import SessionFolders
 from ...artifacts.delivery import LocalArtifactDelivery
 from ...artifacts.models import (
     MAX_DOCUMENT_CHARACTERS,
@@ -653,13 +654,17 @@ class FileWriteDiskExecutor:
 
     def __init__(
         self,
-        workspace: LocalWorkspaceBackend,
+        folders: SessionFolders,
         artifacts: AgentHomeArtifactStore,
         delivery: LocalArtifactDelivery,
     ) -> None:
-        self._workspace = workspace
+        self._folders = folders
         self._artifacts = artifacts
         self._delivery = delivery
+
+    @property
+    def _workspace(self) -> LocalWorkspaceBackend:
+        return self._folders.backend
 
     async def _target(
         self, request: ToolExecution
@@ -879,13 +884,17 @@ class FileEditExecutor:
 
     def __init__(
         self,
-        workspace: LocalWorkspaceBackend,
+        folders: SessionFolders,
         artifacts: AgentHomeArtifactStore,
         delivery: LocalArtifactDelivery,
     ) -> None:
-        self._workspace = workspace
+        self._folders = folders
         self._artifacts = artifacts
         self._delivery = delivery
+
+    @property
+    def _workspace(self) -> LocalWorkspaceBackend:
+        return self._folders.backend
 
     async def _edit(
         self, request: ToolExecution
@@ -1039,11 +1048,11 @@ def artifact_declarations(
     delivery: LocalArtifactDelivery | None,
     artifacts: AgentHomeArtifactStore,
     *,
-    workspace: LocalWorkspaceBackend | None,
+    folders: SessionFolders,
     clock: Callable[[], datetime],
 ) -> ArtifactCapabilityDeclarations:
     declarations = artifact_capability_declarations(
-        include_local_edit=workspace is not None and delivery is not None,
+        include_local_edit=delivery is not None,
     )
     return ArtifactCapabilityDeclarations(
         capabilities=declarations.capabilities,
@@ -1052,10 +1061,10 @@ def artifact_declarations(
             FileWriteExecutor(artifacts, clock),
             *(
                 (
-                    FileEditExecutor(workspace, artifacts, delivery),
-                    FileWriteDiskExecutor(workspace, artifacts, delivery),
+                    FileEditExecutor(folders, artifacts, delivery),
+                    FileWriteDiskExecutor(folders, artifacts, delivery),
                 )
-                if workspace is not None and delivery is not None
+                if delivery is not None
                 else ()
             ),
         ),
@@ -1367,7 +1376,7 @@ _ARTIFACT_PRODUCER_CAPABILITIES = frozenset(
 _BASE_ARTIFACT_CAPABILITIES = frozenset(
     {RESULT_SNAPSHOT_CAPABILITY_ID, FILE_WRITE_CAPABILITY_ID}
 )
-# Local file effects: declared only with a workspace, never in a hosted home.
+# Local file effects: never declared in a hosted home, offered only in a folder.
 LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS = frozenset(
     {FILE_EDIT_CAPABILITY_ID, FILE_WRITE_DISK_CAPABILITY_ID}
 )
@@ -1470,7 +1479,7 @@ class ArtifactCapabilityDomain:
         transcripts: ArtifactTranscriptReader,
         artifacts: AgentHomeArtifactStore,
         delivery: LocalArtifactDelivery | None,
-        workspace: LocalWorkspaceBackend | None,
+        folders: SessionFolders,
         *,
         clock: Callable[[], datetime],
     ) -> None:
@@ -1478,7 +1487,7 @@ class ArtifactCapabilityDomain:
             raise ValueError("artifact declarations have the wrong domain owner")
         declared_ids = {item.id for item in declarations.capabilities}
         expected_ids = _BASE_ARTIFACT_CAPABILITIES
-        local_edit = workspace is not None and delivery is not None
+        local_edit = delivery is not None
         if local_edit:
             expected_ids |= LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS
         if declared_ids != expected_ids:
@@ -1490,7 +1499,7 @@ class ArtifactCapabilityDomain:
         self._transcripts = transcripts
         self._artifacts = artifacts
         self._delivery = delivery
-        self._workspace = workspace
+        self._folders = folders
         self._clock = clock
         self._registry: CapabilityRegistry | None = None
         self._views = tuple(declarations.tool_views)
@@ -1499,6 +1508,10 @@ class ArtifactCapabilityDomain:
     @property
     def declarations(self) -> CapabilityDeclarations:
         return self._declarations
+
+    @property
+    def _workspace(self) -> LocalWorkspaceBackend | None:
+        return self._folders.current.backend
 
     def bind_capability_registry(self, registry: CapabilityRegistry) -> None:
         """Bind the host's current immutable registry between executions."""
@@ -1526,6 +1539,18 @@ class ArtifactCapabilityDomain:
         return tuple(names)
 
     project_session = project
+
+    async def project_routes(
+        self, run: RunInput, session: RunSession | None = None
+    ) -> tuple[tuple[str, ...], frozenset[str]]:
+        """The tools for this run; one without a folder cannot write to a path."""
+
+        withheld = (
+            frozenset({FILE_WRITE_DISK_CAPABILITY_ID})
+            if self._workspace is None
+            else frozenset()
+        )
+        return await self.project(run, session), withheld
 
     def normalize_arguments(
         self,

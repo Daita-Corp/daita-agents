@@ -45,8 +45,8 @@ async def _open(tmp_path: Path, folder: Path):
     context = SimpleNamespace(
         store=StaticSources(adapter.registration),
         home=home,
-        session_workspace=None,
-        session_source_id=None,
+        catalog=None,
+        session_folders=None,
         clock=lambda: _NOW,
     )
     backend = FolderBackend(cast(SourceBackendContext, context))
