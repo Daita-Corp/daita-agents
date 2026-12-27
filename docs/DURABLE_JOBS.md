@@ -31,23 +31,26 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 Reads just run, using the job's named sources or, without any, all of the
 agent's sources. A job the agent starts from a run limited to some sources stays
 inside them. A write or external action asks you for approval, as in a chat,
-and the job's clock stops while the card is open. If nobody answers within 10
-minutes, nothing is written and the job waits as *Needs you*; answer to let it
-continue, and it asks again if it still needs that step. A job with no approval
+and the job's clock stops while the card is open. Its sub-runs ask too: their card
+names the job and the sub-run's goal, and other sub-runs keep working meanwhile. A
+card waits for up to a day; then nothing is written and the job waits as *Needs
+you*. Answer to let it continue, and it asks again if it still needs that step. The
+day is the host's limit: with `Agent.open` your own approval handler decides how long
+to wait. A restart closes open cards, and the job asks again. A job with no approval
 handler (`Agent.start_job` on an agent opened without one) refuses the action
 with `approval_unavailable` and waits the same way.
 
 Press `a` (**always allow**) on a card, in the chat that started the job or on the
 job's own card, and the job and its sub-runs make that kind of write without asking
 again (see [Writes without asking](RELATIONAL_WRITES.md#writes-without-asking)). The
-job also reports the values you kept fixed for an MCP action it has taken. Sub-runs
-cannot ask: a write you have not allowed is refused and the main run can do it
-instead; the sub-run's summary names each refused tool. Nor can they start further
-sub-runs, ask you questions or start jobs.
+job also reports the values you kept fixed for an MCP action it has taken. Other
+cards already waiting in that conversation go through too if it covers them. Sub-runs
+cannot start further sub-runs, ask you questions or start jobs.
 
 A scheduled routine's run can hand pieces to sub-runs too. They run inside the
-occurrence's deadline and scratchpad, refuse approvals the same way, and what
-they spend is charged to the occurrence.
+occurrence's deadline and scratchpad, and what they spend is charged to the
+occurrence. They cannot ask for approval: such an action is refused, their summary
+names it, and the routine's run can ask instead.
 
 ## Surviving restarts
 

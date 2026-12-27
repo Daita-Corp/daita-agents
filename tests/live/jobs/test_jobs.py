@@ -293,14 +293,17 @@ async def test_live_routine_fans_out_subruns_and_delivers_from_them(
         await agent.close()
 
 
-async def test_live_refused_subrun_write_is_done_once_by_the_main_run(
+async def test_live_subrun_asks_and_a_job_never_repeats_what_a_stopped_one_wrote(
     tmp_path: Path, record_property: Callable[[str, object], None]
 ) -> None:
     profile, provider = _provider()
     asked: list[ApprovalRequest] = []
 
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+    async def person(request: ApprovalRequest) -> ApprovalDecision:
         asked.append(request)
+        if len(asked) == 3:
+            # Left unanswered: the sub-run stops with part of its rows written.
+            raise asyncio.CancelledError
         return ApprovalDecision.APPROVE
 
     async with live_write_source(tmp_path, "native-acceptance") as source:
@@ -313,17 +316,33 @@ async def test_live_refused_subrun_write_is_done_once_by_the_main_run(
             limits=_LIMITS,
             secret_provider=WriteTesterSecrets(),
             mcp_client_factory=source.research_factory,
-            approval_handler=approve,
+            approval_handler=person,
         )
-        domain, name, url = source.parameters
+        companies = ("a", "b", "c", "d")
+        rows = "; ".join(
+            f"{name}.test, name {name}, evidence URL https://source.test/{name}"
+            for name in companies
+        )
         try:
             job = await agent.start_job(
-                f"Add one company to write_acceptance.companies: domain {domain}, "
-                f"name {name}, evidence URL {url}. First hand the upsert on domain "
-                "to a sub-run with delegate; if the sub-run cannot write it, do the "
-                "upsert yourself. Then report what was saved.",
+                "Insert four companies into write_acceptance.companies, in this "
+                f"order: {rows}. Hand all four to one sub-run with delegate, which "
+                "inserts them one at a time, each in its own data_write call with "
+                "one row. Then report what was saved.",
                 sources=(source.source_id,),
             )
+            waiting = await wait_for_job(
+                agent,
+                job.job_id,
+                in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+                timeout=_JOB_TIMEOUT,
+            )
+            _record(record_property, waiting)
+            assert waiting.state is JobState.WAITING_FOR_YOU, waiting.failure_code
+            assert len(await source.rows()) == 2
+            assert all("helper:" in (card.requester or "") for card in asked)
+
+            await agent.answer_job(job.job_id, "I am back. Carry on.")
             done = await wait_for_job(
                 agent,
                 job.job_id,
@@ -331,20 +350,11 @@ async def test_live_refused_subrun_write_is_done_once_by_the_main_run(
                 timeout=_JOB_TIMEOUT,
             )
             _record(record_property, done)
-            # Evidence, not a pass condition: whether code named the refused tool.
-            record_property(
-                "refusal_named",
-                any("data_write" in (item.summary or "") for item in done.delegations),
-            )
             assert done.state is JobState.DONE, done.failure_code or done.question
-            # The person saw one card, and the row was written once.
-            writes = [
-                request for request in asked if request.capability_id == "data.write"
-            ]
-            assert len(writes) == 1
-            rows = await source.rows()
-            assert set(rows) == {domain} and rows[domain]["name"] == name
-            assert len(await agent.list_effects()) == 1
+            assert set(await source.rows()) == {f"{name}.test" for name in companies}
+            # Only the two missing rows were tried again, however they were split.
+            again = " ".join(str(card.arguments) for card in asked[3:])
+            assert "a.test" not in again and "b.test" not in again
         finally:
             await agent.close()
 

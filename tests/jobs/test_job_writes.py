@@ -1,14 +1,13 @@
 """A job's writes ask a person, commit once and are never replayed.
 
-An approval nobody answers within the job's idle limit holds the job as Needs
-you; a delegated sub-run cannot ask, so its writes are refused.
+With nobody to ask, the write is refused and the job waits as Needs you. Cards
+that sub-runs open, and cards that expire, are in ``test_subrun_writes.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -20,9 +19,8 @@ from daita.capabilities import (
     EffectOutcome,
 )
 from daita.jobs import DelegationState, JobState
-from daita.jobs.models import APPROVAL_REFUSED_QUESTION, UNANSWERED_APPROVAL_QUESTION
+from daita.jobs.models import APPROVAL_REFUSED_QUESTION
 from daita.llm.models import ModelRequest, ModelResponse, ToolCall
-from daita.run_modes import MODE_POLICIES, RunMode
 from daita.storage.sqlite_records import EffectResolutionDecision
 from tests.support.job_writes import open_write_agent, write_steps
 from tests.support.jobs import (
@@ -183,36 +181,6 @@ async def test_a_chat_write_waits_its_turn_while_a_job_write_commits(
         await agent.close()
 
 
-async def test_an_unanswered_job_approval_holds_the_job_as_needs_you(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    policy = MODE_POLICIES[RunMode.JOB]
-    monkeypatch.setitem(
-        MODE_POLICIES,
-        RunMode.JOB,
-        replace(policy, approval=replace(policy.approval, card_seconds=0.5)),
-    )
-
-    async def never_answered(request: ApprovalRequest) -> ApprovalDecision:
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-    model = JobModel()
-    agent, db, batch = await open_write_agent(
-        tmp_path, monkeypatch, model, never_answered
-    )
-    model.script(main=write_steps(batch))
-    try:
-        job = await agent.start_job(OBJECTIVE)
-        waiting = await wait_for_job(
-            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
-        )
-        assert waiting.question == UNANSWERED_APPROVAL_QUESTION
-        assert db.inserts() == 0 and await agent.list_effects() == ()
-    finally:
-        await agent.close()
-
-
 async def test_a_job_with_no_approval_handler_refuses_and_waits_for_you(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -270,22 +238,16 @@ async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
         await agent.close()
 
 
-async def test_a_subrun_write_is_refused_and_the_subrun_reports_it(
+async def test_with_nobody_to_ask_a_subrun_reports_what_was_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[ApprovalRequest] = []
-
-    async def approve(request: ApprovalRequest) -> ApprovalDecision:
-        asked.append(request)
-        return ApprovalDecision.APPROVE
-
     model = JobModel()
-    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, approve)
+    agent, db, batch = await open_write_agent(tmp_path, monkeypatch, model, None)
     subrun_steps = [*write_steps(batch), reply(text="The write was refused.")]
     model.script(
         main=[
             reply(ToolCall("d", "delegate", {"goal": "Write", "context": ""})),
-            reply(text="The write needs the main run."),
+            reply(text="The write was not made."),
         ],
         subruns={"Write": lambda request: _next(subrun_steps, request)},
     )
@@ -297,8 +259,7 @@ async def test_a_subrun_write_is_refused_and_the_subrun_reports_it(
         assert [item.state for item in done.delegations] == [DelegationState.DONE]
         # Code names the refused tool in the summary, whatever the child wrote.
         assert "data_write" in (done.delegations[0].summary or "")
-        assert asked == [] and db.inserts() == 0
-        assert await agent.list_effects() == ()
+        assert db.inserts() == 0 and await agent.list_effects() == ()
     finally:
         await agent.close()
 

@@ -263,18 +263,19 @@ Detaching the source removes its scopes and credential, not database grants.
 
 ## Routines and jobs
 
-A job's main run and a routine's run ask for approval as a chat does, and their clock
-stops while the card is open. A job card nobody answers within 10 minutes holds the job
-as Needs you; a routine write that is denied or unanswered within 10 minutes writes
-nothing and fails the occurrence. A sub-run of either cannot ask: its card would
-hold the run that delegated it, so a write that needs one is refused at once with
-`approval_unavailable` and no card opens.
+A job, its sub-runs and a routine's run ask for approval as a chat does, and their
+clock stops while the card is open. A job card nobody answers for a day holds the job as
+Needs you; a routine write that is denied or unanswered within 10 minutes writes
+nothing and fails the occurrence. A routine's sub-run cannot ask: a write that needs a
+card is refused at once with `approval_unavailable`, and the routine's run can ask for
+it.
 
 ## Writes without asking
 
 Press `a` (**always allow**) on a write's card in a chat or a job. It approves that
 write, and from then on the conversation, the jobs it starts and their sub-runs make
-the same kind of write to that table without a card. The card says exactly what it
+the same kind of write to that table without a card. Cards already waiting in that
+conversation go through too if it covers them. The card says exactly what it
 would allow. An upsert needs both insert and update. Prefer upserts: if a job repeats
 a plain insert, the rows are added twice and no card stops it.
 

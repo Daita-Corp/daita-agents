@@ -74,6 +74,7 @@ from ..run_modes import (
     IDLE_TIMEOUT,
     MODE_POLICIES,
     ModePolicy,
+    RunMode,
     time_warning,
 )
 from .analysis import AnalysisEvidence
@@ -95,7 +96,12 @@ from .models import (
     final_answer_note,
     validate_completed_transcript,
 )
-from .session import RunCancellationToken, RunSession, RunSessionOptions
+from .session import (
+    ApprovalPauses,
+    RunCancellationToken,
+    RunSession,
+    RunSessionOptions,
+)
 from .transcripts import ConversationPredecessor, RunSessionWriter, TranscriptWriteStore
 
 _T = TypeVar("_T")
@@ -407,7 +413,7 @@ class _StepBounds:
 
     def batch_stop_reason(self) -> str:
         """Why a tool batch stopped at its deadline."""
-        if self._session.evidence.approval_unanswered:
+        if self._session.approval_pauses.unanswered:
             return APPROVAL_UNANSWERED
         return self.stop_reason("wall_time_exhausted")
 
@@ -1047,20 +1053,20 @@ class AgentLoop:
                     # working: it waits for them within its own deadline,
                     # then continues with their results on the last tool
                     # result. This reply is not kept; its usage is.
+                    waiting = asyncio.ensure_future(background.settle())
                     try:
-                        await asyncio.wait_for(
-                            background.settle(),
-                            max(
-                                0.0, bounds.total() - asyncio.get_running_loop().time()
-                            ),
+                        settled = await _done_before(
+                            bounds.total, session.approval_pauses, waiting
                         )
-                    except TimeoutError:
+                    finally:
+                        waiting.cancel()
+                    if not settled or session.approval_pauses.unanswered:
                         # Children still running are cut off when it ends.
                         await writer.append(assistant, position=writer.next_position)
                         messages = (*messages, assistant)
                         return await finish(
                             LoopExitKind.FAILED,
-                            "wall_time_exhausted",
+                            (APPROVAL_UNANSWERED if settled else "wall_time_exhausted"),
                             step,
                             final_text=response.text,
                         )
@@ -1555,6 +1561,15 @@ class AgentLoop:
         elif outcome.machine_run_directive is not None:
             kind = LoopExitKind.MACHINE_TERMINATED
             reason = outcome.machine_run_directive.kind.value
+        elif (
+            session.approval_pauses.unanswered
+            and run.mode is not RunMode.CHAT
+            and not cancellation_requested
+        ):
+            # Its card, or a sub-run's, closed with no answer; asking again
+            # would only open the same card.
+            kind = LoopExitKind.FAILED
+            reason = APPROVAL_UNANSWERED
         elif outcome.interruption_kind is not None:
             if cancellation_requested:
                 raise asyncio.CancelledError
@@ -2014,6 +2029,61 @@ async def _before(deadline: float, awaitable: Awaitable[_T]) -> _T:
         return await awaitable
 
 
+async def _done_before(
+    deadline: Callable[[], float],
+    pauses: ApprovalPauses,
+    worker: asyncio.Future[Any],
+    *,
+    card_seconds: float | None = None,
+) -> bool:
+    """Wait for ``worker`` until ``deadline``, which open approval cards stop."""
+
+    loop = asyncio.get_running_loop()
+    while True:
+        if pauses.paused:
+            # A person is deciding: wait for the work or the card, untimed
+            # unless the run's approval rule bounds how long it stays open.
+            card_until = (
+                None if card_seconds is None else pauses.opened_at + card_seconds
+            )
+            resumed = asyncio.ensure_future(pauses.resumed.wait())
+            try:
+                await asyncio.wait(
+                    (worker, resumed),
+                    timeout=(
+                        None
+                        if card_until is None
+                        else max(0.0, card_until - loop.time())
+                    ),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                resumed.cancel()
+            if (
+                pauses.paused
+                and not worker.done()
+                and card_until is not None
+                and loop.time() >= card_until
+            ):
+                return False
+        remaining = max(0.0, deadline() - loop.time())
+        # Wake when a card opens, so its own bound applies from then.
+        opened = asyncio.ensure_future(pauses.opened.wait())
+        try:
+            await asyncio.wait(
+                (worker, opened),
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            opened.cancel()
+        # A card opened or closed meanwhile moves the deadline; wait again.
+        if worker.done():
+            return True
+        if not pauses.paused and deadline() <= loop.time():
+            return False
+
+
 async def _tool_batch_before(
     deadline: Callable[[], float],
     session: RunSession,
@@ -2024,52 +2094,10 @@ async def _tool_batch_before(
     card_seconds: float | None = None,
 ) -> tuple[ToolBatchOutcome, bool]:
     worker: asyncio.Future[ToolBatchOutcome] = asyncio.ensure_future(awaitable)
-    pauses = session.approval_pauses
-    done: set[asyncio.Future[ToolBatchOutcome]] = set()
     try:
-        loop = asyncio.get_running_loop()
-        while True:
-            if pauses.paused:
-                # A person is deciding: wait for the batch or the card, untimed
-                # unless the run's approval rule bounds how long it stays open.
-                card_until = (
-                    None if card_seconds is None else pauses.opened_at + card_seconds
-                )
-                resumed = asyncio.ensure_future(pauses.resumed.wait())
-                try:
-                    await asyncio.wait(
-                        (worker, resumed),
-                        timeout=(
-                            None
-                            if card_until is None
-                            else max(0.0, card_until - loop.time())
-                        ),
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                finally:
-                    resumed.cancel()
-                if (
-                    pauses.paused
-                    and not worker.done()
-                    and card_until is not None
-                    and loop.time() >= card_until
-                ):
-                    break
-            remaining = max(0.0, deadline() - loop.time())
-            # Wake when a card opens, so its own bound applies from then.
-            opened = asyncio.ensure_future(pauses.opened.wait())
-            try:
-                await asyncio.wait(
-                    (worker, opened),
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            finally:
-                opened.cancel()
-            done = {worker} if worker.done() else set()
-            # A card opened or closed meanwhile moves the deadline; wait again.
-            if done or (not pauses.paused and deadline() <= loop.time()):
-                break
+        done = await _done_before(
+            deadline, session.approval_pauses, worker, card_seconds=card_seconds
+        )
     except asyncio.CancelledError:
         worker.cancel(ToolBatchInterruption.CANCELLED.value)
         outcome = await _recover_tool_batch(

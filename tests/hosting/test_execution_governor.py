@@ -646,3 +646,20 @@ async def test_child_permits_inherit_live_workload_during_drain_and_not_after_re
     with pytest.raises(AdmissionClosedError):
         await pending
     await other.close(deadline=_deadline())
+
+
+async def test_an_open_approval_card_moves_the_runs_deadline_while_it_is_open():
+    coordinator = RunAdmissionCoordinator()
+    async with await coordinator.admit_execution(
+        WorkloadClass.JOB, "run-1", absolute_deadline=_deadline()
+    ) as lease:
+        before = coordinator.current_deadline()
+        assert before is not None
+        lease.approval_pauses.enter()
+        await asyncio.sleep(0.01)
+        # A sub-run started now gets what is left of the run, not a past deadline.
+        during = coordinator.current_deadline()
+        assert during is not None and during > before
+        lease.approval_pauses.leave()
+        after = coordinator.current_deadline()
+        assert after is not None and after >= during

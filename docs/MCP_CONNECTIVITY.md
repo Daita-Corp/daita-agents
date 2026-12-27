@@ -405,7 +405,7 @@ and their sub-runs; anything unmarked must stay exactly the same. A call with a
 secret-named argument, or one too large to show in full, always asks. The agent is
 told the values you kept fixed, so that it can match them. `/permissions` lists and
 revokes them (see [Writes without asking](RELATIONAL_WRITES.md#writes-without-asking)).
-A sub-run or one-shot run cannot ask, so any other call there is refused at once with
+A one-shot run or a routine's sub-run cannot ask, so any other call there is refused at once with
 `approval_unavailable`. The public typed
 admission API is a local operator control and must not be delegated to
 model-written content.

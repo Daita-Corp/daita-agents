@@ -1200,14 +1200,16 @@ SourceSetupScreen #onboard-error.-error {
 }
 
 #approval-inline-title {
-    height: 1;
+    width: 100%;
+    height: auto;
+    max-height: 2;
     color: $warning;
     text-style: bold;
 }
 
 #approval-inline-document {
     height: auto;
-    max-height: 12;
+    max-height: 11;
     padding: 0 1;
     color: $foreground;
 }

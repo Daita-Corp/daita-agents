@@ -1313,7 +1313,7 @@ async def test_only_a_rule_that_asks_stops_its_clock_for_an_approval():
         session = SimpleNamespace(
             run=SimpleNamespace(approval_rule=rule),
             approval_pauses=ApprovalPauses(),
-            admission_lease=None,
+            main_pauses=None,
         )
         with RunSession.approval_wait(session):  # type: ignore[arg-type]
             paused = session.approval_pauses.paused
@@ -1429,7 +1429,6 @@ async def test_an_answered_card_gives_a_step_its_time_back_and_an_open_one_does_
     session = SimpleNamespace(
         approval_pauses=pauses,
         deadline=asyncio.get_running_loop().time() + 3_600,
-        evidence=SimpleNamespace(approval_unanswered=False),
     )
     bounds = _StepBounds(
         session, asyncio.get_running_loop().time(), 3_600, idle=10.0  # type: ignore[arg-type]
@@ -1444,5 +1443,5 @@ async def test_an_answered_card_gives_a_step_its_time_back_and_an_open_one_does_
 
     assert bounds.deadline() == pytest.approx(before + pauses.closed_seconds())
     assert bounds.batch_stop_reason() == "wall_time_exhausted"
-    session.evidence.approval_unanswered = True
+    pauses.unanswered = True
     assert bounds.batch_stop_reason() == "approval_unanswered"

@@ -284,20 +284,25 @@ External native data effects and admitted external actions declare an
 it. Every effect asks a person at the time through the agent's
 `ApprovalHandler`, as the run's `ApprovalRule` in `run_modes.MODE_POLICIES`
 says (`RunInput.approval_rule`; job and routine sub-runs have their own).
-Chat, job and routine runs ask, and the run's clock stops while a card is open.
-Job and routine rules bound an open card to 10 minutes from when it opens;
-unanswered by then, the run ends as `approval_unanswered`, holding the job as
-Needs you or failing the occurrence. A routine's rule also ends the run when
+Chat, job, job sub-run and routine runs ask, and the run's clock stops while a card
+is open (`ApprovalPauses`, shared with the admission lease). A job sub-run also
+enters its main run's pauses, so both clocks stop while other sub-runs keep theirs.
+The routine rule bounds an open card to 10 minutes from when it opens; other cards
+wait until the host closes them (`DEFAULT_EXPIRY`, 24 hours). A job or routine run
+whose card closes unanswered, or whose sub-run's card does, ends as
+`approval_unanswered`, holding the job as Needs you or failing the occurrence. A routine's rule also ends the run when
 the person denies the card (`approval_denied`), so the occurrence fails; other
-runs continue with the denial. One-shot runs, sub-runs, and any run with no
+runs continue with the denial. One-shot runs, routine sub-runs, and any run with no
 handler refuse the effect at once with `approval_unavailable` and the rule's
 refusal text, and open no card; where the rule says a refusal ends the run (job
 main runs and routines), the job waits as Needs you and the occurrence fails.
 Invariant 5 allows narrow grants. A domain describes what a grant must cover in
 `SideEffectPlan.grant_facts`, or leaves it unset so the effect always asks;
 `data_write` and MCP actions set it. A routine's main run uses that routine's grants,
-and a chat run, job or job sub-run those of its conversation; a sub-run needs no card
-for what they cover (see [Jobs and routines](jobs-and-routines.md)). A capability declares no unattended eligibility, and scheduled and job runs may use every capability
+and a chat run, job or job sub-run those of its conversation (see
+[Jobs and routines](jobs-and-routines.md)). When a person always allows one card, the
+runtime also approves the conversation's other open cards the new grant covers; each
+still repeats its checks, and reserving its receipt checks the grant again. A capability declares no unattended eligibility, and scheduled and job runs may use every capability
 except the exclusion list in `hosting/embedded.py` (routine and job management;
 local computer files are outside their scope). Older run scopes and receipts may
 still record a grant from an earlier release; they are decoded as history and

@@ -223,6 +223,7 @@ from ..loop.models import (
     Transcript,
 )
 from ..loop.session import (
+    ApprovalPauses,
     RunCancellationToken,
     RunSession,
     RunSessionEvidence,
@@ -2234,7 +2235,9 @@ class EmbeddedAgent:
             deadline = asyncio.get_running_loop().time() + run_seconds
 
             async def execute(
-                lease: AdmissionLease | None, until: float
+                lease: AdmissionLease | None,
+                until: float,
+                main_pauses: ApprovalPauses | None = None,
             ) -> LoopExit | None:
                 assert loop is not None
                 session = RunSession(
@@ -2247,6 +2250,7 @@ class EmbeddedAgent:
                     options=options,
                     admission_lease=lease,
                     predecessor=predecessor,
+                    main_pauses=main_pauses,
                 )
                 prepared = await loop.prepare(session)
                 try:
@@ -2258,9 +2262,13 @@ class EmbeddedAgent:
 
             if not main:
                 # A sub-run runs inside its main run's admission and deadline.
-                parent = admission_coordinator.current_deadline()
+                parent = admission_coordinator.current_lease()
+                if parent is None:
+                    return await execute(None, deadline)
                 return await execute(
-                    None, deadline if parent is None else min(deadline, parent)
+                    None,
+                    min(deadline, parent.absolute_deadline),
+                    parent.approval_pauses,
                 )
             try:
                 # Waiting for a slot is bounded but does not use the run's time.

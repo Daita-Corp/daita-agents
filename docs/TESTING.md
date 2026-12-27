@@ -361,7 +361,9 @@ The background-job cases (`tests/live/jobs/test_jobs.py`) show a real model
 finishing a two-part job through `checklist_write` and `delegate`, a job that
 resumes after a restart, a job that asks with `ask_user` and uses the answer,
 a job that performs one approved write against the real `postgres-large`
-fixture, and a job whose sub-runs write there after one "always allow" in the chat. The two-part cases check the real table totals. One more case caps the
+fixture, a job whose sub-run asks for its own writes, is left with half of them
+done, and is finished without repeating any, and a job whose sub-runs write there
+after one "always allow" in the chat. The two-part cases check the real table totals. One more case caps the
 model's output (`DAITA_LIVE_JOBS_TINY_OUTPUT_TOKENS`, default 200, with OpenAI
 reasoning off) so the first reply is cut off, usually inside a tool call, and
 checks the run ends as `output_limit` and the job continues in a new run instead

@@ -1058,8 +1058,8 @@ class Agent:
         """Admit exact locally classified tools; actions default to per-call approval.
 
         Remote metadata never supplies authority. Every action asks a person
-        at the time; runs that cannot ask (one-shot runs, sub-runs, runs with no
-        approval handler) refuse it.
+        at the time; runs that cannot ask (one-shot runs, a routine's sub-runs,
+        runs with no approval handler) refuse it.
         """
         return await self._embedded.attach_mcp_server(
             endpoint=endpoint,

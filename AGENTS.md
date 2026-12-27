@@ -81,19 +81,18 @@ Runs come from two places:
   `Agent.run` without an approval handler, an `unattended` host run) is
   one-shot: it refuses approvals at once.
 - **Machine runs**: routine occurrences, job runs and job sub-runs. Each builds
-  its `ExecutionScope` when the run starts. A job's main run and a routine
-  occurrence ask the person for approval and their clock stops while the card
-  is open. A card nobody answers within 10 minutes holds the job as Needs
-  you; a routine write denied or left unanswered fails the occurrence. A
-  routine asks only before external writes and refuses local saves that would
-  need a card, without failing.
-  Sub-runs refuse effects at once, since a card would hold the run that
-  delegated them, except what a job's conversation already allows.
+  its `ExecutionScope` when the run starts. A job's main run, its sub-runs and a
+  routine occurrence ask the person for approval and their clock stops while the
+  card is open; a sub-run's card stops its main run's clock too. A job's card
+  waits until the host's limit on open cards (24 hours), then holds the job as
+  Needs you; a routine write denied, or left unanswered for 10 minutes, fails the
+  occurrence. A routine asks only before external writes and refuses local saves
+  that would need a card, without failing. Its sub-runs refuse effects at once.
 
 A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
 it asks, how long a card may stay open, whether a refusal ends the run, and
-the refusal text), plus the rule for a job's sub-runs; `RunInput.approval_rule`
+the refusal text), plus the rules for job and routine sub-runs; `RunInput.approval_rule`
 picks the one that applies.
 
 ## System map
@@ -603,9 +602,9 @@ what protects the user in its place.
   it touches; for an MCP action, the admitted tool mapping. If something
   drifted, the effect fails rather than adapting.
 - **Foreground run / machine run**: a run a person started, versus a machine
-  run: a routine occurrence, job run or sub-run. A job's main run and a
-  routine occurrence ask a person for approval; sub-runs refuse effects at
-  once, unless a job's conversation already allows them.
+  run: a routine occurrence, job run or sub-run. A job, its sub-runs and a
+  routine occurrence ask a person for approval; a routine's sub-runs refuse
+  effects at once.
 - **Frozen**: fixed when a run starts, or when a person confirmed a routine, and
   unchanged afterwards.
 - **Receipt**: the durable record reserved before an external effect and

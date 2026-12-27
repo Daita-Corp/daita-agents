@@ -14,7 +14,7 @@ from typing import Self
 from uuid import uuid4
 
 from .._json import FrozenJsonObject
-from ..loop.session import RunCancellationToken
+from ..loop.session import ApprovalPauses, RunCancellationToken
 from ..observation import AgentEvent, AgentEventKind, AgentObserver, _emit_safely
 
 
@@ -147,9 +147,10 @@ class AdmissionLease:
         "_owner_task",
         "_state",
         "_context_token",
-        "absolute_deadline",
+        "_deadline",
         "acquired_at",
         "acquisition_sequence",
+        "approval_pauses",
         "cancellation",
         "conversation_id",
         "identity",
@@ -180,8 +181,14 @@ class AdmissionLease:
         self.conversation_id = conversation_id
         self.acquisition_sequence = acquisition_sequence
         self.acquired_at = acquired_at
-        self.absolute_deadline = absolute_deadline
+        self._deadline = absolute_deadline
+        self.approval_pauses = ApprovalPauses()
         self.cancellation = RunCancellationToken()
+
+    @property
+    def absolute_deadline(self) -> float:
+        """The run's deadline, moved back by time spent on approval cards."""
+        return self._deadline + self.approval_pauses.seconds()
 
     @property
     def state(self) -> AdmissionLeaseState:
@@ -435,14 +442,17 @@ class RunAdmissionCoordinator:
 
         return frozenset(self._active_conversations)
 
+    def current_lease(self) -> AdmissionLease | None:
+        """The live lease this task runs under; it grants no authority."""
+        lease = self._admitted_context.get()
+        if lease is None or self._active.get(lease.lease_id) is not lease:
+            return None
+        return lease
+
     def current_deadline(self) -> float | None:
         """Read a live inherited scheduling deadline; it grants no authority."""
-        lease = self._admitted_context.get()
-        return (
-            lease.absolute_deadline
-            if lease is not None and self._active.get(lease.lease_id) is lease
-            else None
-        )
+        lease = self.current_lease()
+        return None if lease is None else lease.absolute_deadline
 
     def diagnostics(self) -> CoordinatorDiagnostics:
         return CoordinatorDiagnostics(

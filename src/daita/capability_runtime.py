@@ -124,6 +124,7 @@ from .grants import (
     ConversationPermissions,
     Grant,
     always_allow_offer,
+    covering,
     why_asked,
 )
 from .llm.errors import (
@@ -869,6 +870,11 @@ class CapabilityRuntime:
         self._search_cursor_key = secrets.token_bytes(32)
         self._domains = owners
         self._approval_handler = approval_handler
+        # Open cards by conversation: what each asks for, and a future set to the
+        # permission's digest once a person allows it on another card.
+        self._open_cards: dict[
+            str, list[tuple[Mapping[str, object], asyncio.Future[str]]]
+        ] = {}
         self._admission_coordinator = admission_coordinator
         self._effect_coordinator = effect_coordinator
         self._local_effect_lock = asyncio.Lock()
@@ -2940,11 +2946,7 @@ class CapabilityRuntime:
             held = routine.grants
         elif conversation is not None:
             held = conversation.grants
-        grant_digest = (
-            None
-            if facts is None
-            else next((item.digest for item in held if item.covers(facts)), None)
-        )
+        grant_digest = None if facts is None else covering(held, facts)
         if plan.approval_required and grant_digest is None:
             rule = run.approval_rule
             local_refusal = (
@@ -3019,7 +3021,12 @@ class CapabilityRuntime:
             )
             try:
                 with nullcontext() if session is None else session.approval_wait():
-                    decision = await self._approval_handler(request)
+                    if facts is None or conversation is None:
+                        decision = await self._approval_handler(request)
+                    else:
+                        decision, grant_digest = await self._answer_or_grant(
+                            request, conversation.conversation_id, facts
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -3139,6 +3146,7 @@ class CapabilityRuntime:
                         grant_facts=grant_facts,
                         sensitivity=sensitivity,
                     )
+                    await self._settle_covered_cards(run, conversation.conversation_id)
                 else:
                     assert routine is not None
                     # If the routine changed meanwhile nothing is saved, and
@@ -3174,6 +3182,50 @@ class CapabilityRuntime:
             session=session,
             dispatch=dispatch,
         )
+
+    async def _answer_or_grant(
+        self,
+        request: ApprovalRequest,
+        conversation_id: str,
+        facts: Mapping[str, object],
+    ) -> tuple[ApprovalDecision | AlwaysAllow | SecretApproval, str | None]:
+        """The person's answer, or the digest of a permission that now covers it."""
+
+        assert self._approval_handler is not None
+        granted: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        card = (facts, granted)
+        cards = self._open_cards.setdefault(conversation_id, [])
+        cards.append(card)
+        answer = asyncio.ensure_future(self._approval_handler(request))
+        try:
+            await asyncio.wait((answer, granted), return_when=asyncio.FIRST_COMPLETED)
+            if answer.done():
+                return answer.result(), None
+            return ApprovalDecision.APPROVE, granted.result()
+        finally:
+            cards.remove(card)
+            if not cards:
+                self._open_cards.pop(conversation_id, None)
+            if not answer.done():
+                # Closes the card wherever it is shown.
+                answer.cancel()
+                await asyncio.wait((answer,))
+
+    async def _settle_covered_cards(self, run: RunInput, conversation_id: str) -> None:
+        """Let through the open cards that the conversation's permissions now cover.
+
+        Reserving each receipt checks the permission again.
+        """
+
+        cards = self._open_cards.get(conversation_id)
+        if not cards:
+            return
+        assert self._effect_receipts is not None
+        held = await self._effect_receipts.run_permissions(run)
+        for facts, granted in tuple(cards):
+            digest = None if held is None else covering(held.grants, facts)
+            if digest is not None and not granted.done():
+                granted.set_result(digest)
 
     async def _routine_with_grants(self, run: RunInput) -> ScheduledRoutine | None:
         """The routine whose grants this run may use, at the revision it runs.

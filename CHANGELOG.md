@@ -25,6 +25,13 @@ upgraded home; it says the home is newer and leaves it unchanged.
   permissions` and `daita conversations revoke`, and
   `Agent.conversation_permissions` and `Agent.revoke_conversation_permission`.
   The agent cannot give itself a permission. Routines still use only their own.
+- **A job's sub-runs can ask for approval.** Their card names the job and the
+  sub-run's goal. While it is open, the time limits of the sub-run and the job stop
+  and the job's other sub-runs keep working. Before, such a write was refused and the
+  job had to do it itself. "Always allow" also lets through the other cards waiting in
+  that conversation that it covers. A routine's sub-runs still cannot ask.
+- **A job's approval card waits up to a day** instead of 10 minutes; then the job goes
+  to *Needs you*. A routine's card still waits 10 minutes.
 - **Lists you choose one item from work from the keyboard.** The first entry starts
   highlighted, the arrow keys move from the filter box, and Enter chooses. Before,
   Enter did nothing until you moved into the list and highlighted an entry.
