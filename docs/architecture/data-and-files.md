@@ -542,7 +542,10 @@ not-null key the statement does not assign and, for an `INSERT`, lists; without 
 level is `count`. `xmax = 0` tells inserts from updates, and only on an `INSERT`: on a
 plain `UPDATE` it means nothing. A statement varies when the function lookup finds a
 non-immutable function or the parser finds a SQL time keyword; its sample then shows new
-values as computed, since the runtime rechecks the whole preflight after approval. Receipt reservation and
+values as computed, since the runtime rechecks the whole preflight after approval. An
+updated row's sample carries `key`, the old values of the key `shown_row_key` picks for
+both sources; with none it can show, the preview warns `updated_rows_not_identified`.
+Receipt reservation and
 finalization stay in `CapabilityRuntime`; an uncertain commit stays uncertain, and
 nothing is retried or replayed.
 

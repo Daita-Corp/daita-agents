@@ -103,6 +103,12 @@ CREATE TABLE shop.keyless (id bigint, name text);
 INSERT INTO shop.keyless VALUES (1, 'a'), (2, 'b'), (3, 'c');
 CREATE TABLE shop.skus (id bigint PRIMARY KEY, sku text UNIQUE NOT NULL, name text);
 INSERT INTO shop.skus VALUES (1, 's1', 'a'), (2, 's2', 'b');
+CREATE TABLE shop.lines (
+    region varchar(8), "Line No" bigint, name text, PRIMARY KEY (region, "Line No")
+);
+INSERT INTO shop.lines VALUES ('eu', 1, 'a'), ('eu', 2, 'b');
+CREATE TABLE shop.sessions (token varchar(64) PRIMARY KEY, name text);
+INSERT INTO shop.sessions VALUES ('t-1', 'a');
 CREATE TABLE shop.generated (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text
 );
@@ -160,6 +166,11 @@ _MYSQL_SEED = (
     "CREATE TABLE shop.skus (id BIGINT PRIMARY KEY, sku VARCHAR(64) UNIQUE NOT NULL, "
     "name TEXT)",
     "INSERT INTO shop.skus VALUES (1, 's1', 'a'), (2, 's2', 'b')",
+    "CREATE TABLE shop.`lines` (region VARCHAR(8), `Line No` BIGINT, name TEXT, "
+    "PRIMARY KEY (region, `Line No`))",
+    "INSERT INTO shop.`lines` VALUES ('eu', 1, 'a'), ('eu', 2, 'b')",
+    "CREATE TABLE shop.sessions (token VARCHAR(64) PRIMARY KEY, name TEXT)",
+    "INSERT INTO shop.sessions VALUES ('t-1', 'a')",
     "CREATE TABLE shop.`generated` (id BIGINT AUTO_INCREMENT PRIMARY KEY, name TEXT)",
     "CREATE TABLE shop.parents (id BIGINT PRIMARY KEY)",
     "INSERT INTO shop.parents VALUES (1), (2)",
@@ -178,6 +189,8 @@ _INSERTS = {
     "shop.skus": ("id", "sku", "name"),
     "shop.generated": ("name",),
     "shop.nullable": ("code", "name"),
+    "shop.lines": ("region", "Line No", "name"),
+    "shop.sessions": ("name",),
 }
 _UPDATES = {
     "shop.items": _ITEM_UPDATES,
@@ -484,6 +497,8 @@ async def _agent(
             "shop.stamped",
             "shop.keyless",
             "shop.skus",
+            "shop.lines",
+            "shop.sessions",
             "shop.generated",
         )
     return writes
@@ -1024,6 +1039,52 @@ async def test_the_card_says_how_far_the_write_is_verified_and_it_commits(
     preview = cast(Mapping[str, Any], approval.arguments["preview"])
     assert preview["verification"] == level
     assert await admin.fetchval(check) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "keys", "mysql"),
+    (
+        ("UPDATE shop.items SET name = 'z' WHERE id = 2", [{"id": "2"}], None),
+        (
+            "UPDATE shop.lines AS l SET name = 'z' WHERE region = 'eu'",
+            [{"region": "eu", "Line No": "1"}, {"region": "eu", "Line No": "2"}],
+            ("UPDATE shop.`lines` AS l SET name = 'z' WHERE region = 'eu'",),
+        ),
+        # Every key changes, so the row is named by what it is before the write.
+        (
+            "UPDATE shop.skus SET id = 9, sku = 's9' WHERE id = 1",
+            [{"id": "1"}],
+            None,
+        ),
+        (
+            "INSERT INTO shop.items (id, name) VALUES (1, 'z'), (30, 'z') "
+            "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
+            [{"id": "1"}],
+            (
+                "INSERT INTO shop.items (id, name) VALUES (1, 'z'), (30, 'z') "
+                "ON DUPLICATE KEY UPDATE name = VALUES(name)",
+            ),
+        ),
+        ("UPDATE shop.keyless SET name = 'z' WHERE id = 1", [None], None),
+        # A key named like a credential stays off the card, which can be approved.
+        ("UPDATE shop.sessions SET name = 'z' WHERE name = 'a'", [None], None),
+    ),
+)
+async def test_the_card_names_each_updated_row_and_the_write_commits(
+    writes: _Writes, sql: str, keys: list[object], mysql: object
+) -> None:
+    (sql,) = _spoken_case(writes.engine, (sql,), mysql)
+    data = _data(await writes.call(sql))
+    assert data["outcome"] == "committed"
+    (approval,) = writes.approvals
+    preview = cast(Mapping[str, Any], approval.arguments["preview"])
+    shown = [
+        None if "key" not in item else {k: str(v) for k, v in item["key"].items()}
+        for item in preview["samples"]
+        if item["action"] == "update"
+    ]
+    assert shown == keys
+    assert ("updated_rows_not_identified" in preview["warnings"]) is (None in keys)
 
 
 async def test_a_mysql_upsert_may_name_its_incoming_rows(

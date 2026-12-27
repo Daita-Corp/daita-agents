@@ -168,7 +168,11 @@ Above the scope's `max_rows`, preview refuses. A statement that changes nothing 
 be applied.
 
 The card shows the exact SQL, the counts, up to five sample rows, the columns changed,
-its warnings and how far Daita can verify:
+its warnings and how far Daita can verify. Each updated row in the sample, including
+one an upsert updates, is named by its `key`: a primary key or unique not-null key, with
+its values before the write. A key with a column named like a credential (`token`,
+`secret`) is not shown. When a table has no key Daita can show, the card says it cannot
+tell you which rows are updated; the write can still be approved.
 
 | Verification | Meaning | When |
 | --- | --- | --- |

@@ -3,17 +3,34 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
+from daita.catalog.models import ResourceKind, catalog_resource_id
 from daita.domains.data.sql.analysis import parsed_analysis
-from daita.domains.data.sql.contracts import SqlValidationIssue, WriteFacts
+from daita.domains.data.sql.contracts import (
+    SqlValidationIssue,
+    WriteFacts,
+    WritePreview,
+)
+from daita.security import EnvironmentSecretProvider
 from daita.sources.dialects.mysql import MYSQL
+from daita.sources.models import SourceRegistration
+from daita.sources.types.mysql import mysql_write as native
 from daita.sources.types.mysql.mysql_write_sql import (
     MySQLStatement,
     derived_scan,
     describe_write,
     server_affected_rows,
+)
+from daita.storage.sqlite_records import (
+    RelationalWriteScope,
+    SourceReadScope,
+    relational_write_authorization_fingerprint,
 )
 from daita.tui.projection import approval_summary
 
@@ -192,3 +209,212 @@ def test_the_card_warns_when_the_account_cannot_see_triggers_or_cascades() -> No
         }
     )
     assert unseen.count("WARNING") >= plain.count("WARNING") + 2
+
+
+_COLUMNS = ("region", "number", "token", "status")
+
+
+class _Server:
+    """A connection that answers the preview's queries for one ``shop.orders``."""
+
+    def __init__(
+        self,
+        keys: Sequence[tuple[str, ...]],
+        rows: Sequence[tuple[object, ...]],
+        nullable: frozenset[str],
+    ) -> None:
+        self.answers: dict[str, Sequence[tuple[object, ...]]] = {
+            "write_table": [("BASE TABLE", "InnoDB")],
+            "write_columns": [
+                (name, "text", "YES" if name in nullable else "NO", None, "")
+                for name in _COLUMNS
+            ],
+            "write_indexes": [
+                (f"key_{index}", 0, column, None)
+                for index, key in enumerate(keys)
+                for column in key
+            ],
+            "write_grants": [
+                ("table", privilege, None)
+                for privilege in ("SELECT", "INSERT", "UPDATE")
+            ],
+            "write_scan": rows,
+        }
+
+    async def cursor(self, *_kind: object) -> _Cursor:
+        return _Cursor(self)
+
+    def close(self) -> None: ...
+
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+
+class _Cursor:
+    description = True
+
+    def __init__(self, server: _Server) -> None:
+        self.answers = server.answers
+        self.pending: list[tuple[object, ...]] = []
+
+    async def execute(self, sql: str, *_parameters: object) -> None:
+        self.pending = [
+            row
+            for marker, rows in self.answers.items()
+            if f"daita:mysql.{marker} " in sql
+            for row in rows
+        ]
+
+    async def fetchall(self) -> list[tuple[object, ...]]:
+        return self.pending
+
+    async def fetchmany(self, _size: int) -> list[tuple[object, ...]]:
+        rows, self.pending = self.pending, []
+        return rows
+
+    async def close(self) -> None: ...
+
+
+class _Store:
+    def __init__(self, source: SourceRegistration, scope: RelationalWriteScope) -> None:
+        self.source, self.scope = source, scope
+
+    async def load_source(self, *_ids: str) -> SourceRegistration:
+        return self.source
+
+    async def list_relational_write_scopes(
+        self, *_ids: str
+    ) -> tuple[RelationalWriteScope, ...]:
+        return (self.scope,)
+
+    async def load_source_read_scope(self, *_ids: str) -> SourceReadScope:
+        return SourceReadScope.allow_all(agent_id="agent", source_id=self.source.id)
+
+
+async def _preview(
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+    keys: Sequence[tuple[str, ...]],
+    rows: Sequence[tuple[object, ...]],
+    nullable: frozenset[str] = frozenset(),
+) -> WritePreview:
+    pytest.importorskip("aiomysql")
+    source = SourceRegistration.build(
+        agent_id="agent",
+        adapter_id="mysql",
+        native_identity="mysql:test",
+        display_name="Shop",
+        configuration={"schemas": ("shop",)},
+        attached_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    scope = RelationalWriteScope(
+        agent_id="agent",
+        source_id=source.id,
+        resource_id=catalog_resource_id(source.id, ResourceKind.TABLE, "shop.orders"),
+        table="shop.orders",
+        allowed_operations=("insert", "update"),
+        allowed_insert_columns=_COLUMNS,
+        allowed_update_columns=("region", "number", "status"),
+        max_rows=10,
+        authorization_fingerprint="sha256:" + "0" * 64,
+    )
+    scope = replace(
+        scope,
+        authorization_fingerprint=relational_write_authorization_fingerprint(
+            source=source, scope=scope
+        ),
+    )
+
+    async def connect(*_arguments: object, **_options: object) -> _Server:
+        return _Server(keys, rows, nullable)
+
+    monkeypatch.setattr(native, "connect", connect)
+    store: Any = _Store(source, scope)
+    backend = native.MySQLWriteBackend(store, EnvironmentSecretProvider())
+    facts = backend.describe(sql, source_id=source.id, schemas=("shop",))
+    assert isinstance(facts, WriteFacts), facts
+    return await backend.preview(agent_id="agent", source_id=source.id, facts=facts)
+
+
+_ROW = ("eu", 7, "t-1", "new")
+_SET_STATUS = "UPDATE orders SET status = 'active' WHERE number = 7"
+
+
+@pytest.mark.parametrize(
+    ("sql", "keys", "after", "expected"),
+    (
+        (
+            _SET_STATUS,
+            [("region", "number")],
+            ("active",),
+            {"region": "eu", "number": 7},
+        ),
+        # The key as it is now, even when every key is being changed.
+        (
+            "UPDATE orders SET number = 8 WHERE number = 7",
+            [("region", "number")],
+            (8,),
+            {"region": "eu", "number": 7},
+        ),
+        # A key named like a credential is passed over for one that can be shown.
+        (_SET_STATUS, [("token",), ("number",)], ("active",), {"number": 7}),
+    ),
+)
+async def test_an_updated_row_is_named_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+    keys: list[tuple[str, ...]],
+    after: tuple[object, ...],
+    expected: Mapping[str, object],
+) -> None:
+    preview = await _preview(monkeypatch, sql, keys, [(*_ROW, *after)])
+    (sample,) = preview.samples
+    assert sample["key"] == expected
+    assert "updated_rows_not_identified" not in preview.warnings
+
+
+async def test_an_upsert_names_only_the_row_it_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    incoming = ("active",)
+    preview = await _preview(
+        monkeypatch,
+        "INSERT INTO orders (region, number, token, status) VALUES "
+        "('eu', 7, 'x', 'active'), ('us', 9, 'x', 'active') "
+        "ON DUPLICATE KEY UPDATE status = VALUES(status)",
+        [("region", "number")],
+        [
+            (0, 1, "eu", 7, "x", "active", *_ROW, *incoming),
+            (1, 0, "us", 9, "x", "active", None, None, None, None, *incoming),
+        ],
+    )
+    updated, inserted = preview.samples
+    assert updated["key"] == {"region": "eu", "number": 7}
+    assert inserted["action"] == "insert" and "key" not in inserted
+
+
+@pytest.mark.parametrize(
+    ("keys", "nullable"),
+    (
+        ([], frozenset()),
+        ([("token",)], frozenset()),
+        # Several rows can hold NULL in a nullable unique key.
+        ([("number",)], frozenset({"number"})),
+    ),
+)
+async def test_an_update_no_key_can_name_still_previews_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    keys: list[tuple[str, ...]],
+    nullable: frozenset[str],
+) -> None:
+    preview = await _preview(
+        monkeypatch, _SET_STATUS, keys, [(*_ROW, "active")], nullable
+    )
+    assert preview.affected_rows == 1
+    assert "t-1" not in json.dumps(preview.samples)
+    assert "updated_rows_not_identified" in preview.warnings
+    unnamed = _card({"triggers": [], "cascades": [], "warnings": preview.warnings})
+    others = [w for w in preview.warnings if w != "updated_rows_not_identified"]
+    named = _card({"triggers": [], "cascades": [], "warnings": others})
+    assert unnamed.count("WARNING") == named.count("WARNING") + 1

@@ -57,6 +57,12 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.
+- **The approval card for a database update says which rows will change.** It showed
+  only the changed columns, so approving `UPDATE companies SET status = $1 WHERE id = $2`
+  did not tell you which company it was. Each sampled row that an update or upsert
+  changes now shows its primary key or another unique key, in PostgreSQL and MySQL, and
+  `mode=preview` shows the agent the same. If the table has no such key, or its key
+  column is named like a credential, the card says it cannot identify the rows.
 - **Writing to a database no longer fails on models that limit array sizes.** On
   Bedrock's `us.amazon.ergo-1.0` every run that loaded `data_write` failed with
   `invalid_request` before the approval card, because the tool declared a maximum of

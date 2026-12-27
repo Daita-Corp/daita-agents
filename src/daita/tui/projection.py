@@ -1075,10 +1075,14 @@ def approval_summary(arguments_text: str, capability_id: str) -> str:
             + (
                 "the rows the statement touched with these rows."
                 if preview.get("verification") == "rows"
-                else "only the number of rows the statement touched: "
-                "this statement has no row key Daita can check."
+                else "only the number of rows the statement touched, not which rows."
             )
         )
+        if "updated_rows_not_identified" in warnings:
+            lines.append(
+                "WARNING: this table has no key Daita can show, so the sample cannot "
+                "say which rows are updated."
+            )
         if "where_matches_every_row" in warnings:
             lines.append("WARNING: this statement touches every row in the table.")
         if "values_can_change" in warnings:

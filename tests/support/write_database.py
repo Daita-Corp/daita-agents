@@ -249,7 +249,7 @@ class Connection:
                     continue
                 if alias.startswith(("__daita_value_", "__daita_after_")):
                     record[alias] = row[column.name]
-                elif alias.startswith("__daita_before_"):
+                elif alias.startswith(("__daita_before_", "__daita_shown_key_")):
                     record[alias] = None if existing is None else existing[column.name]
             yield record
 

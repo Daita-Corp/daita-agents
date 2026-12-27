@@ -32,6 +32,7 @@ from ....domains.data.sql import (
     WriteFacts,
     WritePreview,
     denied_relations,
+    shown_row_key,
     write_permission_issue,
 )
 from ....security import SecretProvider, default_secret_provider
@@ -728,10 +729,13 @@ class PostgreSQLWriteBackend:
             _admit_guardrails(live, facts)
             text, key = verified_statement(statement.canonical_sql, live.keys)
             await self._confirm_target(connection, facts, text)
+            shown_key = shown_row_key(live.keys, facts)
             scan_sql, _lock_sql = derived_select(
-                statement.canonical_sql, live.column_types, key
+                statement.canonical_sql, live.column_types, key, shown_key
             )
-            scan = await self._scan(connection, facts, scan_sql, scope.max_rows, varies)
+            scan = await self._scan(
+                connection, facts, scan_sql, scope.max_rows, varies, shown_key
+            )
             result = _preview(
                 agent_id, source_id, facts, scope, live, scan, key, varies
             )
@@ -762,6 +766,7 @@ class PostgreSQLWriteBackend:
         scan_sql: str,
         max_rows: int,
         varies: bool,
+        shown_key: tuple[str, ...],
     ) -> _Scan:
         """Stream the derived rows: count each target once and digest what it found.
 
@@ -808,7 +813,7 @@ class PostgreSQLWriteBackend:
             if action != "skip":
                 effect += _row_digest(_record_value(record, "__daita_key"), action)
                 if len(samples) < _MAX_SAMPLE_ROWS:
-                    samples.append(_sample(record, facts, action, varies))
+                    samples.append(_sample(record, facts, action, varies, shown_key))
             if target is None:
                 digest += _row_digest(None, version, action, bound)
             else:
@@ -906,8 +911,9 @@ class PostgreSQLWriteBackend:
             _admit_guardrails(live, facts)
             text, key = verified_statement(written.canonical_sql, live.keys)
             await self._confirm_target(connection, facts, text)
+            shown_key = shown_row_key(live.keys, facts)
             scan_sql, lock_sql = derived_select(
-                written.canonical_sql, live.column_types, key
+                written.canonical_sql, live.column_types, key, shown_key
             )
             if lock_sql is not None:
                 statement = await connection.prepare(
@@ -918,7 +924,9 @@ class PostgreSQLWriteBackend:
                     *_bound_parameters(statement, written.parameters),
                     timeout=self._statement_timeout_seconds,
                 )
-            scan = await self._scan(connection, facts, scan_sql, scope.max_rows, varies)
+            scan = await self._scan(
+                connection, facts, scan_sql, scope.max_rows, varies, shown_key
+            )
             locked = _preview(
                 agent_id, source_id, facts, scope, live, scan, key, varies
             )
@@ -1154,7 +1162,11 @@ def _bound_value(value: object, type_name: str) -> object:
 
 
 def _sample(
-    record: Any, facts: WriteFacts, action: str, varies: bool
+    record: Any,
+    facts: WriteFacts,
+    action: str,
+    varies: bool,
+    shown_key: tuple[str, ...],
 ) -> Mapping[str, object]:
     """One row for the card, which must read the same when rechecked after approval."""
 
@@ -1171,6 +1183,11 @@ def _sample(
             for index, column in enumerate(facts.insert_columns)
         }
     else:
+        if shown_key:
+            sample["key"] = {
+                column: _record_value(record, f"__daita_shown_key_{index}")
+                for index, column in enumerate(shown_key)
+            }
         sample["before"] = {
             column: _record_value(record, f"__daita_before_{index}")
             for index, column in enumerate(facts.update_columns)
@@ -1224,6 +1241,8 @@ def _preview(
         warnings.append("cascades_not_previewed")
     if scan.samples_omitted:
         warnings.append("oversized_samples_omitted")
+    if scan.counts.get("update") and not shown_row_key(live.keys, facts):
+        warnings.append("updated_rows_not_identified")
     if varies:
         warnings.append("values_can_change")
     if scan.matched_twice:
