@@ -77,7 +77,7 @@ for certain, so no length limit cuts it: what a job's sub-run wrote, totalled fr
 its receipts in `JobOwner.end_delegation` whether it finished, failed, was
 stopped or was interrupted, with writes of unknown outcome on their own line;
 then the names of tools it was refused for want of approval
-(`approval_unavailable`).
+(`approval_unavailable`: a routine's sub-run, or a job with no handler).
 
 ### Background sub-runs
 
@@ -154,11 +154,11 @@ wait that times out leaves the job running to try again. Sub-runs run
 inside their main run's lease and deadline, at most `HostCapacityLimits.
 job_parallelism` (default 2) per agent at once.
 
-A job's main run asks a person for each effect, with its clock stopped while
-the card is open; a card unanswered for the rule's card time (10 minutes,
-counted from when it opens) ends the run as `approval_unanswered` and holds the job as **Needs you**. Sub-runs
-refuse effects at once, since a card would hold their main run's delegate call;
-their summary names the refused tools.
+A job's main run and its sub-runs ask a person for each effect; the card names the
+job and the sub-run's goal. While a sub-run's card is open its own clock and its main
+run's stop (step, total and lease deadline) and other sub-runs keep working. A card
+that closes unanswered, normally after the host's 24 hours, ends the main run as
+`approval_unanswered` once its current step ends, and holds the job as **Needs you**.
 A receipt is reserved only after approval, and a job receipt requires its job
 to be running. An uncertain receipt holds the job as **Needs you** until a
 person resolves it, and resolving the job's last uncertain write lets it
@@ -304,7 +304,7 @@ not send an identical write twice.
 
 A scheduled run may `delegate`. Its sub-runs are `SCHEDULED_ROUTINE` runs with a
 code-owned sub-run instruction, inside the occurrence's deadline and scratchpad
-area, refusing approvals at once as a job's sub-runs do (the routine's sub-run
+area, refusing approvals at once (the routine's sub-run
 rule in `run_modes.MODE_POLICIES`); the main run can ask instead. Their delegation lives only in the
 supervisor's memory; each sub-run's conversation id is
 `routine_subrun_conversation(occurrence_id, delegation_id)`, and settlement

@@ -348,6 +348,34 @@ def _background_request(title: str = "Nightly load") -> ApprovalRequest:
     )
 
 
+@pytest.mark.tui_driven
+async def test_a_long_card_shows_the_job_the_helper_and_its_buttons():
+    # The longest names a job gives its helper's card.
+    request = replace(
+        _background_request(f"{'job ' * 15}(helper: {'goal ' * 11}north)"),
+        arguments=FrozenJsonObject.from_mapping({f"row{n}": "x" for n in range(30)}),
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(80, 24)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await pilot.pause()
+        answer = asyncio.create_task(app.handle_approval(request))
+        await pilot.pause()
+        panel = chat.query_one(ApprovalPanel)
+        title = panel.query_one("#approval-inline-title")
+        assert "north" in "".join(
+            title.render_line(row).text for row in range(title.size.height)
+        )
+        buttons = [item for item in panel.query(Button) if item.region.area]
+        assert buttons
+        for button in buttons:
+            shown, _region = app.screen.get_widget_at(*button.region.offset)
+            assert shown is button
+        answer.cancel()
+        app.exit(0)
+
+
 # Long enough for a background card to take the keyboard of an idle chat.
 _SETTLED = KEYS_AFTER_SECONDS + 0.3
 

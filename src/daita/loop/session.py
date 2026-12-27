@@ -83,7 +83,6 @@ class RunSessionEvidence:
         "analysis_budget_exhausted",
         "approval_refused",
         "approval_denied",
-        "approval_unanswered",
         "run_started_monotonic",
         "programmatic_tool_calls_attempted",
         "_outer_dispatched",
@@ -102,8 +101,6 @@ class RunSessionEvidence:
         self.approval_refused = False
         # Set when a person denied a card and the rule says that ends the run.
         self.approval_denied = False
-        # Set when a card was still open when its bound or the run's ended.
-        self.approval_unanswered = False
         self.run_started_monotonic: float | None = None
         self.programmatic_tool_calls_attempted = 0
         self._outer_dispatched: set[str] = set()
@@ -390,9 +387,13 @@ class _SingleUse:
 
 
 class ApprovalPauses:
-    """Time a person spent on approval cards; it does not use the run's time."""
+    """Time a person spent on approval cards; it does not use the run's time.
 
-    __slots__ = ("_open", "_since", "_total", "opened", "resumed")
+    An admitted run shares these with its lease. Its sub-runs add their own cards
+    to them, so a sub-run's open card stops its main run's clock too.
+    """
+
+    __slots__ = ("_open", "_since", "_total", "opened", "resumed", "unanswered")
 
     def __init__(self) -> None:
         self._open = 0
@@ -401,6 +402,8 @@ class ApprovalPauses:
         self.resumed = asyncio.Event()
         self.resumed.set()
         self.opened = asyncio.Event()
+        # Set when a card closed with no answer.
+        self.unanswered = False
 
     @property
     def paused(self) -> bool:
@@ -426,16 +429,13 @@ class ApprovalPauses:
             self.opened.set()
         self._open += 1
 
-    def leave(self) -> float:
-        """Close one wait; return the paused time once the last one closes."""
+    def leave(self) -> None:
         self._open -= 1
         if self._open:
-            return 0.0
-        elapsed = asyncio.get_running_loop().time() - self._since
-        self._total += elapsed
+            return
+        self._total += asyncio.get_running_loop().time() - self._since
         self.opened.clear()
         self.resumed.set()
-        return elapsed
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +458,8 @@ class RunSession:
     approval_pauses: ApprovalPauses = field(
         default_factory=ApprovalPauses, repr=False, compare=False
     )
+    # A sub-run's main run, whose clock also stops for the sub-run's cards.
+    main_pauses: ApprovalPauses | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.run, RunInput):
@@ -486,6 +488,10 @@ class RunSession:
             < float(self.absolute_deadline)
         ):
             raise ValueError("run session differs from its admission lease")
+        if self.admission_lease is not None:
+            # Permits and sub-runs read the lease's deadline, so it moves too.
+            pauses = getattr(self.admission_lease, "approval_pauses")
+            object.__setattr__(self, "approval_pauses", pauses)
         object.__setattr__(self, "absolute_deadline", float(self.absolute_deadline))
         object.__setattr__(self, "cleanup_handles", tuple(self.cleanup_handles))
 
@@ -505,18 +511,23 @@ class RunSession:
         if not self.run.approval_rule.asks_person:
             yield
             return
+        main = self.main_pauses
         self.approval_pauses.enter()
+        if main is not None:
+            main.enter()
         try:
             yield
         except asyncio.CancelledError:
-            self.evidence.approval_unanswered = True
+            self.approval_pauses.unanswered = True
+            task = asyncio.current_task()
+            if main is not None and task is not None and not task.cancelling():
+                # The card expired or was dismissed; the sub-run was not cut off.
+                main.unanswered = True
             raise
         finally:
-            elapsed = self.approval_pauses.leave()
-            lease = self.admission_lease
-            if elapsed and lease is not None:
-                # Permits and sub-runs read the lease's deadline.
-                lease.absolute_deadline += elapsed  # type: ignore[attr-defined]
+            self.approval_pauses.leave()
+            if main is not None:
+                main.leave()
 
     def consume(self) -> None:
         self.cancellation.raise_if_cancelled()

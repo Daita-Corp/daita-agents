@@ -226,6 +226,12 @@ def sorted_grants(grants: Iterable[Grant]) -> tuple[Grant, ...]:
     return tuple(sorted(grants, key=grant_target))
 
 
+def covering(grants: Iterable[Grant], facts: Mapping[str, object]) -> str | None:
+    """The digest of the first grant that covers the write, if any does."""
+
+    return next((item.digest for item in grants if item.covers(facts)), None)
+
+
 def _asked_grant(facts: Mapping[str, object]) -> Grant:
     values = cast(dict[str, Any], dict(facts))
     if "arguments" not in values:

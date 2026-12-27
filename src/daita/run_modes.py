@@ -143,15 +143,25 @@ _MIB = 1_024 * 1_024
 _SCRATCH_FOREGROUND = (50_000, 32 * _MIB, 256 * _MIB)
 _SCRATCH_BACKGROUND = (100_000, 64 * _MIB, 1_024 * _MIB)
 
-# A sub-run's card would hold its main run's delegate call; the main run can
-# ask for the action instead.
-_SUBRUN_APPROVAL = ApprovalRule(
+# A job's sub-run asks as its main run does. Unanswered, the main run ends too;
+# with nobody to ask it reports the refusal, and the main run holds the job.
+_JOB_SUBRUN_APPROVAL = ApprovalRule(
+    asks_person=True,
+    card_seconds=None,
+    refusal_ends_run=False,
+    refusal=(
+        "No approval handler is available to this job, so this action was not "
+        "performed."
+    ),
+)
+# A routine's cards are short because its next run is coming; its main run asks.
+_ROUTINE_SUBRUN_APPROVAL = ApprovalRule(
     asks_person=False,
     card_seconds=None,
     refusal_ends_run=False,
     refusal=(
-        "A delegated sub-run cannot ask for approval; this action was not "
-        "performed. Its main run can ask for it."
+        "A routine's sub-run cannot ask for approval; this action was not "
+        "performed. The routine's main run can ask for it."
     ),
 )
 
@@ -192,14 +202,15 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
     RunMode.JOB: _policy(
         ApprovalRule(
             asks_person=True,
-            card_seconds=600.0,
+            # The host closes a card after its own limit (DEFAULT_EXPIRY).
+            card_seconds=None,
             refusal_ends_run=True,
             refusal=(
                 "No approval handler is available to this job, so this action "
                 "was not performed and the job now waits for you."
             ),
         ),
-        subrun_approval=_SUBRUN_APPROVAL,
+        subrun_approval=_JOB_SUBRUN_APPROVAL,
         run_seconds=30 * 60.0,
         idle_seconds=600.0,
         tables_per_call=16,
@@ -224,7 +235,7 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
                 "needs approval, so it was not made."
             ),
         ),
-        subrun_approval=_SUBRUN_APPROVAL,
+        subrun_approval=_ROUTINE_SUBRUN_APPROVAL,
         run_seconds=15 * 60.0,
         idle_seconds=600.0,
         tables_per_call=16,
