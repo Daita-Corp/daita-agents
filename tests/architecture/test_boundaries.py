@@ -347,8 +347,11 @@ def test_local_workspace_backend_is_explicit_and_conditionally_composed():
     assert compose_text is not None
     assert "LocalDirectoryReadBackend" not in compose_text
     # The session's backend reaches the model only as the live folder source.
-    assert "SessionFolderSource.for_workspace(identity.id, workspace)" in compose_text
-    assert "session_workspace=workspace_backend" in compose_text
+    assert (
+        "SessionFolderSource.for_workspace(identity.id, folder.workspace)"
+        in compose_text
+    )
+    assert "session_folders=session_folders" in compose_text
     assert "SourceTypeRegistry(source_types, local_files=not hosted)" in compose_text
     assert (
         "relational_write,\n            source_files,\n            api_fetch,\n        )"
@@ -401,7 +404,7 @@ def test_bound_text_edit_has_one_artifact_producer_and_publication_owner():
     assert _class_owners("FileWriteDiskExecutor") == {
         "domains/data/export_capabilities.py"
     }
-    assert "exact_target_resolver=workspace_backend" in embedded
+    assert "exact_target_resolver=session_folders.exact_target_resolver" in embedded
     assert "LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS" in embedded
     assert "LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS" in embedded
 

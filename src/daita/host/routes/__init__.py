@@ -45,7 +45,6 @@ SECRET_PARAMETERS = frozenset(
 _STATUS = {
     "version_mismatch": 409,
     "conversation_busy": 409,
-    "workspace_busy": 409,
     "already_resolved": 409,
     "agent_already_exists": 409,
     "agent_locked": 423,

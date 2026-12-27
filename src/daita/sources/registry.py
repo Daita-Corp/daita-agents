@@ -25,7 +25,7 @@ from .models import SourceRegistration
 from .protocols import ResourceSource, SourcePermissionStore
 
 if TYPE_CHECKING:
-    from ..adapters.local_workspace import LocalWorkspaceBackend
+    from ..adapters.session_folders import SessionFolders
     from ..config import AgentConfig
     from ..domains.data.catalog import CatalogDataView
     from ..observation import AgentObserver
@@ -77,10 +77,9 @@ class SourceBackendContext:
     read_limits: object | None
     deadline_reader: Callable[[], float | None]
     observer: AgentObserver | None
-    # The local agent home, and the session's live folder, when the host has them.
+    # The local agent home, and each run's live folder, when the host has them.
     home: Path | None = None
-    session_workspace: LocalWorkspaceBackend | None = None
-    session_source_id: str | None = None
+    session_folders: SessionFolders | None = None
 
 
 class SourceReconstructor(Protocol):

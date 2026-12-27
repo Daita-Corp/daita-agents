@@ -75,11 +75,16 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **Opening an agent from another folder no longer cuts off its background work.**
   Any command from a different folder, even `daita jobs list`, closed and reopened
   the agent there, which stopped a running job, its sub-runs or a routine midway.
-  Saving a new model did the same. The agent now stays where it is while a run is
-  in progress: listing and opening work from anywhere, and a question from another
-  folder is refused until the run finishes. A new model saved meanwhile applies
-  within seconds of the agent becoming idle. `daita.connect()` from another folder
-  therefore attaches to a busy agent, and `run()` raises `WorkspaceBusyError`.
+  Saving a new model did the same. The agent now changes folders without closing,
+  and work in progress finishes in the folder it started in. A new model saved
+  meanwhile applies within seconds of the agent becoming idle.
+- **You can ask from any folder while the agent is busy.** A question from another
+  folder was refused with "Daita is busy in …" while a chat was running. It now
+  runs at once in its own folder, also beside a job or routine, so opening the app
+  in a project right after the host restarts works while background work runs.
+  In Python, `Agent.use_workspace()` moves an open agent, and `workspace=` on
+  `run()` or `learn()` sets one run's folder. `WorkspaceBusyError` can no longer
+  happen and is removed from `daita.host.protocol`.
 
 ## 1.3.11 (2026-12-21)
 

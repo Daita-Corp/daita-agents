@@ -105,6 +105,8 @@ class RunManager:
                 conversation_id=conversation_id,
             )
         run = Run(f"runref-{uuid4().hex}", agent_name, mode, conversation_id)
+        # Named now, since another client may move the agent before the run starts.
+        workspace = agent.workspace
         if mode == "learn":
             if files_only:
                 raise ValueError("learn runs cannot be files_only")
@@ -113,6 +115,7 @@ class RunManager:
                 conversation_id=conversation_id,
                 source_scope_ids=source_scope_ids,
                 unattended=unattended,
+                workspace=workspace,
             )
         else:
             call = agent.run(
@@ -121,6 +124,7 @@ class RunManager:
                 source_scope_ids=source_scope_ids,
                 files_only=files_only,
                 unattended=unattended,
+                workspace=workspace,
             )
         context = contextvars.copy_context()
         context.run(CURRENT_RUN.set, run.run_ref)

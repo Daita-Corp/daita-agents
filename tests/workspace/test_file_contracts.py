@@ -314,9 +314,9 @@ async def test_file_read_mixed_continuation_shape_fails_before_workspace_io(
     async def unexpected_workspace_read(*_args, **_kwargs):
         raise AssertionError("invalid file_read arguments reached workspace I/O")
 
-    assert agent._embedded._workspace_backend is not None
+    assert agent._embedded._session_folders.current.backend is not None
     monkeypatch.setattr(
-        agent._embedded._workspace_backend,
+        agent._embedded._session_folders.current.backend,
         "read",
         unexpected_workspace_read,
     )
@@ -376,7 +376,7 @@ async def test_hosted_composition_has_no_local_file_authority(tmp_path: Path) ->
             assert view.mode_capability_ids == ()
             assert view.capability_id in OUTPUT_CAPABILITY_IDS
         assert FILE_EDIT_TOOL_NAME not in embedded._capabilities.tool_names
-        assert embedded._workspace_backend is None
+        assert embedded._session_folders.current.backend is None
         assert embedded._artifact_delivery is None
         assert hosted.session_source_id is None
         assert not (

@@ -799,6 +799,11 @@ kinds of folder source:
   foreground user run receives it: hosted compositions have none, and scope
   resolution drops it for machine-originated runs even when a frozen scope names
   it. Explicit `source_scope_ids` narrow catalog sources and never drop it.
+  An open agent can move to another folder. `SessionFolders` pins each run,
+  machine runs included, to the folder it started in, and the catalog, folder
+  backend, context builder, artifact domain and delivery all read the folder from
+  it. Machine runs need the pin too: `file_write` with a `path` resolves through
+  the folder's backend.
 
 Private Daita state is rejected when targeted, pruned from broader searches and
 refused as an attached root. `file_search` and `file_read` take a folder source's
