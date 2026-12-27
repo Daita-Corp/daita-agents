@@ -70,6 +70,12 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.
+- **The approval card for a database update says which rows will change.** It showed
+  only the changed columns, so approving `UPDATE companies SET status = $1 WHERE id = $2`
+  did not tell you which company it was. Each sampled row that an update or upsert
+  changes now shows its primary key or another unique key, in PostgreSQL and MySQL, and
+  `mode=preview` shows the agent the same. If the table has no such key, or its key
+  column is named like a credential, the card says it cannot identify the rows.
 - **Writing to a database no longer fails on models that limit array sizes.** On
   Bedrock's `us.amazon.ergo-1.0` every run that loaded `data_write` failed with
   `invalid_request` before the approval card, because the tool declared a maximum of
@@ -79,6 +85,19 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A tool definition Bedrock refuses is named as the cause.** The run said only
   `invalid_request`. It now says the provider refused one of the tools it was
   offered. AWS's own text is still never shown or stored.
+- **Opening an agent from another folder no longer cuts off its background work.**
+  Any command from a different folder, even `daita jobs list`, closed and reopened
+  the agent there, which stopped a running job, its sub-runs or a routine midway.
+  Saving a new model did the same. The agent now changes folders without closing,
+  and work in progress finishes in the folder it started in. A new model saved
+  meanwhile applies within seconds of the agent becoming idle.
+- **You can ask from any folder while the agent is busy.** A question from another
+  folder was refused with "Daita is busy in …" while a chat was running. It now
+  runs at once in its own folder, also beside a job or routine, so opening the app
+  in a project right after the host restarts works while background work runs.
+  In Python, `Agent.use_workspace()` moves an open agent, and `workspace=` on
+  `run()` or `learn()` sets one run's folder. `WorkspaceBusyError` can no longer
+  happen and is removed from `daita.host.protocol`.
 
 ## 1.3.11 (2026-12-21)
 

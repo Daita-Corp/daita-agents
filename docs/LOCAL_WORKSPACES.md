@@ -37,6 +37,11 @@ working directory. Use
 omits attached source, MCP, and source-job tools. Ordinary user turns may use
 both the session folder source and the attached data sources.
 
+An agent in the Daita host moves to the folder you open it from. Each question
+works in the folder you asked it from, even while the agent is busy with a job, a
+routine or a question from another folder. Work in progress finishes in the folder
+it started in.
+
 For headless use:
 
 ```bash
@@ -65,13 +70,23 @@ computer = LocalWorkspace(
 )
 ```
 
+An open agent can change folders without closing. `use_workspace` moves it for
+everything that starts afterwards, and `workspace=` on `run` or `learn` sets the
+folder of that run alone. Runs in progress keep the folder they started in:
+
+```python
+await agent.use_workspace(LocalWorkspace(Path("/absolute/path/other")))
+await agent.run("Summarize the notes", workspace=workspace)
+```
+
 For bounded mode, the workspace and agent-state roots must not overlap in either
 direction, and filesystem root/home cannot be the workspace. Computer mode can
 use home or a directory that contains private state, but direct state access is
 rejected and broad searches prune state subtrees. Hosted compositions have no
 session folder source and no folder source type, and scheduled routines, job
 runs, and other machine-originated runs never receive the session folder
-source.
+source. A job or routine can still write a file with `file_write` and a `path`; a
+relative one starts at the folder the agent worked in when that run started.
 
 `Agent.session_source_id` is the session folder source's stable ID. It is never
 listed by `Agent.list_sources()`. Explicit `source_scope_ids` narrow catalog

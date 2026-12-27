@@ -632,8 +632,8 @@ class FolderBackend:
         self._store = context.store
         self._home = context.home
         live = adapter_id == FOLDER_ADAPTER_ID
-        self._session = context.session_workspace if live else None
-        self._session_source_id = context.session_source_id if live else None
+        self._catalog = context.catalog
+        self._session_folders = context.session_folders if live else None
         self._adapter_id = adapter_id
         self._folder_of = (
             folder_source_from_registration if folder_of is None else folder_of
@@ -644,13 +644,12 @@ class FolderBackend:
         self._closed = False
 
     def _live(self, source_id: str) -> LocalWorkspaceBackend | None:
-        if source_id != self._session_source_id:
+        if (
+            self._session_folders is None
+            or source_id != self._catalog.session_source_id
+        ):
             return None
-        if self._session is None:
-            raise LocalWorkspaceError(
-                "workspace_unavailable", "Local file access is unavailable."
-            )
-        return self._session
+        return self._session_folders.backend
 
     async def _attached_backend(
         self, agent_id: str, source_id: str

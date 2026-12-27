@@ -339,6 +339,14 @@ class Agent:
     def workspace(self) -> LocalWorkspace:
         return self._embedded.workspace
 
+    async def use_workspace(self, workspace: LocalWorkspace) -> None:
+        """Work in another folder from now on, without reopening the agent.
+
+        Runs in progress finish in the folder they started in.
+        """
+
+        await self._embedded.use_workspace(workspace)
+
     @property
     def session_source_id(self) -> str | None:
         """The live session folder source's ID, never stored; None when hosted.
@@ -458,9 +466,11 @@ class Agent:
         files_only: bool = False,
         caller_principal_id: str | None = None,
         unattended: bool = False,
+        workspace: LocalWorkspace | None = None,
     ) -> LoopExit:
         """Run one request. ``unattended`` (or opening the agent without an
-        approval handler) makes it one-shot: approvals are refused at once."""
+        approval handler) makes it one-shot: approvals are refused at once.
+        ``workspace`` is this run's folder; without it, the agent's own."""
 
         return await self._embedded.run(
             message,
@@ -469,6 +479,7 @@ class Agent:
             files_only=files_only,
             caller_principal_id=caller_principal_id,
             unattended=unattended,
+            workspace=workspace,
         )
 
     async def learn(
@@ -479,6 +490,7 @@ class Agent:
         source_scope_ids: tuple[str, ...] = (),
         caller_principal_id: str | None = None,
         unattended: bool = False,
+        workspace: LocalWorkspace | None = None,
     ) -> LoopExit:
         """Run one explicit user-authorized foreground learning action."""
 
@@ -488,6 +500,7 @@ class Agent:
             source_scope_ids=source_scope_ids,
             caller_principal_id=caller_principal_id,
             unattended=unattended,
+            workspace=workspace,
         )
 
     async def transcript(

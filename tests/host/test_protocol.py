@@ -39,7 +39,6 @@ from daita.host.protocol import (
     HostShuttingDownError,
     HostVersionMismatch,
     InteractionResolvedError,
-    WorkspaceBusyError,
     error_envelope,
     error_from_envelope,
     event_envelope,
@@ -67,7 +66,6 @@ ERRORS: tuple[BaseException, ...] = (
     ConversationBusyError(
         "a run is already active in this conversation", conversation_id="c-1"
     ),
-    WorkspaceBusyError("Daita is busy in /Users/x/work.", folder=Path("/Users/x/work")),
     InteractionResolvedError("interaction is not pending: interaction-1"),
     AgentLockedError(
         "agent is in use by another process: sales",

@@ -72,6 +72,21 @@ notifies about new work. Each reopen is its own task, so a slow one delays no
 other agent. An agent that could not reopen stays in the sweep and in
 `daita host status`, and keeps an auto-started host from exiting as idle.
 
+A client that opens an agent, or asks it something, from another folder moves it
+there without closing it (`Agent.use_workspace`), so nothing in progress is cut
+off. Every run keeps the folder it started in: a chat run the folder it was asked
+from, a job or routine run the agent's folder at that moment. Chats from two
+folders can therefore run at once, each in its own. `SessionFolders`
+(`adapters/session_folders.py`) holds the open folders and closes one when its
+last run ends. An agent the host opened by itself has no folder until a client
+brings one, and the runs that started before then cannot write to a path.
+
+Applying a new model does close and reopen the agent, which cuts off its runs. So
+the host does it only while the agent is idle: no chat run, open question, job
+run or routine run in progress. Jobs and routines that only wait do not count. A
+model saved meanwhile applies at the first sweep that finds the agent idle
+(`AgentRegistry.reopen_changed`).
+
 A client replaces a host only when the host is the same or an older version.
 A client older than the host leaves it running and reports that Daita was
 updated (`○ Daita updated: reopen` in the TUI), so a window left open across

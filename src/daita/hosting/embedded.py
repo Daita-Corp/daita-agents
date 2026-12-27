@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 from .._json import FrozenJsonObject
 from ..adapters.local_file_query import LocalFileQueryBackend, LocalFileQueryLimits
-from ..adapters.local_workspace import LocalWorkspaceBackend, is_source_data_folder
+from ..adapters.local_workspace import is_source_data_folder
 from ..adapters.mcp import (
     MCPAdmissionError,
     MCPAuthentication,
@@ -47,6 +47,7 @@ from ..adapters.mcp import (
     mcp_binding_from_inspection,
     mcp_execution_origin_digest,
 )
+from ..adapters.session_folders import SessionFolder, SessionFolders
 from ..artifacts.bytes import ArtifactByteStorage
 from ..artifacts.delivery import LocalArtifactDelivery
 from ..artifacts.models import (
@@ -109,6 +110,7 @@ from ..config import (
 )
 from ..context import (
     AgentContextBuilder,
+    SessionFolderContext,
     _project_completed_history,
     run_scope_names,
 )
@@ -308,7 +310,7 @@ from ..sources.registry import (
     SourceType,
     SourceTypeRegistry,
 )
-from ..sources.types.folder.folder import SessionFolderSource
+from ..sources.types.folder.folder import FOLDER_ADAPTER_ID, SessionFolderSource
 from ..sources.types.postgresql.postgresql_query import (
     PostgreSQLReadDiagnostics,
     read_diagnostics,
@@ -613,8 +615,7 @@ class EmbeddedAgent:
         *,
         identity: AgentIdentity,
         home: Path | None,
-        workspace: LocalWorkspace | None,
-        workspace_backend: LocalWorkspaceBackend | None,
+        session_folders: SessionFolders,
         writer_lock: _WriterLock | None,
         store: StateStore,
         distribution_owner: DistributionOwner,
@@ -666,8 +667,7 @@ class EmbeddedAgent:
         self.identity = identity
         self._home = home
         self._close_state = close_state
-        self._workspace = workspace
-        self._workspace_backend = workspace_backend
+        self._session_folders = session_folders
         self.model_profile = model_profile
         self.model_route = model_route
         self._owned_model_provider = owned_model_provider
@@ -769,9 +769,15 @@ class EmbeddedAgent:
 
     @property
     def workspace(self) -> LocalWorkspace:
-        if self._workspace is None:
+        workspace = self._session_folders.current.workspace
+        if workspace is None:
             raise AgentHomeError("hosted composition has no local file access")
-        return self._workspace
+        return workspace
+
+    async def use_workspace(self, workspace: LocalWorkspace) -> None:
+        self._require_open()
+        _validate_workspace_composition(workspace, hosted=self._hosted)
+        await self._session_folders.move(workspace)
 
     def _resolve_caller_principal(self, caller_principal_id: str | None) -> str:
         """Accept only host-supplied caller identity, never model content."""
@@ -977,15 +983,17 @@ class EmbeddedAgent:
             raise asyncio.CancelledError
         composition_cleanup = AsyncExitStack()
         store: StateStore | None = None
-        workspace_backend: LocalWorkspaceBackend | None = None
+        session_folders: SessionFolders | None = None
         published = False
         try:
-            workspace_backend = await _open_workspace_backend(
+            session_folders = await SessionFolders.open(
                 workspace,
-                hosted=hosted,
-                home=home,
-                clock=resolved_clock,
-                downloads_directory=downloads_directory,
+                functools.partial(
+                    _open_workspace_backend,
+                    home=home,
+                    clock=resolved_clock,
+                    downloads_directory=downloads_directory,
+                ),
             )
             if any(
                 path.exists() or path.is_symlink()
@@ -1014,7 +1022,7 @@ class EmbeddedAgent:
                     agent_home=home,
                     artifacts=artifact_store,
                     sources=store,
-                    exact_target_resolver=workspace_backend,
+                    exact_target_resolver=session_folders.exact_target_resolver,
                     downloads_directory=downloads_directory,
                     clock=resolved_clock,
                     id_factory=resolved_ids,
@@ -1023,8 +1031,7 @@ class EmbeddedAgent:
             embedded = await cls._compose(
                 identity=identity,
                 home=home,
-                workspace=workspace,
-                workspace_backend=workspace_backend,
+                session_folders=session_folders,
                 hosted=hosted,
                 writer_lock=writer_lock,
                 store=store,
@@ -1068,8 +1075,8 @@ class EmbeddedAgent:
         except BaseException:
             await composition_cleanup.aclose()
             try:
-                if workspace_backend is not None:
-                    await workspace_backend.close()
+                if session_folders is not None:
+                    await session_folders.close()
                 if store is not None:
                     await store.close()
             finally:
@@ -1149,7 +1156,7 @@ class EmbeddedAgent:
             raise asyncio.CancelledError
         composition_cleanup = AsyncExitStack()
         store: StateStore | None = None
-        workspace_backend: LocalWorkspaceBackend | None = None
+        session_folders: SessionFolders | None = None
         try:
             manifest, cancelled = await _await_sync_completion(
                 lambda: _read_manifest(home, name)
@@ -1171,12 +1178,14 @@ class EmbeddedAgent:
             )
             if cancelled:
                 raise asyncio.CancelledError
-            workspace_backend = await _open_workspace_backend(
+            session_folders = await SessionFolders.open(
                 workspace,
-                hosted=hosted,
-                home=home,
-                clock=resolved_clock,
-                downloads_directory=downloads_directory,
+                functools.partial(
+                    _open_workspace_backend,
+                    home=home,
+                    clock=resolved_clock,
+                    downloads_directory=downloads_directory,
+                ),
             )
             store = await SQLiteStateStore.open(
                 home / "state.db",
@@ -1228,7 +1237,7 @@ class EmbeddedAgent:
                     agent_home=home,
                     artifacts=artifact_store,
                     sources=store,
-                    exact_target_resolver=workspace_backend,
+                    exact_target_resolver=session_folders.exact_target_resolver,
                     downloads_directory=downloads_directory,
                     clock=resolved_clock,
                     id_factory=resolved_ids,
@@ -1237,8 +1246,7 @@ class EmbeddedAgent:
             embedded = await cls._compose(
                 identity=identity,
                 home=home,
-                workspace=workspace,
-                workspace_backend=workspace_backend,
+                session_folders=session_folders,
                 hosted=hosted,
                 writer_lock=writer_lock,
                 store=store,
@@ -1275,8 +1283,8 @@ class EmbeddedAgent:
             return embedded
         except BaseException:
             await composition_cleanup.aclose()
-            if workspace_backend is not None:
-                await workspace_backend.close()
+            if session_folders is not None:
+                await session_folders.close()
             if store is not None:
                 await store.close()
             writer_lock.release()
@@ -1354,8 +1362,7 @@ class EmbeddedAgent:
                 return await cls._compose(
                     identity=identity,
                     home=None,
-                    workspace=None,
-                    workspace_backend=None,
+                    session_folders=SessionFolders(SessionFolder(None, None)),
                     hosted=True,
                     writer_lock=None,
                     store=state,
@@ -1403,8 +1410,7 @@ class EmbeddedAgent:
         *,
         identity: AgentIdentity,
         home: Path | None,
-        workspace: LocalWorkspace | None,
-        workspace_backend: LocalWorkspaceBackend | None,
+        session_folders: SessionFolders,
         hosted: bool,
         writer_lock: _WriterLock | None,
         store: StateStore,
@@ -1447,11 +1453,15 @@ class EmbeddedAgent:
             owned_model_provider = model
         # Hosted hosts have no local file authority: no folder type, no session source.
         registry = SourceTypeRegistry(source_types, local_files=not hosted)
-        session_source = (
-            None
-            if workspace is None or workspace_backend is None
-            else SessionFolderSource.for_workspace(identity.id, workspace)
-        )
+
+        def session_source() -> SessionFolderSource | None:
+            folder = session_folders.current
+            return (
+                None
+                if folder.workspace is None or folder.backend is None
+                else SessionFolderSource.for_workspace(identity.id, folder.workspace)
+            )
+
         catalog_service = CatalogService(store, store)
         data_view = CatalogDataView(
             store, catalog_service, store, registry, session_source=session_source
@@ -1469,10 +1479,7 @@ class EmbeddedAgent:
             deadline_reader=lambda: admission_coordinator.current_deadline(),
             observer=observer if admission_observations else None,
             home=home,
-            session_workspace=workspace_backend,
-            session_source_id=(
-                None if session_source is None else session_source.source_id
-            ),
+            session_folders=session_folders,
         )
         source_backends: dict[SourceOperation, dict[str, Any]] = {
             operation: {} for operation in SourceOperation
@@ -1611,7 +1618,7 @@ class EmbeddedAgent:
                 and item.dialect is not None
             ),
         )
-        if hosted != (workspace is None and workspace_backend is None):
+        if hosted != (session_folders.current.workspace is None):
             raise AgentHomeError("workspace composition is inconsistent")
         if hosted != (artifact_delivery is None):
             raise AgentHomeError("artifact delivery composition is inconsistent")
@@ -1661,10 +1668,6 @@ class EmbeddedAgent:
             )
             for registration in available_sources
         }
-        if session_source is not None:
-            source_capacities[f"source:{session_source.source_id}"] = (
-                registry.read_capacity(session_source.adapter_id, host_capacity)
-            )
         admission_coordinator = RunAdmissionCoordinator(
             observer=observer if admission_observations else None,
             execution_capacity=host_capacity.execution_capacity,
@@ -1700,7 +1703,7 @@ class EmbeddedAgent:
             artifact_declarations(
                 artifact_delivery,
                 artifact_store,
-                workspace=workspace_backend,
+                folders=session_folders,
                 clock=clock,
             )
             if artifact_store.available
@@ -1785,7 +1788,7 @@ class EmbeddedAgent:
                 store,
                 artifact_store,
                 artifact_delivery,
-                workspace_backend,
+                session_folders,
                 clock=clock,
             )
         )
@@ -1948,11 +1951,11 @@ class EmbeddedAgent:
                 declared_capability_ids & SOURCE_FILE_CAPABILITY_IDS
                 or declared_view_ids & SOURCE_FILE_CAPABILITY_IDS
                 or PATH_QUERY_EXECUTOR_ID in registered_executor_ids
-                or session_source is not None
+                or session_source() is not None
                 or declared_capability_ids & LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS
                 or declared_view_ids & LOCAL_ARTIFACT_EDIT_CAPABILITY_IDS
                 or registered_executor_ids & LOCAL_ARTIFACT_EDIT_EXECUTOR_IDS
-                or workspace_backend is not None
+                or session_folders.current.backend is not None
                 or artifact_delivery is not None
             ):
                 raise AgentHomeError("hosted composition contains local file authority")
@@ -2043,6 +2046,21 @@ class EmbeddedAgent:
 
             return next_bindings, publish
 
+        def session_folder_context() -> SessionFolderContext | None:
+            backend, source = session_folders.current.backend, session_source()
+            if backend is None or source is None:
+                return None
+            return SessionFolderContext(
+                workspace_id=backend.workspace_id,
+                sensitivity=backend.sensitivity,
+                facts=FrozenJsonObject.from_mapping(
+                    {
+                        **backend.model_context().to_dict(),
+                        "source": source.display_name,
+                    }
+                ),
+            )
+
         resolved_context = context_builder
         resolved_tools = tools
         if model is not None and resolved_context is None:
@@ -2056,27 +2074,10 @@ class EmbeddedAgent:
                 memory=memory_store,
                 skills=skill_store,
                 semantics=store,
-                workspace_id=(
-                    None
-                    if workspace_backend is None
-                    else workspace_backend.workspace_id
-                ),
-                workspace_sensitivity=(
-                    None if workspace_backend is None else workspace_backend.sensitivity
-                ),
-                local_file_context=(
-                    None
-                    if workspace_backend is None or session_source is None
-                    else FrozenJsonObject.from_mapping(
-                        {
-                            **workspace_backend.model_context().to_dict(),
-                            "source": session_source.display_name,
-                        }
-                    )
-                ),
+                session_folder=session_folder_context,
                 save_folders=(
                     None
-                    if artifact_delivery is None or workspace_backend is None
+                    if artifact_delivery is None
                     else artifact_delivery.save_folders
                 ),
                 max_context_evidence_bytes=limits.max_context_evidence_bytes,
@@ -2272,7 +2273,7 @@ class EmbeddedAgent:
                 )
             except TimeoutError:
                 return None
-            async with lease:
+            async with lease, session_folders.hold():
                 if admitted is not None and not await admitted():
                     return None
                 return await execute(lease, lease.absolute_deadline)
@@ -2332,7 +2333,7 @@ class EmbeddedAgent:
                 absolute_deadline=asyncio.get_running_loop().time() + run_seconds,
                 run_seconds=run_seconds,
             )
-            async with lease:
+            async with lease, session_folders.hold():
                 # A routine is self-contained: its runs live in its own
                 # conversation, named by its ID, and import no history. Its
                 # Inbox conversation is only where results go.
@@ -2422,8 +2423,7 @@ class EmbeddedAgent:
         embedded = cls(
             identity=identity,
             home=home,
-            workspace=workspace,
-            workspace_backend=workspace_backend,
+            session_folders=session_folders,
             writer_lock=writer_lock,
             store=store,
             distribution_owner=distribution_owner,
@@ -2727,6 +2727,27 @@ class EmbeddedAgent:
         files_only: bool = False,
         caller_principal_id: str | None = None,
         unattended: bool = False,
+        workspace: LocalWorkspace | None = None,
+    ) -> LoopExit:
+        async with self._session_folders.hold(workspace):
+            return await self._run_connected(
+                message,
+                conversation_id=conversation_id,
+                source_scope_ids=source_scope_ids,
+                files_only=files_only,
+                caller_principal_id=caller_principal_id,
+                unattended=unattended,
+            )
+
+    async def _run_connected(
+        self,
+        message: str,
+        *,
+        conversation_id: str | None,
+        source_scope_ids: tuple[str, ...],
+        files_only: bool,
+        caller_principal_id: str | None,
+        unattended: bool,
     ) -> LoopExit:
         result = await self._run(
             message,
@@ -2766,17 +2787,19 @@ class EmbeddedAgent:
         source_scope_ids: tuple[str, ...] = (),
         caller_principal_id: str | None = None,
         unattended: bool = False,
+        workspace: LocalWorkspace | None = None,
     ) -> LoopExit:
         """Run one explicit user-authorized foreground learning action."""
 
-        return await self._run(
-            message,
-            conversation_id=conversation_id,
-            source_scope_ids=source_scope_ids,
-            explicit_learning=True,
-            caller_principal_id=caller_principal_id,
-            unattended=unattended,
-        )
+        async with self._session_folders.hold(workspace):
+            return await self._run(
+                message,
+                conversation_id=conversation_id,
+                source_scope_ids=source_scope_ids,
+                explicit_learning=True,
+                caller_principal_id=caller_principal_id,
+                unattended=unattended,
+            )
 
     async def _run(
         self,
@@ -2827,6 +2850,13 @@ class EmbeddedAgent:
         session_source_id = self._data_view.session_source_id
         if files_only and session_source_id is None:
             raise AgentHomeError("files_only requires admitted local file access")
+        if session_source_id is not None:
+            self._admission_coordinator.configure_source_resource_capacity(
+                f"source:{session_source_id}",
+                self._source_types.read_capacity(
+                    FOLDER_ADAPTER_ID, self._host_capacity
+                ),
+            )
         resolved_run_id = run_id or self._id_factory("run")
         deadline = (
             asyncio.get_running_loop().time() + self._limits.max_wall_time_seconds
@@ -5769,13 +5799,8 @@ class EmbeddedAgent:
             except BaseException as error:
                 if first_error is None:
                     first_error = error
-        if self._workspace_backend is not None:
-            try:
-                await self._workspace_backend.close()
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
         stores: tuple[_Closable, ...] = (
+            self._session_folders,
             self._memory_store,
             self._skill_store,
             *(

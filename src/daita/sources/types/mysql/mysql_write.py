@@ -30,6 +30,7 @@ from ....domains.data.sql import (
     WriteFacts,
     WritePreview,
     denied_relations,
+    shown_row_key,
     write_permission_issue,
 )
 from ....security import SecretProvider, default_secret_provider
@@ -484,6 +485,7 @@ class MySQLWriteBackend:
         statement = MySQLStatement.of(facts)
         varies = statement.varies
         columns = live.column_names
+        shown_key = _shown_key(live, facts)
         derived = derived_scan(statement, columns, keys, mode=mode)
         counts: dict[str, int] = {}
         samples: list[Mapping[str, object]] = []
@@ -528,7 +530,9 @@ class MySQLWriteBackend:
                 digest += _row_digest(target, facts.operation, bound)
                 if len(samples) < _MAX_SAMPLE_ROWS:
                     samples.append(
-                        _sample(facts, columns, target, after, derived, varies)
+                        _sample(
+                            facts, columns, target, after, derived, varies, shown_key
+                        )
                     )
         updates: dict[int, object] = {}
         inserts: set[int] = set()
@@ -553,7 +557,9 @@ class MySQLWriteBackend:
                 admit("update")
                 updates[position] = target
                 digest += _row_digest(target, "update", bound)
-                sample = _sample(facts, columns, target, after, derived, varies)
+                sample = _sample(
+                    facts, columns, target, after, derived, varies, shown_key
+                )
             else:
                 admit("insert")
                 inserts.add(position)
@@ -1082,6 +1088,12 @@ def _named(columns: Sequence[str], values: Sequence[object]) -> dict[str, object
     return dict(zip(columns, values, strict=True))
 
 
+def _shown_key(live: _LiveTable, facts: WriteFacts) -> tuple[str, ...]:
+    # A nullable unique key can hold NULL for several rows, so it names none.
+    required = {str(column[0]) for column in live.columns if not column[2]}
+    return shown_row_key([k for k in live.unique_keys if required.issuperset(k)], facts)
+
+
 def _sample(
     facts: WriteFacts,
     columns: tuple[str, ...],
@@ -1089,6 +1101,7 @@ def _sample(
     after: tuple[object, ...],
     derived: Any,
     varies: bool,
+    shown_key: tuple[str, ...],
 ) -> Mapping[str, object]:
     """One row for the card, which must read the same when rechecked after approval."""
 
@@ -1098,6 +1111,7 @@ def _sample(
     lowered = {name.lower(): name for name in columns}
     return {
         "action": "update",
+        **({"key": {name: row[name] for name in shown_key}} if shown_key else {}),
         "before": {
             column: row.get(lowered.get(column.lower(), column))
             for column in facts.update_columns
@@ -1162,6 +1176,8 @@ def _preview(
         warnings.append("cascades_not_previewed")
     if scan.samples_omitted:
         warnings.append("oversized_samples_omitted")
+    if scan.counts.get("update") and not _shown_key(live, facts):
+        warnings.append("updated_rows_not_identified")
     if statement.varies:
         warnings.append("values_can_change")
     intent = _intent_sha256(facts)

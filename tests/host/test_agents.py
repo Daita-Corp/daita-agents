@@ -2,30 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from daita import Agent, JobState, LocalFileAccess
+from daita import Agent, JobState, LocalFileAccess, cli
 from daita.hosting.agent_home import read_writer_holder
 from daita.hosting.errors import HostActiveError
+from daita.llm.models import ModelRequest, ModelResponse, ToolCall
 from daita.storage.sqlite import SQLiteStateStore
 from tests.host.conftest import StartHost
 from tests.support.approval_learning import (
     MockModelProvider,
-    _call,
-    _memory_call,
     _stop,
 )
 from tests.support.host import (
+    HostHarness,
+    bounded,
     error_code,
     finished_run,
     pending_interaction,
     short_root,
     value,
 )
-from tests.support.jobs import stored_job
+from tests.support.jobs import JobModel, reply, stored_job, tool_result
 from tests.support.mcp import MemoryKeychain
 from tests.support.workspace import workspace_for
 
@@ -54,7 +58,7 @@ async def test_without_a_client_folder_no_local_files_are_reachable(
     assert opened["session_source_id"] is not None
 
 
-async def test_an_idle_agent_reopens_in_the_folder_of_the_next_run(
+async def test_an_agent_moves_to_the_folder_of_the_next_run(
     start_host: StartHost,
 ) -> None:
     harness = await start_host(model=MockModelProvider((_stop("Done."),)))
@@ -63,33 +67,157 @@ async def test_an_idle_agent_reopens_in_the_folder_of_the_next_run(
 
     async with harness.events("sales") as events:
         run = await harness.submit(message="Hi", cwd=str(other))
-        await events.next("agent_state", lambda data: data["state"] == "reopened")
+        await events.next("agent_state")
     await finished_run(harness.http, "sales", run["run_ref"])
 
     status = value(await harness.http.get("/v1/agents/sales"))
     assert status["workspace"].root == other.resolve()
 
 
-async def test_a_busy_agent_keeps_its_folder_and_names_it(
+def _read_note(_request: ModelRequest) -> ModelResponse:
+    arguments = {"source": "This computer", "path": "note.txt"}
+    return reply(ToolCall(id="note", name="file_read", arguments=arguments))
+
+
+def _tell_note(request: ModelRequest) -> ModelResponse:
+    return reply(text=str(tool_result(request, "note").output))
+
+
+def _folder_with_note(harness: HostHarness, name: str) -> Path:
+    folder = harness.work(name).resolve()
+    (folder / "note.txt").write_text(f"written in {name}", encoding="utf-8")
+    return folder
+
+
+async def test_chats_from_two_folders_run_together_each_in_its_own(
     start_host: StartHost,
 ) -> None:
-    script = (_call(_memory_call(content="note")), _stop("Saved."))
-    harness = await start_host(model=MockModelProvider(script))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def read_later(request: ModelRequest) -> ModelResponse:
+        started.set()
+        await release.wait()
+        return _read_note(request)
+
+    model = JobModel()
+    model.script(user=[read_later, _read_note, _tell_note, _tell_note])
+    harness = await start_host(model=model)
     await harness.create_agent()
-    await harness.submit(message="Remember this.", cwd=str(harness.work()))
-    await pending_interaction(harness.http, "sales")
+    first_folder = _folder_with_note(harness, "first")
+    second_folder = _folder_with_note(harness, "second")
 
-    busy = await harness.http.post(
-        "/v1/agents/sales/runs",
-        json={"message": "Hi", "cwd": str(harness.work("other"))},
-    )
+    first = await harness.submit(message="Read it.", cwd=str(first_folder))
+    await asyncio.wait_for(started.wait(), 10)
+    second = await harness.submit(message="Read it.", cwd=str(second_folder))
+    second = await finished_run(harness.http, "sales", second["run_ref"])
+    release.set()
+    first = await finished_run(harness.http, "sales", first["run_ref"])
 
-    assert (busy.status_code, error_code(busy)) == (409, "workspace_busy")
-    error = busy.json()["error"]
-    assert error["message"].startswith(f"Daita is busy in {harness.work().resolve()}")
-    assert error["details"]["attributes"]["folder"]["v"] == str(
-        harness.work().resolve()
+    assert not model.errors
+    assert "written in second" in second["exit"].final_text
+    assert "written in first" in first["exit"].final_text
+
+
+async def test_a_running_job_keeps_its_folder_while_a_chat_uses_another(
+    start_host: StartHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def write_later(_request: ModelRequest) -> ModelResponse:
+        started.set()
+        await release.wait()
+        arguments = {"path": "report.md", "content": "Checked."}
+        return reply(ToolCall(id="write", name="file_write", arguments=arguments))
+
+    model = JobModel()
+    model.script(
+        main=[write_later, reply(text="Checked.")], user=[_read_note, _tell_note]
     )
+    harness = await start_host(model=model)
+    await harness.create_agent()
+    here, other = harness.work().resolve(), _folder_with_note(harness, "other")
+    job = value(
+        await harness.http.post(
+            "/v1/agents/sales/jobs", json={"objective": "Check every invoice."}
+        )
+    )
+    await asyncio.wait_for(started.wait(), 10)
+
+    code = await asyncio.to_thread(
+        cli.main,
+        ["--root", str(harness.root), "--workspace", str(other)]
+        + ["jobs", "list", "sales"],
+    )
+    assert code == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [item["job_id"] for item in listed] == [job.job_id]
+
+    chat = await harness.submit(message="Read it.", cwd=str(other))
+    chat = await finished_run(harness.http, "sales", chat["run_ref"])
+    assert "written in other" in chat["exit"].final_text
+
+    # The job never stopped, and its relative path still means its own folder.
+    release.set()
+    card = await pending_interaction(harness.http, "sales")
+    answered = await harness.http.post(
+        f"/v1/agents/sales/interactions/{card['id']}", json={"decision": "approve"}
+    )
+    assert answered.status_code == 200, answered.text
+    await _job_done(harness, job.job_id)
+    assert not model.errors
+    assert model.kinds().count("job") == 2  # one run of two steps did all of it
+    assert (here / "report.md").read_text(encoding="utf-8") == "Checked."
+    assert not (other / "report.md").exists()
+
+
+async def test_a_chat_uses_its_folder_while_a_job_resumed_at_startup_runs(
+    start_host: StartHost,
+) -> None:
+    root = short_root()
+    agent = await Agent.create(
+        "sales", root=root, workspace=workspace_for(root), keychain=MemoryKeychain()
+    )
+    agent_id = agent.id
+    await agent.close()
+    store = await SQLiteStateStore.open(root / "agents" / "sales" / "state.db")
+    try:
+        await store.admit_job(stored_job("job-1", agent_id))
+    finally:
+        await store.close()
+    started, release = asyncio.Event(), asyncio.Event()
+    offered: list[object] = []
+
+    async def work(request: ModelRequest) -> ModelResponse:
+        write = next(tool for tool in request.tools if tool.name == "file_write")
+        offered.append(write.input_schema["properties"])
+        started.set()
+        await release.wait()
+        return reply(text="Checked.")
+
+    model = JobModel()
+    model.script(main=[work], user=[_read_note, _tell_note])
+    harness = await start_host(model=model, root=root)
+    await asyncio.wait_for(started.wait(), 10)
+
+    folder = _folder_with_note(harness, "project")
+    chat = await harness.submit(message="Read it.", cwd=str(folder))
+    chat = await finished_run(harness.http, "sales", chat["run_ref"])
+    assert "written in project" in chat["exit"].final_text
+
+    release.set()
+    await _job_done(harness, "job-1")
+    assert model.kinds().count("job") == 1
+    # The host opened it without a folder, so it could not write to a path.
+    (properties,) = offered
+    assert "path" not in properties  # type: ignore[operator]
+
+
+async def _job_done(harness: HostHarness, job_id: str) -> None:
+    async def done() -> bool:
+        job = value(await harness.http.get(f"/v1/agents/sales/jobs/{job_id}"))
+        return job.state is JobState.DONE
+
+    await bounded(done)
 
 
 async def test_startup_opens_only_agents_with_background_work(

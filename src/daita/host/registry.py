@@ -33,7 +33,6 @@ from .protocol import (
     ERROR_CODES,
     AgentLockedError,
     EventType,
-    WorkspaceBusyError,
 )
 from .runs import CURRENT_RUN, RunManager
 
@@ -59,6 +58,8 @@ class _Entry:
     workspace: LocalWorkspace
     # Opened without its saved model settings, which this release cannot admit.
     requires_replacement: bool = False
+    # Saved changes, such as a new model, wait for this agent to be idle.
+    changed: bool = False
 
 
 @dataclass(slots=True)
@@ -117,7 +118,9 @@ class AgentRegistry:
     async def get(
         self, name: str, cwd: Path | None = None, *, recover: bool = True
     ) -> Agent:
-        """Return the open agent, reopening it in the client's folder when idle.
+        """Return the open agent, moved to the client's folder.
+
+        Moving never closes the agent: runs in progress keep their own folder.
 
         With ``recover``, saved model settings this release cannot admit open the
         agent without them, so a client can replace them.
@@ -150,13 +153,26 @@ class AgentRegistry:
     async def reopen(self, name: str) -> None:
         """Reopen an idle open agent so saved changes, such as its model, apply.
 
-        A busy agent keeps its current composition until its next reopen.
+        A busy agent keeps its current composition until ``reopen_changed``
+        finds it idle.
         """
 
         async with self._lock(name):
             entry = self._entries.get(name)
-            if entry is not None and not self._busy(name):
-                await self._replace(name, entry, entry.workspace)
+            if entry is None:
+                return
+            if self._busy(name):
+                entry.changed = True
+                return
+            await self._replace(name, entry, entry.workspace)
+
+    async def reopen_changed(self) -> None:
+        """Reopen agents whose saved changes waited for work that has finished."""
+
+        for name, entry in tuple(self._entries.items()):
+            # A recovery holds the agent's lock, perhaps for long, and applies them.
+            if entry.changed and name not in self._reopening and not self._busy(name):
+                await self.reopen(name)
 
     async def delete(self, name: str) -> None:
         async with self._lock(name):
@@ -298,10 +314,7 @@ class AgentRegistry:
         return (
             entry is not None
             and self._clock() - recovery.stopped_at < REOPEN_HOLD_SECONDS
-            and (
-                self._busy(name)
-                or any(item.active_runs for item in entry.agent.background_status())
-            )
+            and self._busy(name)
         )
 
     async def _recover(self, name: str, recovery: _Recovery) -> None:
@@ -360,16 +373,26 @@ class AgentRegistry:
             return await self._admit(name, workspace, "opened", recover)
         if entry.workspace == workspace:
             return entry.agent
-        if self._busy(name):
-            raise WorkspaceBusyError(
-                f"Daita is busy in {entry.workspace.root}. Wait for it to "
-                "finish, or ask without local files.",
-                folder=entry.workspace.root,
-            )
-        return await self._replace(name, entry, workspace)
+        await entry.agent.use_workspace(workspace)
+        entry.workspace = workspace
+        self._bus.publish(name, EventType.AGENT_STATE, {"state": "moved"})
+        return entry.agent
 
     def _busy(self, name: str) -> bool:
-        return bool(self._runs.active(name) or self._hub.pending(name))
+        """Whether closing the agent now would cut off a run or a question.
+
+        Background runs count while they execute; waiting jobs and routines do not.
+        """
+
+        entry = self._entries.get(name)
+        return bool(
+            self._runs.active(name)
+            or self._hub.pending(name)
+            or (
+                entry is not None
+                and any(item.active_runs for item in entry.agent.background_status())
+            )
+        )
 
     async def _replace(
         self, name: str, entry: _Entry | None, workspace: LocalWorkspace

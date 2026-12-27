@@ -542,7 +542,10 @@ not-null key the statement does not assign and, for an `INSERT`, lists; without 
 level is `count`. `xmax = 0` tells inserts from updates, and only on an `INSERT`: on a
 plain `UPDATE` it means nothing. A statement varies when the function lookup finds a
 non-immutable function or the parser finds a SQL time keyword; its sample then shows new
-values as computed, since the runtime rechecks the whole preflight after approval. Receipt reservation and
+values as computed, since the runtime rechecks the whole preflight after approval. An
+updated row's sample carries `key`, the old values of the key `shown_row_key` picks for
+both sources; with none it can show, the preview warns `updated_rows_not_identified`.
+Receipt reservation and
 finalization stay in `CapabilityRuntime`; an uncertain commit stays uncertain, and
 nothing is retried or replayed.
 
@@ -796,6 +799,11 @@ kinds of folder source:
   foreground user run receives it: hosted compositions have none, and scope
   resolution drops it for machine-originated runs even when a frozen scope names
   it. Explicit `source_scope_ids` narrow catalog sources and never drop it.
+  An open agent can move to another folder. `SessionFolders` pins each run,
+  machine runs included, to the folder it started in, and the catalog, folder
+  backend, context builder, artifact domain and delivery all read the folder from
+  it. Machine runs need the pin too: `file_write` with a `path` resolves through
+  the folder's backend.
 
 Private Daita state is rejected when targeted, pruned from broader searches and
 refused as an attached root. `file_search` and `file_read` take a folder source's

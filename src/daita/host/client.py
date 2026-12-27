@@ -329,7 +329,8 @@ async def connect(
     """Attach to one agent in the Daita host, starting the host if none runs.
 
     The host opens the agent with computer access to ``cwd``, as the TUI does in
-    the folder it starts from; ``cwd`` defaults to this process's folder.
+    the folder it starts from; ``cwd`` defaults to this process's folder. Work
+    in progress in another folder continues there.
     """
 
     folder = _folder(cwd)

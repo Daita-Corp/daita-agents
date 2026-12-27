@@ -332,6 +332,25 @@ class RunContextSnapshot:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SessionFolderContext:
+    """What a foreground run is told about the folder it works in."""
+
+    workspace_id: str
+    sensitivity: ModelSensitivity
+    facts: FrozenJsonObject
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.workspace_id, str) or not self.workspace_id.startswith(
+            "workspace:sha256:"
+        ):
+            raise ValueError("workspace_id must be one admitted workspace identity")
+        if not isinstance(self.sensitivity, ModelSensitivity):
+            raise TypeError("workspace sensitivity must be ModelSensitivity")
+        if not isinstance(self.facts, FrozenJsonObject):
+            raise TypeError("local file facts must be FrozenJsonObject")
+
+
 class AgentContextBuilder:
     """Prepare immutable run context and project bounded model requests."""
 
@@ -345,9 +364,7 @@ class AgentContextBuilder:
         semantics: SemanticContextReader | None = None,
         effect_receipts: EffectReceiptStore | None = None,
         jobs: JobContextReader | None = None,
-        workspace_id: str | None = None,
-        workspace_sensitivity: ModelSensitivity | None = None,
-        local_file_context: FrozenJsonObject | None = None,
+        session_folder: Callable[[], SessionFolderContext | None] = lambda: None,
         save_folders: Callable[[], Mapping[str, Path]] | None = None,
         user_timezone: Callable[[], str | None] | None = None,
         max_context_evidence_bytes: int = 512 * 1_024,
@@ -372,25 +389,6 @@ class AgentContextBuilder:
             raise TypeError(
                 "a semantic context reader requires catalog semantic resource facts"
             )
-        if (workspace_id is None) != (workspace_sensitivity is None):
-            raise ValueError(
-                "workspace identity and sensitivity must be present together"
-            )
-        if workspace_id is not None and (
-            not isinstance(workspace_id, str)
-            or not workspace_id.startswith("workspace:sha256:")
-        ):
-            raise ValueError("workspace_id must be one admitted workspace identity")
-        if workspace_sensitivity is not None and not isinstance(
-            workspace_sensitivity, ModelSensitivity
-        ):
-            raise TypeError("workspace_sensitivity must be ModelSensitivity")
-        if local_file_context is not None and not isinstance(
-            local_file_context, FrozenJsonObject
-        ):
-            raise TypeError("local_file_context must be FrozenJsonObject")
-        if local_file_context is not None and workspace_id is None:
-            raise ValueError("local file context requires admitted local file access")
         if (
             not isinstance(max_context_evidence_bytes, int)
             or isinstance(max_context_evidence_bytes, bool)
@@ -402,25 +400,8 @@ class AgentContextBuilder:
         self._memory = memory
         self._skills = skills
         self._semantics = semantics
-        self._workspace_id = workspace_id
-        self._workspace_sensitivity = workspace_sensitivity
+        self._session_folder = session_folder
         self._save_folders = save_folders
-        self._local_file_context = (
-            local_file_context
-            if local_file_context is not None
-            else (
-                FrozenJsonObject.from_mapping(
-                    {
-                        "access": "workspace",
-                        "working_directory": ".",
-                        "home": None,
-                        "known_directories": {},
-                    }
-                )
-                if workspace_id is not None
-                else None
-            )
-        )
         self._semantic_catalog = (
             cast(SemanticCatalogContextReader, catalog)
             if semantics is not None
@@ -488,9 +469,11 @@ class AgentContextBuilder:
             if entry.load_mode is ToolLoadMode.PINNED
             for capability in entry.capabilities
         )
+        # The run's own folder; a machine run is told about none.
+        folder = self._session_folder() if run.origin in USER_ORIGINS else None
         local_file_context = (
-            self._local_file_context
-            if run.origin in USER_ORIGINS
+            folder.facts
+            if folder is not None
             and bool(tool_context.capability_ids & SOURCE_FILE_CAPABILITY_IDS)
             else None
         )
@@ -529,11 +512,7 @@ class AgentContextBuilder:
             raise ValueError("context must be prepared before the first model response")
 
         files_only = session_options.files_only
-        sensitivity = (
-            self._workspace_sensitivity
-            if run.origin in USER_ORIGINS and self._workspace_sensitivity is not None
-            else ModelSensitivity.PUBLIC
-        )
+        sensitivity = ModelSensitivity.PUBLIC if folder is None else folder.sensitivity
         sensitivity = max(
             (
                 sensitivity,
@@ -773,14 +752,9 @@ class AgentContextBuilder:
                 "run_id": run.id,
                 "source_ids": tuple(sorted(source_scope.source_ids)),
                 "resource_ids": tuple(sorted(source_scope.resource_ids)),
-                "workspace_id": (
-                    self._workspace_id if run.origin in USER_ORIGINS else None
-                ),
+                "workspace_id": None if folder is None else folder.workspace_id,
                 "workspace_sensitivity": (
-                    self._workspace_sensitivity.value
-                    if run.origin in USER_ORIGINS
-                    and self._workspace_sensitivity is not None
-                    else None
+                    None if folder is None else folder.sensitivity.value
                 ),
                 "files_only": files_only,
                 "execution_scope_digest": (

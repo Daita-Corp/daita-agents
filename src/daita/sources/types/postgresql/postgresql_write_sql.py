@@ -405,20 +405,24 @@ def verified_statement(
 
 
 def derived_select(
-    sql: str, types: Mapping[str, str], key: Sequence[str] | None
+    sql: str,
+    types: Mapping[str, str],
+    key: Sequence[str] | None,
+    shown_key: Sequence[str] = (),
 ) -> tuple[str, str | None]:
     """The preview SELECT and, where rows already exist, the one that locks them.
 
     Column types are only known live, so this runs after the source described the
     statement. It is a claim: a wrong one fails preview or fails verification. It is
     rendered from the tree, so literals the tree would change stay out of it.
+    ``shown_key`` columns come back as they are now, to name each updated row.
     """
 
     from ...dialects.postgresql import stash_escape_strings
 
     protected, stashed = stash_escape_strings(sql)
     _, shape, exp = _parsed(protected)
-    scan, lock = _derived_select(shape, types, key, exp)
+    scan, lock = _derived_select(shape, types, key, shown_key, exp)
     for placeholder, literal in stashed.items():
         scan = scan.replace(placeholder, literal)
         lock = None if lock is None else lock.replace(placeholder, literal)
@@ -426,7 +430,11 @@ def derived_select(
 
 
 def _derived_select(
-    shape: _Shape, types: Mapping[str, str], key: Sequence[str] | None, exp: Any
+    shape: _Shape,
+    types: Mapping[str, str],
+    key: Sequence[str] | None,
+    shown_key: Sequence[str],
+    exp: Any,
 ) -> tuple[str, str | None]:
     root, table = shape.root, shape.table
     alias = table.args.get("alias")
@@ -447,6 +455,10 @@ def _derived_select(
         f"CAST(NULL AS {_TEXT}) AS __daita_version",
     )
     update_cells, update_bound = _assignment_cells(shape, name, types, exp)
+    update_cells += tuple(
+        f"{_cell(_key_column(name, column, exp))} AS __daita_shown_key_{index}"
+        for index, column in enumerate(shown_key)
+    )
     with_sql = ""
     if root.args.get("with_") is not None:
         with_sql = root.args["with_"].sql(dialect="postgres", comments=False) + " "
@@ -604,11 +616,13 @@ def _key_cell(name: str, key: Sequence[str] | None, exp: Any) -> str:
     if key is None:
         return f"CAST(NULL AS {_TEXT})"
     cells = ", ".join(
-        f"CAST({name}.{exp.to_identifier(column, quoted=True).sql(dialect='postgres')} "
-        f"AS {_TEXT})"
-        for column in key
+        f"CAST({_key_column(name, column, exp)} AS {_TEXT})" for column in key
     )
     return f"CAST(pg_catalog.array_to_json(ARRAY[{cells}]) AS {_TEXT})"
+
+
+def _key_column(name: str, column: str, exp: Any) -> str:
+    return f"{name}.{exp.to_identifier(column, quoted=True).sql(dialect='postgres')}"
 
 
 def _where(root: Any) -> str:

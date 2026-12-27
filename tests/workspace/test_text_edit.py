@@ -411,7 +411,7 @@ async def test_computer_mode_approved_edit_replaces_only_the_external_bound_file
         artifact = await _edit_artifact(agent, receipt.artifact_id)
         binding = artifact.provenance.local_file_binding
         assert binding is not None
-        backend = agent._embedded._workspace_backend
+        backend = agent._embedded._session_folders.current.backend
         assert backend is not None
         assert binding.workspace_id != backend.workspace_id
         assert receipt.workspace_id == binding.workspace_id

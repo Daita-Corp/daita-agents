@@ -48,7 +48,6 @@ from daita.host.protocol import (
     REMOTE_AGENT_SURFACE,
     ConversationBusyError,
     EventType,
-    WorkspaceBusyError,
 )
 from daita.host.server import AREAS
 from daita.host.supervise import host_is_newer, host_status, stop_host
@@ -58,6 +57,7 @@ from daita.hosting.sources import SourceEditPreview
 from daita.llm.models import (
     FinishReason,
     ModelProfile,
+    ModelRequest,
     ModelResponse,
     ModelUsage,
     ToolCall,
@@ -82,6 +82,7 @@ from tests.support.host import (
     value,
     work_folder,
 )
+from tests.support.jobs import JobModel, reply
 from tests.support.mcp import MemoryKeychain
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 
@@ -779,8 +780,6 @@ async def test_host_errors_are_raised_as_the_same_exception_types(
 
         with pytest.raises(ConversationBusyError) as busy:
             await agent.run("Again.", conversation_id=active["conversation_id"])
-        with pytest.raises(WorkspaceBusyError) as moved:
-            await daita.connect("sales", cwd=harness.work("other"), root=harness.root)
         with pytest.raises(AgentNotFoundError):
             await daita.connect("nobody", root=harness.root)
 
@@ -791,7 +790,6 @@ async def test_host_errors_are_raised_as_the_same_exception_types(
         await agent.close()
 
     assert busy.value.conversation_id == active["conversation_id"]
-    assert moved.value.folder == harness.work()
     await bounded(
         lambda: _no_active_runs(harness),
     )
@@ -1021,7 +1019,9 @@ async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
 ) -> None:
     authorized = asyncio.Event()
     fake_openai_device_login(monkeypatch, authorized)
-    harness = await start_host(agent_options={"model_validator": _validator()})
+    harness = await start_host(
+        agent_options={"model_validator": _validator()}, sweep_seconds=0.02
+    )
     await harness.create_agent()
     agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
     # A pending question makes the agent busy, like an active run.
@@ -1036,15 +1036,66 @@ async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
         busy = value(await harness.http.get("/v1/agents/sales"))["model_route"]
         authorized.set()
         await asyncio.wait_for(login, 10)
-        reopened = await harness.http.post(
-            "/v1/agents/sales/open", json={"cwd": str(harness.work("other"))}
-        )
+
+        async def applied() -> bool:
+            status = value(await harness.http.get("/v1/agents/sales"))
+            return status["model_route"] == route
+
+        await bounded(applied)
     finally:
         authorized.set()
         await agent.close()
 
     assert busy is None
-    assert value(reopened)["model_route"] == route
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["job", "routine"])
+async def test_a_new_model_waits_for_a_background_run_and_then_applies(
+    start_host: StartHost, kind: str
+) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def work(_request: ModelRequest) -> ModelResponse:
+        started.set()
+        await release.wait()
+        return reply(text="Checked.")
+
+    model = JobModel()
+    model.script(main=[work], user=[work])
+    harness = await start_host(
+        model=model, agent_options={"model_validator": _validator()}, sweep_seconds=0.02
+    )
+    await harness.create_agent()
+    agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
+    try:
+        if kind == "job":
+            await agent.start_job("Check every invoice.")
+        else:
+            await agent.create_routine(
+                RoutineIntent(
+                    title="Invoices",
+                    prompt="Check every invoice.",
+                    schedule=IntervalSchedule(86_400, datetime.now(UTC)),
+                    run_immediately=True,
+                )
+            )
+        await asyncio.wait_for(started.wait(), 10)
+        before = harness.host.registry.opened("sales")
+
+        await agent.configure_model(**_OPENAI)
+        await asyncio.sleep(0.2)
+        assert harness.host.registry.opened("sales") is before
+
+        release.set()
+        await bounded(
+            lambda: harness.host.registry.opened("sales") not in {before, None}
+        )
+        # The run finished and delivered; nothing was cut off and run again.
+        assert len(await bounded(agent.list_deliveries)) == 1
+    finally:
+        await agent.close()
+    assert len(model.requests) == 1
 
 
 _OPENAI: dict[str, Any] = {

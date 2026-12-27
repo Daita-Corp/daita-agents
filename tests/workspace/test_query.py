@@ -898,9 +898,9 @@ async def test_invalid_folder_query_sql_fails_before_workspace_io(
     async def unexpected_binding(**_arguments):
         raise AssertionError("invalid SQL reached workspace manifest binding")
 
-    assert agent._embedded._workspace_backend is not None
+    assert agent._embedded._session_folders.current.backend is not None
     monkeypatch.setattr(
-        agent._embedded._workspace_backend,
+        agent._embedded._session_folders.current.backend,
         "bind_query_manifest",
         unexpected_binding,
     )

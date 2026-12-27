@@ -675,6 +675,7 @@ what protects the user in its place.
 | `src/daita/memory/`, `src/daita/skills/` | advisory memory, user profile and retained skills |
 | `src/daita/config.py` | immutable runtime and model configuration (`AgentConfig`) |
 | `src/daita/workspace.py` | local file access intent (`LocalWorkspace`) |
+| `src/daita/adapters/session_folders.py` | the agent's folder and the folder each run started in |
 | `src/daita/security/` | secret references and lazy resolution |
 | `src/daita/observation.py` | observation events and observer protocol |
 | `src/daita/storage/sql.py` | shared state operations and their transactions |
