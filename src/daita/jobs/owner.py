@@ -361,7 +361,7 @@ class JobOwner:
         grants = () if job is None else (await self.permissions(job)).grants
         lines = []
         for label, outcomes in (
-            ("Written", {EffectOutcome.SUCCEEDED}),
+            ("Written with the person's approval", {EffectOutcome.SUCCEEDED}),
             (
                 "Outcome unknown, may have been written",
                 {EffectOutcome.STARTED, EffectOutcome.UNCERTAIN},
