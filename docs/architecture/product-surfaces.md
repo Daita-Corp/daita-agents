@@ -72,6 +72,16 @@ notifies about new work. Each reopen is its own task, so a slow one delays no
 other agent. An agent that could not reopen stays in the sweep and in
 `daita host status`, and keeps an auto-started host from exiting as idle.
 
+An agent works in one client folder at a time, and moving it to another, or
+applying a new model, closes and reopens it, which cuts off its runs. So the
+host does either only while the agent is idle: no chat run, open question, job
+run or routine run in progress. Jobs and routines that only wait do not count.
+A client that opens a busy agent from another folder attaches to it as it is, so
+listing jobs or opening the TUI there disturbs nothing. A chat run needs its
+folder, so from another one it is refused with `WorkspaceBusyError` until the
+agent is idle. A new model saved meanwhile applies at the first sweep that finds
+the agent idle (`AgentRegistry.reopen_changed`).
+
 A client replaces a host only when the host is the same or an older version.
 A client older than the host leaves it running and reports that Daita was
 updated (`○ Daita updated: reopen` in the TUI), so a window left open across

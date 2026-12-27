@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 from dataclasses import replace
 
 import pytest
 
-from daita import Agent, JobState, LocalFileAccess
+from daita import Agent, JobState, LocalFileAccess, cli
 from daita.hosting.agent_home import read_writer_holder
 from daita.hosting.errors import HostActiveError
+from daita.llm.models import ModelRequest, ModelResponse
 from daita.storage.sqlite import SQLiteStateStore
 from tests.host.conftest import StartHost
 from tests.support.approval_learning import (
@@ -19,13 +22,14 @@ from tests.support.approval_learning import (
     _stop,
 )
 from tests.support.host import (
+    bounded,
     error_code,
     finished_run,
     pending_interaction,
     short_root,
     value,
 )
-from tests.support.jobs import stored_job
+from tests.support.jobs import JobModel, reply, stored_job
 from tests.support.mcp import MemoryKeychain
 from tests.support.workspace import workspace_for
 
@@ -90,6 +94,61 @@ async def test_a_busy_agent_keeps_its_folder_and_names_it(
     assert error["details"]["attributes"]["folder"]["v"] == str(
         harness.work().resolve()
     )
+
+
+async def test_a_client_in_another_folder_never_cuts_off_a_running_job(
+    start_host: StartHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def work(_request: ModelRequest) -> ModelResponse:
+        started.set()
+        await release.wait()
+        return reply(text="Checked.")
+
+    model = JobModel()
+    model.script(main=[work], user=[reply(text="Hi.")])
+    harness = await start_host(model=model)
+    await harness.create_agent()
+    here, other = harness.work().resolve(), harness.work("other")
+    job = value(
+        await harness.http.post(
+            "/v1/agents/sales/jobs", json={"objective": "Check every invoice."}
+        )
+    )
+    await asyncio.wait_for(started.wait(), 10)
+
+    # Listing from another folder shows the job and leaves the agent as it is.
+    code = await asyncio.to_thread(
+        cli.main,
+        ["--root", str(harness.root), "--workspace", str(other)]
+        + ["jobs", "list", "sales"],
+    )
+    listed = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert [item["job_id"] for item in listed] == [job.job_id]
+    status = value(await harness.http.get("/v1/agents/sales"))
+    assert status["workspace"].root == here
+
+    # A question there needs that folder, so it is refused while the job runs.
+    question = {"message": "Hi", "cwd": str(other)}
+    busy = await harness.http.post("/v1/agents/sales/runs", json=question)
+    assert (busy.status_code, error_code(busy)) == (409, "workspace_busy")
+
+    release.set()
+
+    async def done() -> bool:
+        current = value(await harness.http.get(f"/v1/agents/sales/jobs/{job.job_id}"))
+        return current.state is JobState.DONE
+
+    await bounded(done)
+    assert model.kinds() == ["job"]  # one run did all of it
+
+    # The idle agent moves to the folder of the next question again.
+    run = await harness.submit(**question)
+    await finished_run(harness.http, "sales", run["run_ref"])
+    status = value(await harness.http.get("/v1/agents/sales"))
+    assert status["workspace"].root == other.resolve()
 
 
 async def test_startup_opens_only_agents_with_background_work(
