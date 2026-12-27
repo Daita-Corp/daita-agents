@@ -123,6 +123,12 @@ def restore_catalog_snapshots(
     )
 
 
+def undo_revision_5_schema(connection: sqlite3.Connection) -> None:
+    """Restore revision 4's tables; callers own record and ledger edits."""
+
+    connection.execute("DROP TABLE conversation_permissions")
+
+
 def undo_revision_4_schema(connection: sqlite3.Connection) -> None:
     """Restore revision 3's tables; callers own record and ledger edits.
 
@@ -134,6 +140,7 @@ def undo_revision_4_schema(connection: sqlite3.Connection) -> None:
     receipts = connection.execute(
         f"SELECT {_RECEIPT_COLUMNS} FROM effect_receipts"
     ).fetchall()
+    undo_revision_5_schema(connection)
     restore_catalog_snapshots(connection)
     connection.execute("DROP TABLE effect_receipts")
     connection.execute("DROP TABLE jobs")

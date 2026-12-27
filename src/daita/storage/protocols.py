@@ -69,6 +69,12 @@ class StateStore(
 
     async def clear_conversations(self, agent_id: str) -> int: ...
 
+    async def revoke_conversation_permission(
+        self, agent_id: str, conversation_id: str, digest: str
+    ) -> bool:
+        """Remove one permission; False when the conversation does not hold it."""
+        ...
+
     async def tool_sql_reads(
         self, agent_id: str, tool_name: str, since: datetime
     ) -> tuple[tuple[datetime, str, str], ...]:

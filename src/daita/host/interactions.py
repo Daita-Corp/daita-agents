@@ -222,6 +222,7 @@ def approval_handler(
             reason=request.reason,
             requester=request.requester,
             always_allow=request.always_allow,
+            always_allow_scope=request.always_allow_scope,
         )
         ref = run_ref()
         waiting(ref, True)

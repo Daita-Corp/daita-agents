@@ -13,6 +13,7 @@ from typing import Any
 
 from daita import (
     ApprovalHandler,
+    ConversationPermission,
     ConversationRun,
     DeliveryInspection,
     DeliverySubjectKind,
@@ -725,6 +726,18 @@ class PresentationController:
     async def cancel_job(self, job_id: str) -> Job | None:
         return await self.require_agent().cancel_job(job_id)
 
+    async def conversation_permissions(self) -> tuple[ConversationPermission, ...]:
+        if self.conversation_id is None:
+            return ()
+        return await self.require_agent().conversation_permissions(self.conversation_id)
+
+    async def revoke_conversation_permission(self, permission_id: str) -> bool:
+        if self.conversation_id is None:
+            return False
+        return await self.require_agent().revoke_conversation_permission(
+            self.conversation_id, permission_id
+        )
+
     async def list_routines(self) -> tuple[ScheduledRoutineSummary, ...]:
         return await self.require_agent().list_routines(limit=50)
 
@@ -955,6 +968,12 @@ class PresentationController:
             return CommandOutcome(
                 "notice",
                 "Conversation  " + safe_display(conversation_id, fallback="new"),
+                conversation_id=conversation_id,
+            )
+        if name == "/permissions" and len(parts) == 1:
+            return CommandOutcome(
+                "screen",
+                screen="conversation_permissions",
                 conversation_id=conversation_id,
             )
         if name == "/conversation" and parts[1:] == ["clear"]:

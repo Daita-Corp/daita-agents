@@ -23,13 +23,12 @@ from ..capabilities import (
     ToolView,
 )
 from ..capability_runtime import CapabilityFailure, SideEffectPlan
+from ..grants import WRITE_OPERATIONS, TableWriteGrant, actions_projection
 from ..llm.models import ModelSensitivity, ToolCall
 from ..loop.models import USER_ORIGINS, RunInput
 from .models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
-    WRITE_OPERATIONS,
-    ActionGrant,
     RoutineControlAction,
     RoutineIntent,
     RoutineOccurrence,
@@ -37,7 +36,6 @@ from .models import (
     ScheduledRoutine,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
-    TableWriteGrant,
 )
 from .owner import (
     PreparedRoutine,
@@ -755,22 +753,8 @@ def routine_projection(item: ScheduledRoutine) -> dict[str, object]:
             for grant in item.grants
             if isinstance(grant, TableWriteGrant)
         ),
-        "actions_without_asking": actions_projection(item),
+        "actions_without_asking": actions_projection(item.grants),
     }
-
-
-def actions_projection(item: ScheduledRoutine) -> tuple[dict[str, object], ...]:
-    """The MCP actions a routine takes unasked, in the shape allow_actions takes."""
-
-    return tuple(
-        {
-            "tool": grant.tool_name,
-            "fixed": grant.fixed,
-            "may_change": grant.may_change,
-        }
-        for grant in item.grants
-        if isinstance(grant, ActionGrant)
-    )
 
 
 def _occurrence_payload(item: RoutineOccurrence) -> dict[str, object]:
@@ -826,6 +810,5 @@ __all__ = [
     "ROUTINE_LIST_CAPABILITY_ID",
     "ROUTINE_UPDATE_CAPABILITY_ID",
     "RoutineCapabilityDomain",
-    "actions_projection",
     "routine_capability_declarations",
 ]

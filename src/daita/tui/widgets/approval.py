@@ -177,6 +177,13 @@ class ApprovalPanel(Vertical):
             arguments_text=rendered,
             reason=request.reason,
             always_allow=request.always_allow,
+            always_allow_scope=request.always_allow_scope,
+        )
+        self.query_one("#approval-inline-always", Button).label = (
+            "a always allow"
+            # A background card's row also has to fit how to reach it.
+            if self._background or request.always_allow_scope == "routine"
+            else "a always allow in this conversation"
         )
         self._offers_always = self._reviewable and request.always_allow is not None
         self._arguments = request.always_allow_arguments

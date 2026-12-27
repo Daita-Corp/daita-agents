@@ -204,7 +204,7 @@ async def test_changing_the_tables_permission_ends_what_was_allowed(
 async def test_a_grant_the_routine_no_longer_holds_is_refused_before_the_write(
     fixture: _Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    routine_id = await fixture.routine("insert", "update")
+    routine_id = await fixture.routine("insert")
 
     load = CapabilityRuntime._routine_with_grants
 
@@ -213,7 +213,7 @@ async def test_a_grant_the_routine_no_longer_holds_is_refused_before_the_write(
         assert routine is not None
         (grant,) = routine.grants
         assert isinstance(grant, TableWriteGrant)
-        wider = replace(grant, operations=("insert", "update", "delete"))
+        wider = replace(grant, operations=("insert", "update"))
         return replace(routine, grants=(wider,))
 
     monkeypatch.setattr(CapabilityRuntime, "_routine_with_grants", outdated)

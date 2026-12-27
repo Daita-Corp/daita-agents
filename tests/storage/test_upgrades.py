@@ -54,6 +54,7 @@ from tests.storage._routine_history import restore_released_routines
 from tests.support.home_revisions import (
     catalog_snapshot_rows,
     undo_revision_4_schema,
+    undo_revision_5_schema,
 )
 from tests.support.host import StartHost, host_workspace
 from tests.support.mcp_actions import ActionFixture
@@ -586,6 +587,7 @@ async def test_an_existing_agent_moves_to_the_new_call_limits_and_keeps_its_own(
         json.dumps(config, separators=(",", ":"), sort_keys=True), encoding="utf-8"
     )
     with sqlite3.connect(home / "state.db") as connection:
+        undo_revision_5_schema(connection)
         connection.execute("DELETE FROM agent_home_migrations WHERE revision = 5")
     connection.close()
 

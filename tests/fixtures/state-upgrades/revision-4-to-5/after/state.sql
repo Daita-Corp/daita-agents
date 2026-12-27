@@ -8,7 +8,7 @@ INSERT INTO "agent_home_migrations" VALUES(1,'agent_home_revision_1','a08bdc56e3
 INSERT INTO "agent_home_migrations" VALUES(2,'0002_durable_adaptive_task_graph','cb98e978fcb6db71cc1cb3ee5532d92ce99117db7359a008a98a4651df1c20e2');
 INSERT INTO "agent_home_migrations" VALUES(3,'0003_framework_caller_authority','3357ee7ad8153e5160d06133082be89dca1e868f1529029f5b63988fae5dca42');
 INSERT INTO "agent_home_migrations" VALUES(4,'0004_foreground_analysis_evidence','462d5ad981152f9c7fb5f8d7253a7e692b87ffc33eb84ae67c079e8091a6957b');
-INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','cac0aeb4a09f24d2c2b1401518ef3448e2deb310e264b99b0ae2da06ed71e03f');
+INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','70e16ce7b27319fbcd69fb3e366cd99d2782f3cca48758527709f6dc1d2f23a2');
 CREATE TABLE analysis_evidence (
     agent_id TEXT NOT NULL,
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -101,6 +101,12 @@ CREATE TABLE catalog_source_state (
     PRIMARY KEY (agent_id, source_id)
 );
 INSERT INTO "catalog_source_state" VALUES('agent-golden-revision-1','source:sha256:3b1347ae31c8d9053145b2eb505ddc3466a8cc7ab65cc3ee700581cf29a36a67','{"__record__":"CatalogSourceState","fields":{"agent_id":"agent-golden-revision-1","current_sync_id":"sync-shop","keep_current":true,"last_change_at":null,"last_error_code":null,"last_full_check_at":null,"last_missed":null,"last_probe_at":null,"probe_cursor":null,"probe_tokens":{},"source_id":"source:sha256:3b1347ae31c8d9053145b2eb505ddc3466a8cc7ab65cc3ee700581cf29a36a67"}}');
+CREATE TABLE conversation_permissions (
+    agent_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    PRIMARY KEY(agent_id, conversation_id)
+);
 CREATE TABLE deliveries (
     agent_id TEXT NOT NULL,
     delivery_id TEXT NOT NULL,

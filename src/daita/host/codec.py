@@ -73,6 +73,7 @@ from ..distribution.models import (
     OutcomeState,
 )
 from ..errors import ErrorRetryability, StateCompatibilityCode
+from ..grants import ActionGrant, ConversationPermission, TableWriteGrant
 from ..hosting.home_upgrade import AgentHomeStatus
 from ..hosting.sources import SourceEditPreview, SourceEditResult
 from ..jobs.models import Job, JobState
@@ -599,6 +600,7 @@ _register(ArtifactRef, encode_artifact_ref, decode_artifact_ref)
 _register(ArtifactDeliveryReceipt, encode_delivery_receipt, decode_delivery_receipt)
 
 for _record in (
+    ActionGrant,
     AgentEvent,
     AgentHomeStatus,
     ApprovalRequest,
@@ -611,6 +613,7 @@ for _record in (
     CatalogStatus,
     CatalogSummary,
     CodexDevicePrompt,
+    ConversationPermission,
     ConversationRun,
     DeliveryInspection,
     DeliveryView,
@@ -656,6 +659,7 @@ for _record in (
     Transcript,
     WorkBoard,
     WorkCard,
+    TableWriteGrant,
 ):
     _register_dataclass(_record)
 

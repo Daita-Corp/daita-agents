@@ -54,6 +54,7 @@ from daita.distribution.models import (
     DeliveryInspection,
     DeliveryView,
 )
+from daita.grants import ActionGrant, ConversationPermission, TableWriteGrant
 from daita.hosting.home_upgrade import AgentHomeStatus
 from daita.hosting.sources import SourceEditResult
 from daita.jobs import Job, JobState
@@ -335,6 +336,37 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             Transcript: (await agent.transcript(origin.run_id),),
             tuple[ConversationRun, ...]: (
                 await agent.conversation_runs(origin.conversation_id),
+            ),
+            tuple[ConversationPermission, ...]: (
+                (
+                    ConversationPermission(
+                        "sha256:" + "1" * 64,
+                        "Orders",
+                        TableWriteGrant(
+                            source.id,
+                            "resource-1",
+                            "public.orders",
+                            ("insert", "update"),
+                            "sha256:" + "2" * 64,
+                        ),
+                        lapsed=False,
+                    ),
+                    ConversationPermission(
+                        "sha256:" + "3" * 64,
+                        None,
+                        ActionGrant(
+                            "mcp.post",
+                            "mcp_post",
+                            "Slack",
+                            "post",
+                            FrozenJsonObject.from_mapping({"channel": "C1"}),
+                            ("text",),
+                            "sha256:" + "4" * 64,
+                        ),
+                        lapsed=True,
+                    ),
+                ),
+                (),
             ),
             tuple[tuple[ToolCall, ToolResultBlock | None], ...]: (
                 await agent.tool_evidence(origin.run_id),

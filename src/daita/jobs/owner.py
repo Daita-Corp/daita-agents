@@ -20,6 +20,7 @@ from ..distribution.models import (
     conclusion_preview_projection,
 )
 from ..distribution.owner import construct_logical_delivery, conversation_inbox_target
+from ..grants import ActionGrant, ConversationPermissions, Grant
 from ..llm.models import ModelSensitivity
 from ..routines.owner import RoutineError, _resolve_sources
 from ..scope import ScopeRefs
@@ -90,6 +91,10 @@ class JobStore(Protocol):
     async def job_effect_receipts(
         self, agent_id: str, job_id: str
     ) -> tuple[EffectReceipt, ...]: ...
+
+    async def load_conversation_permissions(
+        self, agent_id: str, conversation_id: str
+    ) -> ConversationPermissions: ...
 
 
 class JobOwner:
@@ -270,11 +275,24 @@ class JobOwner:
     async def committed_writes(self, job_id: str) -> tuple[EffectReceipt, ...]:
         return await self._store.job_effect_receipts(self.agent_id, job_id)
 
+    async def permissions(self, job: Job) -> ConversationPermissions:
+        """What the person allowed in the conversation that started the job."""
+
+        return await self._store.load_conversation_permissions(
+            self.agent_id, job.conversation_id
+        )
+
     async def write_totals(
-        self, receipts: Iterable[EffectReceipt], *, limit: int
+        self,
+        receipts: Iterable[EffectReceipt],
+        *,
+        grants: Iterable[Grant] = (),
+        limit: int,
     ) -> tuple[Mapping[str, object], ...]:
         """Writes totalled by table and operation, or by tool for an MCP action.
 
+        An action allowed in advance is told apart by the values its permission
+        in ``grants`` fixes; once revoked, a permission no longer says them.
         The latest written come first; one last entry counts those past ``limit``.
         """
 
@@ -282,16 +300,26 @@ class JobOwner:
             item.id: item.display_name
             for item in await self._store.list_sources(self.agent_id)
         }
+        fixed = {
+            item.digest: _name(canonical_json(item.fixed))
+            for item in grants
+            if isinstance(item, ActionGrant) and item.fixed
+        }
         totals: dict[tuple[object, ...], dict[str, object]] = {}
         for receipt in receipts:
             facts: Mapping[str, object] = receipt.payload or {}
             table, source_id = facts.get("table"), facts.get("source_id")
             operation = facts.get("operation")
             tool = facts.get("remote_tool_name", receipt.capability_id)
-            key = (receipt.capability_id, source_id, table or tool, operation)
+            values = fixed.get(receipt.capability_grant_digest or "")
+            key = (receipt.capability_id, source_id, table or tool, operation, values)
             # Reinserted, so the latest written comes last.
             total = totals.pop(key, None) or (
-                {"tool": _name(tool), "writes": 0}
+                {
+                    "tool": _name(tool),
+                    **({"fixed": values} if values else {}),
+                    "writes": 0,
+                }
                 if table is None
                 else {
                     "operation": operation,
@@ -330,6 +358,7 @@ class JobOwner:
             for item in await self.committed_writes(job_id)
             if item.run_id in run_ids
         ]
+        grants = () if job is None else (await self.permissions(job)).grants
         lines = []
         for label, outcomes in (
             ("Written", {EffectOutcome.SUCCEEDED}),
@@ -340,6 +369,7 @@ class JobOwner:
         ):
             totals = await self.write_totals(
                 (item for item in receipts if item.outcome in outcomes),
+                grants=grants,
                 limit=_SUMMARY_TOTALS,
             )
             if totals:
@@ -743,7 +773,8 @@ def _name(value: object) -> str:
 def _total_text(total: Mapping[str, object]) -> str:
     writes = f"{total['writes']:,} write" + ("" if total["writes"] == 1 else "s")
     if "tool" in total:
-        return f"{total['tool']}, {writes}"
+        fixed = f" with {total['fixed']}" if "fixed" in total else ""
+        return f"{total['tool']}{fixed}, {writes}"
     if "table" not in total:
         return f"{total['other_tables_or_tools']} other tables or tools, {writes}"
     rows = f"{total['rows']:,} row" + ("" if total["rows"] == 1 else "s")

@@ -204,14 +204,23 @@ REVISION_4_DATABASE_SQL = (
     + RETIRE_SNAPSHOTS_SQL
 )
 SCHEMA_REVISION_4 = schema_from_sql(REVISION_4_DATABASE_SQL)
-# Revision 5 changes stored records and config.json, not yet any table.
-CURRENT_DATABASE_SQL = REVISION_4_DATABASE_SQL
+# What a person allowed in each conversation without asking again.
+CONVERSATION_PERMISSIONS_SQL = """
+CREATE TABLE conversation_permissions (
+    agent_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    PRIMARY KEY(agent_id, conversation_id)
+);
+"""
+CURRENT_DATABASE_SQL = REVISION_4_DATABASE_SQL + CONVERSATION_PERMISSIONS_SQL
 SCHEMA_REVISION_5 = schema_from_sql(CURRENT_DATABASE_SQL)
 CURRENT_SCHEMA = SCHEMA_REVISION_5
 
 __all__ = [
     "ARTIFACT_REGISTRY_SQL",
     "CATALOG_ENTRIES_SQL",
+    "CONVERSATION_PERMISSIONS_SQL",
     "CURRENT_DATABASE_SQL",
     "CURRENT_SCHEMA",
     "JOBS_SQL",

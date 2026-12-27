@@ -11,6 +11,8 @@ from dataclasses import replace
 from datetime import datetime
 
 from ..artifacts.models import ArtifactRef, artifact_ref_from_mapping
+from ..capabilities import ExecutionScopeKind
+from ..grants import ConversationPermissions
 from ..jobs.models import LIVE_JOB_STATES, MAX_JOB_LIST_PAGE_SIZE
 from ..llm.models import (
     CanonicalMessage,
@@ -19,6 +21,7 @@ from ..llm.models import (
     ToolResultBlock,
 )
 from ..loop.models import (
+    USER_ORIGINS,
     ConversationRun,
     LoopExit,
     LoopExitKind,
@@ -35,11 +38,13 @@ from ..routines.models import (
 from . import sql_jobs as _job_store, sql_routines as _routine_store
 from .sql_connection import SQLConnection, StateIntegrityError
 from .sqlite_codecs import (
+    decode_conversation_permissions,
     decode_loop_exit,
     decode_message,
     decode_routine_occurrence,
     decode_run_input,
     decode_scheduled_routine,
+    encode_conversation_permissions,
     encode_loop_exit,
     encode_message,
     encode_run_input,
@@ -420,7 +425,63 @@ def previous_turn_started_at(
     return None if row is None else decode_run_input(row[0]).created_at
 
 
+def load_permissions(
+    connection: SQLConnection, agent_id: str, conversation_id: str
+) -> ConversationPermissions:
+    row = connection.execute(
+        "SELECT data FROM conversation_permissions "
+        "WHERE agent_id = ? AND conversation_id = ?",
+        (agent_id, conversation_id),
+    ).fetchone()
+    if row is None:
+        return ConversationPermissions(agent_id, conversation_id)
+    return decode_conversation_permissions(
+        row[0], agent_id=agent_id, conversation_id=conversation_id
+    )
+
+
+def run_permissions(
+    connection: SQLConnection, run: RunInput
+) -> ConversationPermissions | None:
+    """What the person allowed in the conversation ``run`` works for.
+
+    A chat's own, or for a job and its sub-runs the one that started the job.
+    A routine's run has none: only its routine's grants cover it.
+    """
+
+    scope = run.execution_scope
+    if scope is None:
+        conversation_id = run.conversation_id if run.origin in USER_ORIGINS else None
+    elif scope.scope_kind is ExecutionScopeKind.JOB and scope.job_id is not None:
+        job = _job_store.load_job(connection, run.agent_id, scope.job_id)
+        conversation_id = None if job is None else job.conversation_id
+    else:
+        conversation_id = None
+    if conversation_id is None:
+        return None
+    return load_permissions(connection, run.agent_id, conversation_id)
+
+
+def save_permissions(connection: SQLConnection, value: ConversationPermissions) -> None:
+    key = (value.agent_id, value.conversation_id)
+    connection.execute(
+        "DELETE FROM conversation_permissions "
+        "WHERE agent_id = ? AND conversation_id = ?",
+        key,
+    )
+    if value.grants:
+        connection.execute(
+            "INSERT INTO conversation_permissions(agent_id, conversation_id, data) "
+            "VALUES (?, ?, ?)",
+            (*key, encode_conversation_permissions(value)),
+        )
+
+
 def clear_conversations(connection: SQLConnection, agent_id: str) -> int:
+    # A permission ends with its conversation; a job still running asks again.
+    connection.execute(
+        "DELETE FROM conversation_permissions WHERE agent_id = ?", (agent_id,)
+    )
     # A live job's runs and running sub-runs are its working state.
     live_job_conversations = {
         conversation_id

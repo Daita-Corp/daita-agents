@@ -12,14 +12,12 @@ from zoneinfo import ZoneInfo
 
 from .._json import FrozenJsonObject, canonical_json
 from ..adapters.mcp import (
-    MCPBindingState,
     MCPServerBinding,
     MCPToolBinding,
     mcp_action_fingerprint,
     validate_mcp_schema_value,
 )
 from ..capabilities import (
-    OperationalEffect,
     RecoveryKind,
     ToolRecovery,
     looks_secret_shaped,
@@ -27,6 +25,17 @@ from ..capabilities import (
 )
 from ..distribution import Delivery, OutcomeArtifactReference
 from ..errors import DaitaError, ErrorRetryability
+from ..grants import (
+    ActionGrant,
+    TableWriteGrant,
+    action_card,
+    enabled_actions,
+    enabled_writes,
+    lapsed,
+    sorted_grants,
+    text_digest,
+    write_text,
+)
 from ..loop.models import LoopExit, Transcript
 from ..scope import SOURCE_REF_PREFIX, ScopeRefs, scope_refs
 from ..sources.models import SourceRegistration
@@ -36,7 +45,6 @@ from .models import (
     MAX_ROUTINE_IDENTITY_ITEMS,
     MAX_ROUTINE_LIST_PAGE_SIZE,
     SCHEDULE_INTERPRETER_REVISION,
-    ActionGrant,
     AmbiguousTimePolicy,
     CalendarDaySelector,
     CalendarSchedule,
@@ -51,9 +59,6 @@ from .models import (
     ScheduledRoutine,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
-    TableWriteGrant,
-    sorted_grants,
-    text_digest,
 )
 from .schedule import validate_schedule
 from .temporal import next_weekday_utc, system_user_timezone
@@ -391,8 +396,10 @@ class RoutineOwner:
             else current.title if current is not None else ""
         )
         names = {item.id: item.display_name for item in registrations}
-        scopes = await self._write_scopes(
-            source_ids if intent.allow_writes or current and current.grants else ()
+        scopes = await enabled_writes(
+            self._store,
+            self.agent_id,
+            source_ids if intent.allow_writes or current and current.grants else (),
         )
         held = () if current is None else current.grants
         # A person approved the held grants for the current prompt and sources.
@@ -403,8 +410,10 @@ class RoutineOwner:
             == (current.authorized_instruction, current.source_ids)
             else ()
         )
-        actions = await self._mcp_actions(
-            intent.allow_actions or any(isinstance(g, ActionGrant) for g in kept)
+        actions = (
+            await enabled_actions(self._store, self.agent_id)
+            if intent.allow_actions or any(isinstance(g, ActionGrant) for g in kept)
+            else {}
         )
         grants = sorted_grants(
             (
@@ -499,9 +508,9 @@ class RoutineOwner:
             if any(isinstance(item, kind) for item in grants):
                 allowed[field] = tuple(
                     (
-                        _grant_text(item, names, scopes)
+                        write_text(item, names, scopes)
                         if isinstance(item, TableWriteGrant)
-                        else _action_card(item, actions)
+                        else action_card(item, actions)
                     )
                     for item in grants
                     if isinstance(item, kind)
@@ -581,31 +590,11 @@ class RoutineOwner:
             routine_id,
             limit=MAX_ROUTINE_HISTORY_PAGE_SIZE,
         )
-        scopes = await self._write_scopes(
-            tuple(
-                sorted(
-                    {
-                        item.source_id
-                        for item in routine.grants
-                        if isinstance(item, TableWriteGrant)
-                    }
-                )
-            )
-        )
-        actions = await self._mcp_actions(
-            any(isinstance(item, ActionGrant) for item in routine.grants)
-        )
-        lapsed = (
-            item.label
-            for item in routine.grants
-            if not (
-                _applies(item, scopes)
-                if isinstance(item, TableWriteGrant)
-                else _action_applies(item, actions)
-            )
-        )
+        asks_again = await lapsed(self._store, self.agent_id, routine.grants)
         return ScheduledRoutineInspection(
-            routine, tuple(occurrences), tuple(dict.fromkeys(lapsed))
+            routine,
+            tuple(occurrences),
+            tuple(dict.fromkeys(item.label for item in asks_again)),
         )
 
     async def list_active_occurrences(
@@ -714,34 +703,6 @@ class RoutineOwner:
             )
         self._notify()
         return updated
-
-    async def _write_scopes(
-        self, source_ids: tuple[str, ...]
-    ) -> dict[str, RelationalWriteScope]:
-        """The tables a person enabled for writing in these sources, by table ID."""
-
-        return {
-            scope.resource_id: scope
-            for source_id in source_ids
-            for scope in await self._store.list_relational_write_scopes(
-                self.agent_id, source_id
-            )
-        }
-
-    async def _mcp_actions(
-        self, needed: object
-    ) -> dict[str, tuple[MCPServerBinding, MCPToolBinding]]:
-        """The MCP actions a person enabled, by the name the model calls them."""
-
-        if not needed:
-            return {}
-        return {
-            tool.local_name: (binding, tool)
-            for binding in await self._store.list_mcp_bindings(self.agent_id)
-            if binding.state is MCPBindingState.ACTIVE
-            for tool in binding.tools
-            if tool.operational_effect is not OperationalEffect.NONE
-        }
 
     async def _load_owned(self, routine_id: str) -> ScheduledRoutine | None:
         if not isinstance(routine_id, str) or not routine_id:
@@ -1069,30 +1030,6 @@ def _resolve_grants(
     return tuple(grants[key] for key in sorted(grants))
 
 
-def _applies(
-    grant: TableWriteGrant, scopes: Mapping[str, RelationalWriteScope]
-) -> bool:
-    scope = scopes.get(grant.resource_id)
-    return (
-        scope is not None
-        and scope.authorization_fingerprint == grant.permission_fingerprint
-    )
-
-
-def _grant_text(
-    grant: TableWriteGrant,
-    names: Mapping[str, str],
-    scopes: Mapping[str, RelationalWriteScope],
-) -> str:
-    text = (
-        f"{names.get(grant.source_id, grant.source_id)}, {grant.table}: "
-        + ", ".join(grant.operations)
-    )
-    if not _applies(grant, scopes):
-        return text + " (asks: the table's write permission changed)"
-    return text + f", up to {scopes[grant.resource_id].max_rows} rows per write"
-
-
 async def _resolve_action_grants(
     requested: tuple[FrozenJsonObject, ...],
     actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]],
@@ -1185,31 +1122,6 @@ async def _resolve_action_grants(
             )
         grants.append(grant)
     return tuple(grants)
-
-
-def _action_applies(
-    grant: ActionGrant, actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]]
-) -> bool:
-    current = actions.get(grant.tool_name)
-    return (
-        current is not None
-        and mcp_action_fingerprint(*current) == grant.permission_fingerprint
-    )
-
-
-def _action_card(
-    grant: ActionGrant, actions: Mapping[str, tuple[MCPServerBinding, MCPToolBinding]]
-) -> dict[str, object]:
-    return {
-        "action": grant.label
-        + (
-            ""
-            if _action_applies(grant, actions)
-            else " (asks: the server or the action changed)"
-        ),
-        "always": grant.fixed or "Nothing is fixed",
-        "may_change": grant.may_change or "Nothing else",
-    }
 
 
 def save_reason(card: Mapping[str, object], *, created: bool) -> str:

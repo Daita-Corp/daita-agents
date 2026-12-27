@@ -1,4 +1,4 @@
-"""Add skipped-slot history and grants to routines; raise old default model call limits."""
+"""Add routine skip history and grants, conversation permissions and longer call limits."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from ..sqlite_schema import SCHEMA_REVISION_5
+from ..sqlite_schema import CONVERSATION_PERMISSIONS_SQL, SCHEMA_REVISION_5
 from .models import HomeMigration
 
 # Literal copies: a released migration must not follow later defaults.
@@ -83,6 +83,8 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
     if source_shape is not None:
         raise ValueError("Unknown routine history migration source")
     with sqlite3.connect(home / "state.db") as connection:
+        # Empty: no conversation could be allowed anything before.
+        connection.executescript(CONVERSATION_PERMISSIONS_SQL)
         for agent_id, routine_id, encoded in connection.execute(
             "SELECT agent_id, routine_id, data FROM scheduled_routines"
         ).fetchall():
@@ -111,6 +113,7 @@ REVISION_5 = HomeMigration(
         "skipped times, all starting empty: earlier skips were only logged. "
         "Each routine gains an empty list of writes it may make without asking, so existing "
         "routines keep asking. "
+        "A new, empty table holds what a person allows in one conversation. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it."
     ),

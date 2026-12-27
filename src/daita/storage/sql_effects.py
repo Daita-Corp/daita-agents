@@ -6,14 +6,15 @@ Every function runs inside a caller-owned transaction or read connection;
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 
 from ..capabilities import EffectEvidenceBasis, EffectObservation, ExecutionScopeKind
+from ..grants import Grant
 from ..jobs.models import JobState
 from ..routines.models import RoutineOccurrenceDisposition, RoutineState
-from . import sql_jobs as _job_store
+from . import sql_conversations as _conversation_store, sql_jobs as _job_store
 from .sql_connection import SQLConnection, required_row
 from .sql_routines import (
     _load_routine_occurrence_row,
@@ -169,8 +170,30 @@ def list_receipts(
     return tuple(decode_receipt(row[0]) for row in rows)
 
 
+def _under_current_grant(
+    receipt: EffectReceipt,
+    grants: Iterable[Grant],
+    facts: Mapping[str, object] | None,
+    refusal: str,
+) -> EffectReceipt:
+    """``receipt`` naming the grant that allows its effect now.
+
+    Not the one matched earlier: a person may have widened it since, which
+    replaces it. In the caller's transaction, so revoking stops an effect that
+    has not started.
+    """
+
+    for grant in grants:
+        if facts is not None and grant.covers(facts):
+            return replace(receipt, capability_grant_digest=grant.digest)
+    raise EffectReceiptConflictError(refusal)
+
+
 def start_receipt(
-    connection: SQLConnection, receipt: EffectReceipt, max_receipts_per_run: int
+    connection: SQLConnection,
+    receipt: EffectReceipt,
+    max_receipts_per_run: int,
+    grant_facts: Mapping[str, object] | None,
 ) -> EffectReceipt:
     identity = connection.execute(
         "SELECT data FROM metadata WHERE key = 'identity'"
@@ -226,7 +249,14 @@ def start_receipt(
         else None
     )
     if receipt.capability_grant_digest is not None and receipt.routine_id is None:
-        raise EffectReceiptConflictError("only a routine's receipt can carry a grant")
+        permissions = _conversation_store.run_permissions(connection, run)
+        receipt = _under_current_grant(
+            receipt,
+            () if permissions is None else permissions.grants,
+            grant_facts,
+            "the person no longer allows this in the conversation without "
+            "asking; nothing was written",
+        )
     if job_id is not None:
         job = _job_store.load_job(connection, receipt.agent_id, job_id)
         if (
@@ -272,12 +302,12 @@ def start_receipt(
             raise EffectReceiptConflictError(
                 "receipt occurrence claim is no longer current"
             )
-        if receipt.capability_grant_digest is not None and (
-            receipt.capability_grant_digest
-            not in {item.digest for item in routine[0].grants}
-        ):
-            raise EffectReceiptConflictError(
-                "the routine no longer holds the grant this receipt carries"
+        if receipt.capability_grant_digest is not None:
+            receipt = _under_current_grant(
+                receipt,
+                routine[0].grants,
+                grant_facts,
+                "the routine no longer holds a grant for this; nothing was written",
             )
     connection.execute(
         "INSERT INTO effect_receipts(agent_id, id, run_id, call_id, operation_key, routine_id, occurrence_id, grant_digest, unresolved, job_id, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",

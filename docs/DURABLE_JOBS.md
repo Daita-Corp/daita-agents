@@ -35,9 +35,14 @@ and the job's clock stops while the card is open. If nobody answers within 10
 minutes, nothing is written and the job waits as *Needs you*; answer to let it
 continue, and it asks again if it still needs that step. A job with no approval
 handler (`Agent.start_job` on an agent opened without one) refuses the action
-with `approval_unavailable` and waits the same way. Sub-runs cannot ask for
-approval, so their writes are refused and the main run can do them instead;
-the sub-run's summary names each refused tool. Nor can they start further
+with `approval_unavailable` and waits the same way.
+
+Press `a` (**always allow**) on a card, in the chat that started the job or on the
+job's own card, and the job and its sub-runs make that kind of write without asking
+again (see [Writes without asking](RELATIONAL_WRITES.md#writes-without-asking)). The
+job also reports the values you kept fixed for an MCP action it has taken. Sub-runs
+cannot ask: a write you have not allowed is refused and the main run can do it
+instead; the sub-run's summary names each refused tool. Nor can they start further
 sub-runs, ask you questions or start jobs.
 
 A scheduled routine's run can hand pieces to sub-runs too. They run inside the

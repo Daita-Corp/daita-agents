@@ -63,7 +63,10 @@ schemas into every load result. Schemas obtained through
 inspection remain in the exact transcript after the callable set changes. Exact inspection returns either the complete contract or
 bounded fragments; use its `contract_digest`, child JSON Pointer `path`, and
 `next_offset` to retrieve omitted portions. Partial data never claims completeness.
-An action, in any run, uses the normal exact approval at invocation. Inspection checks current local
+An action, in any run, uses the normal exact approval at invocation, unless the
+person allowed it for the conversation or routine. A chat, job or routine run is told
+the actions it may take that way, with their exact fixed values; this only informs it,
+and the run becomes at least as sensitive as the call the values came from. Inspection checks current local
 applicability within the frozen candidates; remote identity/schema checks still
 belong to invocation. Framework inbox
 destinations concern report delivery; an MCP action's destination is defined by

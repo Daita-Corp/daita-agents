@@ -29,6 +29,7 @@ from ..distribution.models import (
     validate_outcome_artifact_references,
 )
 from ..distribution.owner import construct_logical_delivery, conversation_inbox_plan
+from ..grants import allowing
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import MessageRole, ModelSensitivity, ToolResultBlock
 from ..llm.pricing import (
@@ -638,7 +639,8 @@ def allow_routine_write(
         or loaded[0].state is not RoutineState.ACTIVE
     ):
         return False
-    _replace_routine_row(connection, loaded[1], loaded[0].allowing(grant_facts))
+    routine = replace(loaded[0], grants=allowing(loaded[0].grants, grant_facts))
+    _replace_routine_row(connection, loaded[1], routine)
     return True
 
 
