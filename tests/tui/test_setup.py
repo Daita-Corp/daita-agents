@@ -17,8 +17,9 @@ from daita import (
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.host.client import RemoteAgent
 from daita.llm.discovery import DiscoveredModel
-from daita.llm.models import FinishReason, ModelResponse, ToolCall
+from daita.llm.models import FinishReason, ModelProfile, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
+from daita.llm.routing import ModelRoute, ModelRouteCandidate
 from daita.security import EmptySecretProvider
 from daita.sources.models import SourceHealth
 from daita.sources.registry import SourceTestResult
@@ -38,6 +39,7 @@ from tests.tui._support import (
     Footer,
     FormAgent,
     Input,
+    ModelConnectionsScreen,
     ModelSetupScreen,
     OptionList,
     Path,
@@ -314,6 +316,8 @@ async def test_agent_picker_recovers_incompatible_model_settings_for_replacement
     # The agents' state is prepared in process, then the host opens it.
     root = short_root()
     keychain = MemoryKeychain()
+    # A readable saved login is still offered.
+    expected = ModelConnectionsScreen if failure == "mcp_schema" else ModelSetupScreen
     identity, _ = conformance_identities()
     legacy = await Agent.create(
         "legacy-model",
@@ -409,11 +413,11 @@ async def test_agent_picker_recovers_incompatible_model_settings_for_replacement
 
         for _ in range(40):
             await pilot.pause(0.05)
-            if isinstance(app.screen, ModelSetupScreen):
+            if isinstance(app.screen, expected):
                 break
         setup = app.screen
         assert app._startup_error is None
-        assert isinstance(setup, ModelSetupScreen)
+        assert isinstance(setup, expected)
         assert "no longer compatible" in str(
             setup.query_one("#model-help", Static).content
         )
@@ -665,6 +669,155 @@ async def test_boot_and_empty_chat_show_the_responsive_daita_welcome(
         await opened.close()
 
 
+def _connection(
+    provider_id: str, key: str | None = None, base_url: str | None = None
+) -> ModelRouteCandidate:
+    return ModelRouteCandidate(
+        provider_id=provider_id,
+        profile=ModelProfile(
+            id=provider_id, context_window_tokens=8_192, max_output_tokens=1_024
+        ),
+        base_url=base_url,
+        secret_reference=None if key is None else SecretReference.keychain(key),
+    )
+
+
+class _ConnectedAgent:
+    """An agent with saved connections; ``rejects`` names a provider whose key fails."""
+
+    def __init__(self, *connections: ModelRouteCandidate, rejects: str = "") -> None:
+        self.connections = connections
+        self.model_route = ModelRoute(connections[:1])
+        self.rejects = rejects
+        self.configured: list[dict[str, Any]] = []
+
+    async def list_model_connections(self) -> tuple[ModelRouteCandidate, ...]:
+        return self.connections
+
+    async def disconnect_model(self, *, provider: str) -> None:
+        self.connections = tuple(
+            item
+            for item in self.connections
+            if not item.provider_id.startswith(f"{provider}:")
+        )
+
+    async def configure_model(self, **values: Any) -> None:
+        if values["provider"] == self.rejects and values.get("api_key") is None:
+            raise ValueError("key rejected")
+        self.configured.append(
+            {key: value for key, value in values.items() if value is not None}
+        )
+
+    def model_requires_explicit_limits(self, **_: str) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.tui_driven
+async def test_model_list_switches_in_one_step_and_disconnects():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    agent = _ConnectedAgent(
+        _connection("anthropic:claude-test", "a"),
+        _connection("openai:gpt-test", "b"),
+        _connection("ollama:local"),
+    )
+    app.controller.agent = agent  # type: ignore[assignment]
+    async with app.run_test(size=(90, 30)) as pilot:
+        choosing = asyncio.create_task(app._choose_model())
+        await settle_until(
+            pilot, lambda: isinstance(app.screen, ModelConnectionsScreen)
+        )
+        screen = app.screen
+        await pilot.pause()
+        listing = screen.query_one("#model-connections", OptionList)
+        rows = [str(listing.get_option_at_index(i).prompt) for i in range(4)]
+        assert "in use" in rows[0]
+        assert not any("in use" in row for row in rows[1:])
+
+        # The model in use stays; another one goes after a yes.
+        await pilot.press("d")
+        await pilot.pause()
+        assert app.screen is screen
+        assert len(agent.connections) == 3
+        await pilot.press("down", "d")
+        await settle_until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y")
+        await settle_until(pilot, lambda: listing.option_count == 3)
+        assert app.screen is screen
+
+        await pilot.press("down", "enter")
+        assert await asyncio.wait_for(choosing, 5) is True
+        app.exit(0)
+    assert agent.configured == [{"provider": "ollama"}]
+
+
+@pytest.mark.tui_driven
+async def test_a_rejected_saved_key_asks_for_a_new_one_with_the_settings_kept():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    agent = _ConnectedAgent(
+        _connection("anthropic:claude-test", "a"),
+        _connection("corp:house-model", "b", "https://models.corp.test/v1"),
+        rejects="corp",
+    )
+    app.controller.agent = agent  # type: ignore[assignment]
+    async with app.run_test(size=(90, 40)) as pilot:
+        choosing = asyncio.create_task(app._choose_model())
+        await settle_until(
+            pilot, lambda: isinstance(app.screen, ModelConnectionsScreen)
+        )
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await settle_until(pilot, lambda: isinstance(app.screen, ModelSetupScreen))
+        form = app.screen
+        await settle_until(
+            pilot,
+            lambda: "key rejected"
+            in str(form.query_one("#onboard-error", Label).render()),
+        )
+        assert agent.configured == []
+        form.query_one("#model-secret", Input).value = "new-key"
+        await pilot.pause()
+        assert await pilot.click("#save-model")
+        assert await asyncio.wait_for(choosing, 5) is True
+        app.exit(0)
+    assert agent.configured == [
+        {
+            "provider": "corp",
+            "model": "house-model",
+            "api_key": "new-key",
+            "base_url": "https://models.corp.test/v1",
+            "context_window_tokens": 8_192,
+            "max_output_tokens": 1_024,
+        }
+    ]
+
+
+@pytest.mark.tui_driven
+async def test_another_model_of_the_provider_in_use_needs_no_key():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    agent = _ConnectedAgent(_connection("corp:house-model", "b", "https://corp.test"))
+    app.controller.agent = agent  # type: ignore[assignment]
+    async with app.run_test(size=(90, 40)) as pilot:
+        choosing = asyncio.create_task(app._choose_model())
+        await settle_until(
+            pilot, lambda: isinstance(app.screen, ModelConnectionsScreen)
+        )
+        await pilot.pause()
+        await pilot.press("enter")
+        await settle_until(pilot, lambda: isinstance(app.screen, ModelSetupScreen))
+        await pilot.pause()
+        app.screen.query_one("#model-id", Input).value = "larger-model"
+        await pilot.pause()
+        assert await pilot.click("#save-model")
+        assert await asyncio.wait_for(choosing, 5) is True
+        app.exit(0)
+    (saved,) = agent.configured
+    assert (saved["provider"], saved["model"]) == ("corp", "larger-model")
+    assert "api_key" not in saved
+
+
 @pytest.mark.tui_driven
 @pytest.mark.parametrize(
     "login_mode", ("first_login", "reuse", "reconnect", "reuse_failure")
@@ -675,22 +828,11 @@ async def test_model_setup_uses_codex_device_login_without_api_key(login_mode):
     verification: list[tuple[str, str]] = []
     authentication_started = asyncio.Event()
     authorization_release = asyncio.Event()
-    if login_mode != "first_login":
-
-        class _OpenedAgent:
-            model_route = SimpleNamespace(
-                candidates=(
-                    SimpleNamespace(
-                        provider_id="codex:gpt-5.6-sol",
-                        secret_reference=SecretReference.keychain("saved-subscription"),
-                    ),
-                )
-            )
-
-            async def close(self):
-                return None
-
-        app.controller.agent = _OpenedAgent()  # type: ignore[assignment]
+    saved = (
+        ()
+        if login_mode == "first_login"
+        else (_connection("codex:gpt-5.6-sol", "saved-subscription"),)
+    )
 
     app.controller.model_requires_explicit_limits = (  # type: ignore[method-assign]
         lambda **_kwargs: False
@@ -725,7 +867,9 @@ async def test_model_setup_uses_codex_device_login_without_api_key(login_mode):
 
     async with app.run_test(size=(90, 30)) as pilot:
         try:
-            modal_task = asyncio.create_task(app._await_modal(ModelSetupScreen()))
+            modal_task = asyncio.create_task(
+                app._await_modal(ModelSetupScreen(connections=saved))
+            )
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, ModelSetupScreen)

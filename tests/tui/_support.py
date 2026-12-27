@@ -43,6 +43,7 @@ __all__ = (
     "MockModelProvider",
     "ModelResponse",
     "ModelSensitivity",
+    "ModelConnectionsScreen",
     "ModelSetupScreen",
     "ObserverEvent",
     "Offset",
@@ -204,6 +205,7 @@ from daita.tui.screens.confirm import ConfirmScreen
 from daita.tui.screens.jobs import JobsScreen
 from daita.tui.screens.onboarding import (
     AgentCreateScreen,
+    ModelConnectionsScreen,
     ModelSetupScreen,
     SourceSetupScreen,
 )

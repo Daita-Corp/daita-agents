@@ -21,6 +21,7 @@ from daita import Agent, AgentConfig, SQLiteSource, cli
 from daita.errors import StateCompatibilityCode, StateCompatibilityError
 from daita.hosting import home_upgrade as coordinator
 from daita.hosting.configuration import (
+    _encode_agent_config,
     _encode_model_profile,
     _model_route,
     _write_model_configuration,
@@ -172,7 +173,9 @@ async def _create_rich_home(tmp_path: Path, name: str = "atlas") -> tuple[Path, 
     home = agent.home
     agent_id = agent.id
     await agent.close()
-    _write_model_configuration(home, AgentConfig(model_route=route))
+    _write_model_configuration(
+        home, _encode_agent_config(AgentConfig(model_route=route))
+    )
 
     now = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
     run = RunInput(
@@ -325,6 +328,7 @@ def _make_preproduction_home(home: Path, shape: str) -> None:
         "backoff_seconds": retry["backoff_seconds"],
     }
     del config["model_call_policy"]
+    del config["connections"]
     config_path.write_text(
         json.dumps(config, separators=(",", ":"), sort_keys=True),
         encoding="utf-8",

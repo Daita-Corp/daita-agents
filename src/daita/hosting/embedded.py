@@ -205,6 +205,7 @@ from ..llm.provider_definitions import (
 )
 from ..llm.routing import (
     ModelRoute,
+    ModelRouteCandidate,
 )
 from ..llm.subscription_auth import CodexDevicePrompt, login_codex_subscription
 from ..loop.driver import (
@@ -363,20 +364,25 @@ from .agent_home import (
 from .configuration import (
     _admit_host_model,
     _configuration_was_injected,
+    _connection_for,
+    _connection_provider,
     _credential_account,
     _credential_reference_is_owned,
     _diagnostic_sink,
+    _encode_agent_config,
     _injected_concurrency_key,
-    _keychain_references,
     _model_execution_contracts,
     _model_route,
     _owned_agent_credential_references,
+    _owned_model_credential_references,
     _owned_source_credential_references,
     _read_model_configuration,
     _read_model_configuration_document,
     _resolve_configuration,
     _resolve_credential_session,
+    _saved_connections,
     _stage_c_model_routes,
+    _usable_connections,
     _validate_custom_loop,
     _validate_model_route,
     _write_model_configuration,
@@ -2551,11 +2557,64 @@ class EmbeddedAgent:
             on_progress=on_progress,
         )
 
+    async def list_model_connections(self) -> tuple[ModelRouteCandidate, ...]:
+        """The saved connections, one per provider, latest used first."""
+
+        self._require_open()
+        if self._home is None:
+            return ()  # The caller owns externally stored configuration.
+        document = await asyncio.to_thread(
+            _read_model_configuration_document, self.home
+        )
+        try:
+            entries = _saved_connections(document)
+        except AgentHomeError:
+            return ()  # Unreadable settings wait for a person to replace them.
+        return _usable_connections(entries, agent_id=self.identity.id)
+
+    async def disconnect_model(self, *, provider: str) -> None:
+        """Forget one saved connection and delete its key."""
+
+        provider = provider.strip().lower()
+        async with self._admit_owned_system_work(
+            "model-disconnect", self._model_management_lock
+        ):
+            self._require_open()
+            document = await asyncio.to_thread(
+                _read_model_configuration_document, self.home
+            )
+            entries = _saved_connections(document)
+            kept = [item for item in entries if _connection_provider(item) != provider]
+            if len(kept) == len(entries):
+                raise ValueError(f"there is no saved connection for {provider}")
+            assert isinstance(document, dict)
+            remaining = {**document, "connections": kept}
+            before = _owned_model_credential_references(self.identity.id, document)
+            after = _owned_model_credential_references(self.identity.id, remaining)
+            # The open agent keeps its route until it is reopened, so the saved
+            # route and the running one both count as in use.
+            running = () if self.model_route is None else self.model_route.candidates
+            in_use = {
+                _connection_provider(item)
+                for item in document["model_route"]["candidates"]
+            } | {item.provider_id.partition(":")[0] for item in running}
+            if provider in in_use:
+                raise ValueError(
+                    f"{provider} is the model in use; switch to another model first"
+                )
+            # The key goes first: if a later step fails, the connection is still
+            # listed and disconnecting it again finishes the job.
+            for uri in before.keys() - after.keys():
+                await self._keychain.delete(before[uri])
+            await _await_sync_completion(
+                lambda: _write_model_configuration(self.home, remaining)
+            )
+
     async def configure_model(
         self,
         *,
         provider: str,
-        model: str,
+        model: str | None = None,
         api_key: str | None = None,
         subscription_credential: str | None = None,
         base_url: str | None = None,
@@ -2568,10 +2627,30 @@ class EmbeddedAgent:
 
         The active loop is deliberately left unchanged. Callers close and reopen
         the agent before using the replacement route.
-        Omitting a subscription credential reuses the current primary route's
-        login only for the same subscription provider and endpoint.
+        Omitting the credential reuses the provider's saved login, only at the
+        address it was saved for. Omitting the model switches to the provider's
+        saved connection exactly as it was last used.
         """
 
+        saved: ModelRouteCandidate | None = None
+        if model is None:
+            if any(
+                value is not None
+                for value in (
+                    base_url,
+                    context_window_tokens,
+                    max_output_tokens,
+                    reasoning_effort,
+                )
+            ):
+                raise ValueError("choose a model to change its settings")
+            saved = _connection_for(await self.list_model_connections(), provider)
+            if saved is None:
+                raise ValueError(
+                    f"there is no saved connection for {provider}; choose a model"
+                )
+            model = saved.provider_id.partition(":")[2]
+            base_url = saved.base_url
         provider_name, model_name, endpoint, requires_credential = (
             admit_model_selection(
                 provider,
@@ -2596,7 +2675,7 @@ class EmbeddedAgent:
         elif requires_credential:
             if subscription_credential is not None:
                 raise ValueError("API providers do not accept a subscription login")
-            if not isinstance(api_key, str) or not api_key:
+            if api_key is not None and (not isinstance(api_key, str) or not api_key):
                 raise ValueError("API key is required for this provider")
             credential_value = api_key
         else:
@@ -2621,32 +2700,21 @@ class EmbeddedAgent:
             "model-validation", self._model_management_lock
         ):
             self._require_open()
-            try:
-                previous = await asyncio.to_thread(
-                    _read_model_configuration,
-                    self.home,
-                    self.identity.id,
-                )
-            except AgentModelConfigurationError:
-                # A recovery open deliberately has no active route. The rejected
-                # profile remains untouched until validation and the atomic
-                # replacement commit both succeed.
-                previous = None
-            reference: SecretReference | None = None
-            reuse_subscription = (
-                requires_subscription_credential and credential_value is None
+            document = await asyncio.to_thread(
+                _read_model_configuration_document, self.home
             )
-            if reuse_subscription:
-                if previous is not None and previous.model_route is not None:
-                    candidate = previous.model_route.candidates[0]
-                    if (
-                        candidate.provider_id.partition(":")[0] == provider_name
-                        and candidate.base_url == endpoint
-                    ):
-                        reference = candidate.secret_reference
-                if reference is None:
-                    raise ValueError("Codex requires a Daita subscription login")
-            elif requires_credential or credential_value is not None:
+            try:
+                previous_keys = _owned_model_credential_references(
+                    self.identity.id, document
+                )
+                connections = _saved_connections(document)
+            except AgentHomeError:
+                # A recovery open replaces settings this release cannot read. They
+                # stay untouched until the replacement is validated and committed.
+                previous_keys, connections = {}, []
+            reference: SecretReference | None = None
+            new_key = credential_value is not None
+            if new_key:
                 reference = SecretReference.keychain(
                     _credential_account(
                         self.identity.id,
@@ -2654,28 +2722,55 @@ class EmbeddedAgent:
                         self._id_factory("credential"),
                     )
                 )
-            route = _model_route(
-                provider_name,
-                model_name,
-                base_url=endpoint,
-                secret_reference=reference,
-                context_window_tokens=context_window_tokens,
-                max_output_tokens=max_output_tokens,
-                reasoning_effort=reasoning_effort,
-            )
+            elif requires_credential or saved is not None:
+                current = _connection_for(
+                    _usable_connections(connections, agent_id=self.identity.id),
+                    provider_name,
+                )
+                if current is None:
+                    raise ValueError(
+                        "Codex requires a Daita subscription login"
+                        if requires_subscription_credential
+                        else "API key is required for this provider"
+                    )
+                if current.base_url != endpoint:
+                    # A saved key goes only to the address it was entered for.
+                    raise ValueError(
+                        "the saved key was entered for another address; "
+                        "enter the API key again to use it here"
+                    )
+                reference = current.secret_reference
+            if saved is not None:
+                route = ModelRoute((replace(saved, secret_reference=reference),))
+            else:
+                route = _model_route(
+                    provider_name,
+                    model_name,
+                    base_url=endpoint,
+                    secret_reference=reference,
+                    context_window_tokens=context_window_tokens,
+                    max_output_tokens=max_output_tokens,
+                    reasoning_effort=reasoning_effort,
+                )
             validate_mcp_model_compatibility(
                 await self._store.list_mcp_bindings(self.identity.id),
                 tuple(candidate.provider_id for candidate in route.candidates),
             )
-            replacement = AgentConfig(
-                model_route=route,
-                limits=self._limits,
-                model_call_policy=self._model_call_policy,
+            replacement = _encode_agent_config(
+                AgentConfig(
+                    model_route=route,
+                    limits=self._limits,
+                    model_call_policy=self._model_call_policy,
+                ),
+                connections,
+            )
+            kept_keys = _owned_model_credential_references(
+                self.identity.id, replacement
             )
             committed = False
             try:
-                if reference is not None and not reuse_subscription:
-                    assert credential_value is not None
+                if new_key:
+                    assert reference is not None and credential_value is not None
                     credential = credential_value
                     api_key = None
                     subscription_credential = None
@@ -2704,22 +2799,17 @@ class EmbeddedAgent:
                 )
                 committed = True
                 self._model_reopen_required = True
-                for provider_name, old_reference in _keychain_references(previous):
-                    if old_reference != reference and _credential_reference_is_owned(
-                        old_reference,
-                        agent_id=self.identity.id,
-                        provider=provider_name,
-                    ):
-                        try:
-                            await asyncio.wait_for(
-                                self._keychain.delete(old_reference),
-                                timeout=_CREDENTIAL_CLEANUP_TIMEOUT_SECONDS,
-                            )
-                        except BaseException:
-                            pass
+                for uri in previous_keys.keys() - kept_keys.keys():
+                    try:
+                        await asyncio.wait_for(
+                            self._keychain.delete(previous_keys[uri]),
+                            timeout=_CREDENTIAL_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                    except BaseException:
+                        pass
                 return route
             except BaseException:
-                if reference is not None and not reuse_subscription and not committed:
+                if reference is not None and new_key and not committed:
                     try:
                         await self._keychain.delete(reference)
                     except BaseException:

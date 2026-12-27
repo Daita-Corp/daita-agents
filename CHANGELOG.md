@@ -6,6 +6,17 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **Connect a model provider once, then switch in one step.** `/model` opens on the
+  models you have used, with the one in use marked: press Enter to switch, `d` to
+  disconnect. Each entry keeps its model, limits, thinking level and login, so going
+  back needs no key; before, switching provider deleted the previous key. Every switch
+  is still checked first, and a rejected key asks for a new one while the current model
+  stays. There is one login per provider, and a new key replaces the old one. A saved
+  key goes only to the address it was entered for. In Python, `Agent.configure_model`
+  without a key uses the saved login and without a model returns to the last one used;
+  `Agent.list_model_connections` and `Agent.disconnect_model` are new. Deleting an
+  agent deletes all its saved keys. After the upgrade your current model is the first
+  entry; enter each other provider's key once more.
 - **A routine can write to tables you name without asking each time.** Say so when
   you create or change it, or pass `allow_writes`; the confirm card lists each
   table, operation and row limit. Or press `a`, **always allow**, on the routine's

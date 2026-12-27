@@ -62,6 +62,7 @@ from daita.llm.provider_definitions import (
     AuthenticationMode,
     provider_definition,
 )
+from daita.llm.routing import ModelRouteCandidate
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
@@ -310,16 +311,17 @@ class PresentationController:
         provider, _sep, _model = candidate.provider_id.partition(":")
         return dict(PROVIDERS).get(provider, provider)
 
-    def has_saved_model_login(self, *, provider: str) -> bool:
-        """Project the current primary credential reference without resolving it."""
-        route = self.agent.model_route if self.agent is not None else None
+    def provider_in_use(self) -> str | None:
+        route = self.require_agent().model_route
         if route is None:
-            return False
-        candidate = route.candidates[0]
-        return (
-            candidate.provider_id.partition(":")[0] == provider
-            and candidate.secret_reference is not None
-        )
+            return None
+        return route.candidates[0].provider_id.partition(":")[0]
+
+    async def model_connections(self) -> tuple[ModelRouteCandidate, ...]:
+        return await self.require_agent().list_model_connections()
+
+    async def disconnect_model(self, *, provider: str) -> None:
+        await self.require_agent().disconnect_model(provider=provider)
 
     async def source_summary(self) -> str:
         return summarize_sources(await self.require_agent().list_sources())
@@ -328,7 +330,7 @@ class PresentationController:
         self,
         *,
         provider: str,
-        model: str,
+        model: str | None = None,
         api_key: str | None = None,
         subscription_credential: str | None = None,
         base_url: str | None = None,
@@ -352,7 +354,9 @@ class PresentationController:
             )
         except AgentModelConfigurationError as error:
             raise UserInputError(
-                self._model_error_text(error, provider=provider, model=model)
+                self._model_error_text(
+                    error, provider=provider, model=model or "this model"
+                )
             ) from error
         self.validated_model = True
 

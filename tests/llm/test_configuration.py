@@ -4,6 +4,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import anthropic
@@ -12,7 +13,7 @@ import pytest
 from google import genai
 
 import daita.hosting.embedded as embedded
-from daita import Agent, LoopLimits, MCPToolSelection
+from daita import Agent, AgentConfig, LoopLimits, MCPToolSelection
 from daita.adapters.mcp import MCPAdmissionError, SDKMCPClientFactory
 from daita.agent import AgentModelConfigurationError, HostActiveError
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
@@ -910,14 +911,14 @@ async def test_successful_replacement_deletes_old_key_only_after_config_commit(
 
     def check_committed(reference):
         if reference == old_reference:
-            assert "anthropic:new-model" in config_path.read_text(encoding="utf-8")
+            assert "openai:new-model" in config_path.read_text(encoding="utf-8")
 
     keychain.before_delete = check_committed
     replacement = await _configure(
         tmp_path,
         keychain,
-        _provider("anthropic:new-model"),
-        provider_name="anthropic",
+        _provider("openai:new-model"),
+        provider_name="openai",
         model="new-model",
         api_key="new-secret",
     )
@@ -1001,8 +1002,8 @@ async def test_old_credential_cleanup_failure_does_not_reverse_committed_route(
     replacement = await _configure(
         tmp_path,
         keychain,
-        _provider("anthropic:new-model"),
-        provider_name="anthropic",
+        _provider("openai:new-model"),
+        provider_name="openai",
         model="new-model",
         api_key="new-secret",
     )
@@ -1055,12 +1056,12 @@ async def test_cancellation_during_post_commit_cleanup_returns_committed_route(
         "atlas",
         root=tmp_path,
         keychain=keychain,
-        model_validator=_provider("anthropic:new-model"),
+        model_validator=_provider("openai:new-model"),
         workspace=workspace_for(tmp_path),
     )
     configuring = asyncio.create_task(
         agent.configure_model(
-            provider="anthropic",
+            provider="openai",
             model="new-model",
             api_key="new-secret",
             context_window_tokens=8_192,
@@ -1081,6 +1082,375 @@ async def test_cancellation_during_post_commit_cleanup_returns_committed_route(
         assert reopened.model_route == replacement
     finally:
         await reopened.close()
+
+
+_ANTHROPIC: dict[str, Any] = {
+    "provider_name": "anthropic",
+    "model": "claude-test",
+    "api_key": "anthropic-secret",
+}
+
+
+async def _switch(
+    root: Path, keychain: _FakeKeychain, validator: MockModelProvider, provider: str
+) -> ModelRoute:
+    """Switch to a saved connection, as picking it from the list does."""
+
+    agent = await Agent.open(
+        "atlas",
+        root=root,
+        keychain=keychain,
+        model_validator=validator,
+        workspace=workspace_for(root),
+    )
+    try:
+        return await agent.configure_model(provider=provider)
+    finally:
+        await agent.close()
+
+
+async def _connections(root: Path, keychain: _FakeKeychain) -> dict[str, str]:
+    agent = await Agent.open(
+        "atlas", root=root, keychain=keychain, workspace=workspace_for(root)
+    )
+    try:
+        return {
+            item.provider_id: "" if item.secret_reference is None else "key"
+            for item in await agent.list_model_connections()
+        }
+    finally:
+        await agent.close()
+
+
+async def test_switching_away_and_back_reuses_each_saved_login_and_setting(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    first = await _configure(
+        tmp_path, keychain, _provider("openai:test-model"), reasoning_effort="high"
+    )
+    await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    await _configure(
+        tmp_path,
+        keychain,
+        _provider("ollama:local-model"),
+        provider_name="ollama",
+        model="local-model",
+        api_key=None,
+    )
+    secrets = dict(keychain.values)
+    assert sorted(secrets.values()) == ["anthropic-secret", "secret-value"]
+
+    back = await _switch(tmp_path, keychain, _provider("openai:test-model"), "openai")
+    assert back == first
+    local = await _switch(tmp_path, keychain, _provider("ollama:local-model"), "ollama")
+    assert local.candidates[0].profile.context_window_tokens == 8_192
+
+    assert keychain.values == secrets
+    assert await _connections(tmp_path, keychain) == {
+        "ollama:local-model": "",
+        "openai:test-model": "key",
+        "anthropic:claude-test": "key",
+    }
+
+
+async def test_another_model_of_a_saved_provider_needs_no_key(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    first = await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    second = await _configure(
+        tmp_path, keychain, _provider("openai:other"), model="other", api_key=None
+    )
+    assert second.candidates[0].secret_reference == first.candidates[0].secret_reference
+    # One connection per provider: the latest model replaced the earlier one.
+    assert set(await _connections(tmp_path, keychain)) == {
+        "openai:other",
+        "anthropic:claude-test",
+    }
+
+
+async def test_switching_back_to_bedrock_keeps_its_saved_profile(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    model = "us.anthropic.claude-sonnet-4-6"
+    first = await _configure(
+        tmp_path,
+        keychain,
+        _provider(f"bedrock:{model}"),
+        provider_name="bedrock",
+        model=model,
+        api_key=None,
+        base_url="https://bedrock-runtime.us-east-1.amazonaws.com",
+        profile="prod-sso",
+    )
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    back = await _switch(tmp_path, keychain, _provider(f"bedrock:{model}"), "bedrock")
+    assert back == first
+
+
+async def test_a_saved_key_is_never_sent_to_another_address(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    first = await _configure(
+        tmp_path,
+        keychain,
+        _provider("corp:test-model"),
+        provider_name="corp",
+        base_url="https://models.corp.test/v1",
+    )
+    config_path = tmp_path / "agents" / "atlas" / "config.json"
+    before, secrets = config_path.read_bytes(), dict(keychain.values)
+    validator = _provider("corp:test-model")
+    with pytest.raises(ValueError, match="address"):
+        await _configure(
+            tmp_path,
+            keychain,
+            validator,
+            provider_name="corp",
+            api_key=None,
+            base_url="https://elsewhere.test/v1",
+        )
+    assert not validator.requests
+    assert config_path.read_bytes() == before
+    assert keychain.values == secrets
+
+    moved = await _configure(
+        tmp_path,
+        keychain,
+        validator,
+        provider_name="corp",
+        api_key="new-secret",
+        base_url="https://elsewhere.test/v1",
+    )
+    assert moved != first
+    assert list(keychain.values.values()) == ["new-secret"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "new_key"),
+    (
+        ("store_key", True),
+        ("check", True),
+        ("check", False),
+        ("write", True),
+        ("write", False),
+        ("cancelled", True),
+        ("cancelled", False),
+    ),
+)
+async def test_a_failed_switch_leaves_the_model_connections_and_keys_as_they_were(
+    tmp_path, monkeypatch, stage, new_key
+):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    current = await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    config_path = tmp_path / "agents" / "atlas" / "config.json"
+    before, secrets = config_path.read_bytes(), dict(keychain.values)
+    validator = _provider(
+        "openai:test-model",
+        (
+            ModelProviderError(ProviderErrorCode.AUTHENTICATION_ERROR)
+            if stage == "check"
+            else None
+        ),
+    )
+
+    async def refuse_set(reference: SecretReference, value: str) -> None:
+        raise SecretResolutionError("secret_provider_unavailable", "keychain locked")
+
+    def fail_write(*_args: object) -> None:
+        if stage == "cancelled":
+            raise asyncio.CancelledError()
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        if stage == "store_key":
+            patched.setattr(keychain, "set", refuse_set)
+        if stage in {"write", "cancelled"}:
+            patched.setattr(embedded, "_write_model_configuration", fail_write)
+        with pytest.raises(
+            (ModelProviderError, SecretResolutionError, OSError, asyncio.CancelledError)
+        ):
+            if new_key:
+                await _configure(tmp_path, keychain, validator, api_key="replacement")
+            else:
+                await _switch(tmp_path, keychain, validator, "openai")
+
+    assert config_path.read_bytes() == before
+    assert keychain.values == secrets
+    reopened = await Agent.open(
+        "atlas", root=tmp_path, keychain=keychain, workspace=workspace_for(tmp_path)
+    )
+    try:
+        assert reopened.model_route == current
+    finally:
+        await reopened.close()
+
+
+async def test_a_new_key_keeps_the_saved_model_and_replaces_only_that_key(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    first = await _configure(
+        tmp_path, keychain, _provider("openai:test-model"), reasoning_effort="low"
+    )
+    await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    agent = await Agent.open(
+        "atlas",
+        root=tmp_path,
+        keychain=keychain,
+        model_validator=_provider("openai:test-model"),
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        with pytest.raises(ValueError):
+            await agent.configure_model(provider="openai", reasoning_effort="high")
+        route = await agent.configure_model(provider="openai", api_key="fresh-secret")
+    finally:
+        await agent.close()
+    assert route.candidates[0].reasoning_effort == "low"
+    assert route.candidates[0].profile == first.candidates[0].profile
+    assert sorted(keychain.values.values()) == ["anthropic-secret", "fresh-secret"]
+
+
+async def test_disconnect_removes_one_connection_and_its_key(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    agent = await Agent.open(
+        "atlas",
+        root=tmp_path,
+        keychain=keychain,
+        model_validator=_provider("openai:test-model"),
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        with pytest.raises(ValueError):
+            await agent.disconnect_model(provider="anthropic")
+        with pytest.raises(ValueError):
+            await agent.disconnect_model(provider="gemini")
+        assert len(keychain.values) == 2
+
+        def refuse(_reference: SecretReference) -> None:
+            raise SecretResolutionError("secret_provider_unavailable", "locked")
+
+        # The connection stays listed until its key is really gone.
+        keychain.before_delete = refuse
+        with pytest.raises(SecretResolutionError):
+            await agent.disconnect_model(provider="openai")
+        assert len(await agent.list_model_connections()) == 2
+        keychain.before_delete = None
+
+        await agent.disconnect_model(provider="openai")
+        assert list(keychain.values.values()) == ["anthropic-secret"]
+        assert [i.provider_id for i in await agent.list_model_connections()] == [
+            "anthropic:claude-test"
+        ]
+        with pytest.raises(ValueError):
+            await agent.configure_model(provider="openai")
+    finally:
+        await agent.close()
+
+
+async def test_the_route_an_open_agent_still_runs_on_cannot_be_disconnected(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    agent = await Agent.open(
+        "atlas",
+        root=tmp_path,
+        keychain=keychain,
+        model_validator=_provider("anthropic:claude-test"),
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        await agent.configure_model(
+            provider="anthropic",
+            model="claude-test",
+            api_key="anthropic-secret",
+            context_window_tokens=8_192,
+            max_output_tokens=1_024,
+        )
+        for provider in ("openai", "anthropic"):
+            with pytest.raises(ValueError):
+                await agent.disconnect_model(provider=provider)
+    finally:
+        await agent.close()
+    assert len(keychain.values) == 2
+
+
+async def test_an_unusable_saved_connection_is_kept_without_blocking_the_agent(
+    tmp_path,
+):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    current = await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    config_path = tmp_path / "agents" / "atlas" / "config.json"
+    document = json.loads(config_path.read_text())
+    (entry,) = [
+        item
+        for item in document["connections"]
+        if item["provider_id"] == "openai:test-model"
+    ]
+    # A reviewed model a later release no longer knows.
+    entry["profile_limits"] = None
+    config_path.write_text(json.dumps(document))
+
+    assert set(await _connections(tmp_path, keychain)) == {"anthropic:claude-test"}
+    route = await _switch(
+        tmp_path, keychain, _provider("anthropic:claude-test"), "anthropic"
+    )
+    assert route == current
+    assert entry in json.loads(config_path.read_text())["connections"]
+    assert len(keychain.values) == 2
+
+    # Replacing it cleans up the key it held.
+    await _configure(
+        tmp_path, keychain, _provider("openai:test-model"), api_key="new-secret"
+    )
+    assert sorted(keychain.values.values()) == ["anthropic-secret", "new-secret"]
+
+
+async def test_replacing_an_unreadable_current_model_keeps_the_other_logins(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    await _configure(
+        tmp_path, keychain, _provider("anthropic:claude-test"), **_ANTHROPIC
+    )
+    config_path = tmp_path / "agents" / "atlas" / "config.json"
+    document = json.loads(config_path.read_text())
+    document["model_route"]["candidates"][0]["profile_limits"] = None
+    config_path.write_text(json.dumps(document))
+
+    recovery = await Agent.open(
+        "atlas",
+        root=tmp_path,
+        config=AgentConfig(),
+        keychain=keychain,
+        model_validator=_provider("openai:test-model"),
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        route = await recovery.configure_model(provider="openai")
+    finally:
+        await recovery.close()
+    assert route.candidates[0].provider_id == "openai:test-model"
+    assert len(await _connections(tmp_path, keychain)) == 2
 
 
 async def test_same_instance_run_after_configuration_requires_reopen(tmp_path):

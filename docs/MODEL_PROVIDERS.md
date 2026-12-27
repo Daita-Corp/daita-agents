@@ -21,6 +21,43 @@ model loop. Unknown provider names already use the custom OpenAI-compatible path
 and must supply an HTTP(S) base URL; that path does not confer built-in identity
 or privileges.
 
+## Saved connections
+
+An agent keeps one connection per provider: the last model used with it, its
+limits, address, reasoning level and login. `/model` lists them, marks the one in
+use and switches with one key press. A connection stays until you disconnect it.
+
+```python
+await agent.configure_model(provider="anthropic", model="claude-sonnet-5-5", api_key=key)
+await agent.configure_model(provider="openai", model="gpt-6.1-terra", api_key=other)
+
+await agent.configure_model(provider="anthropic")  # back again, without a key
+await agent.configure_model(provider="openai", model="gpt-6-luna")  # its saved key
+await agent.configure_model(provider="openai", api_key=new)  # replace the key
+
+await agent.list_model_connections()  # latest used first
+await agent.disconnect_model(provider="openai")  # deletes its key
+```
+
+- Without a model, `configure_model` switches to the connection exactly as saved.
+  Settings such as a base URL need a model.
+- Without a key, it uses the saved one, only at the address it was saved for. For
+  another address it asks for the key again.
+- Every switch makes the usual small check first. If it fails, the current model,
+  the connections and their keys stay as they were.
+- A new key replaces the old one, which is deleted after the new one is checked
+  and saved.
+- For Amazon Bedrock, a call that names a model but no `profile` uses the default
+  credential chain and forgets a saved profile.
+- The model in use can't be disconnected; switch first.
+- `config.json` holds the list in `connections`, in the same form as a route
+  candidate. It holds references only: keys stay in the OS keychain, belong to one
+  agent, and are all deleted with it. A connection this release can't use, such as
+  one to a retired model, isn't listed but is kept with its key.
+
+The host routes are `GET /model/connections` and
+`DELETE /model/connections/{provider}`.
+
 ## Platform identity
 
 User setup is in [Amazon Bedrock](AMAZON_BEDROCK.md).

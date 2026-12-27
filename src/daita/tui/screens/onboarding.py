@@ -4,12 +4,23 @@ from __future__ import annotations
 
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widget import Widget
-from textual.widgets import Button, Checkbox, Footer, Input, Label, Select, Static
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Footer,
+    Input,
+    Label,
+    OptionList,
+    Select,
+    Static,
+)
+from textual.widgets.option_list import Option
 
 from ...llm.profiles import reviewed_model_profile
 from ...llm.provider_definitions import (
@@ -18,9 +29,11 @@ from ...llm.provider_definitions import (
     provider_definition,
     reasoning_efforts,
 )
+from ...llm.routing import ModelRouteCandidate
 from ..models import BUILTIN_PROVIDER_IDS, MODEL_SUGGESTIONS, PROVIDERS, PickerOption
 from ..projection import connection_notice
-from ..sanitization import sanitize_terminal_text
+from ..sanitization import safe_display, sanitize_terminal_text
+from .confirm import ConfirmScreen
 from .selection import SelectionScreen
 from .source_form import (
     choice_picker,
@@ -76,11 +89,202 @@ class AgentCreateScreen(Screen[str | None]):
             )
 
 
+# Not a provider name, so it never collides with a saved connection.
+_CONNECT_ANOTHER = "+connect"
+
+
+class ModelConnectionsScreen(Screen[bool]):
+    """The saved model connections: switch to one, disconnect it or add another."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+        Binding("d", "disconnect", "Disconnect"),
+    ]
+
+    def __init__(
+        self,
+        connections: tuple[ModelRouteCandidate, ...],
+        *,
+        initial_help: str | None = None,
+    ) -> None:
+        super().__init__()
+        self._connections = connections
+        self._help = initial_help or "Press Enter to use a model, d to disconnect it."
+        self._busy = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="onboard", classes="control-panel"):
+            yield Label("Choose a model", id="onboard-title", markup=False)
+            yield Static(self._help, id="model-help", markup=False)
+            yield OptionList(id="model-connections")
+            yield Label("", id="onboard-error", markup=False)
+            yield Footer()
+
+    def on_mount(self) -> None:
+        self._show_connections()
+        self.query_one("#model-connections", OptionList).focus()
+
+    def action_cancel(self) -> None:
+        if not self._busy:
+            self.dismiss(False)
+
+    def action_disconnect(self) -> None:
+        self._start(self._disconnect())
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self._start(self._choose(event.option.id))
+
+    def _start(self, action: Any) -> None:
+        if self._busy:
+            action.close()
+            return
+        self.run_worker(action, group="model-connections", exclusive=True)
+
+    def _show_connections(self) -> None:
+        listing = self.query_one("#model-connections", OptionList)
+        listing.clear_options()
+        in_use = self.app.controller.provider_in_use()  # type: ignore[attr-defined]
+        for connection in self._connections:
+            provider, model, label = _describe(connection)
+            state = "in use" if provider == in_use else "ready"
+            listing.add_option(
+                Option(Text(f"{model}  ·  {label}  ·  {state}"), id=provider)
+            )
+        listing.add_option(Option("Connect another provider", id=_CONNECT_ANOTHER))
+        listing.highlighted = 0
+
+    def _connection(self, provider: str | None) -> ModelRouteCandidate | None:
+        return _saved_for(self._connections, provider)
+
+    async def _choose(self, identity: str | None) -> None:
+        connection = self._connection(identity)
+        in_use = self.app.controller.provider_in_use()  # type: ignore[attr-defined]
+        if connection is None or identity == in_use:
+            # The one in use is already chosen: offer its other models.
+            await self._open_form(connection)
+            return
+        _provider, model, _label = _describe(connection)
+        self._set_busy(True, f"Checking {model}…")
+        try:
+            await self.app.controller.configure_model(provider=identity)  # type: ignore[attr-defined]
+        except Exception as error:
+            self._set_busy(False, self._help)
+            # The form is filled in, so a rejected key only needs a new one.
+            await self._open_form(connection, error=str(error) or "The check failed.")
+            return
+        self.dismiss(True)
+
+    async def _open_form(
+        self, connection: ModelRouteCandidate | None, *, error: str | None = None
+    ) -> None:
+        if await self.app._await_modal(  # type: ignore[attr-defined]
+            ModelSetupScreen(
+                initial_help=(
+                    None
+                    if error is None
+                    else "The switch failed, so your current model is unchanged. "
+                    "Fix the problem below and retry."
+                ),
+                connections=self._connections,
+                start=connection,
+                error=error,
+            )
+        ):
+            self.dismiss(True)
+
+    async def _disconnect(self) -> None:
+        listing = self.query_one("#model-connections", OptionList)
+        if listing.highlighted is None:
+            return
+        identity = listing.get_option_at_index(listing.highlighted).id
+        connection = self._connection(identity)
+        if connection is None:
+            return
+        controller = self.app.controller  # type: ignore[attr-defined]
+        error = self.query_one("#onboard-error", Label)
+        error.update("")
+        if identity == controller.provider_in_use():
+            error.update("This model is in use. Switch to another one first.")
+            return
+        _provider, _model, label = _describe(connection)
+        if not await self.app._await_modal(  # type: ignore[attr-defined]
+            ConfirmScreen(
+                f"Disconnect {label}?\nThis deletes its saved login from your "
+                "keychain. You can connect it again later."
+            )
+        ):
+            return
+        self._set_busy(True, f"Disconnecting {label}…")
+        try:
+            await controller.disconnect_model(provider=identity)
+            self._connections = await controller.model_connections()
+            self._show_connections()
+        except Exception as failure:
+            error.update(
+                sanitize_terminal_text(
+                    str(failure),
+                    maximum=512,
+                    preserve_lines=False,
+                    fallback="The connection could not be removed.",
+                )
+            )
+        finally:
+            self._set_busy(False, self._help)
+
+    def _set_busy(self, busy: bool, help_text: str) -> None:
+        self._busy = busy
+        self.query_one("#model-help", Static).update(help_text)
+
+
+def _saved_for(
+    connections: tuple[ModelRouteCandidate, ...], provider: str | None
+) -> ModelRouteCandidate | None:
+    return next(
+        (
+            item
+            for item in connections
+            if item.provider_id.partition(":")[0] == provider
+        ),
+        None,
+    )
+
+
+def _describe(connection: ModelRouteCandidate) -> tuple[str, str, str]:
+    """Provider ID, then the model and provider names to show."""
+
+    provider, _separator, model = connection.provider_id.partition(":")
+    name = next(
+        (
+            item.label
+            for item in MODEL_SUGGESTIONS.get(provider, ())
+            if item.model_id == model
+        ),
+        model,
+    )
+    return (
+        provider,
+        safe_display(name, fallback="model", maximum=96),
+        dict(PROVIDERS).get(provider, provider),
+    )
+
+
 class ModelSetupScreen(Screen[bool]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, *, initial_help: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        initial_help: str | None = None,
+        connections: tuple[ModelRouteCandidate, ...] = (),
+        start: ModelRouteCandidate | None = None,
+        error: str | None = None,
+    ) -> None:
+        """Open empty, on ``start``'s provider, or, with ``error``, filled in."""
+
         super().__init__()
+        self._connections = connections
+        self._start = start
+        self._start_error = error
         self._initial_help = initial_help or "Choose a provider, then a model."
         self._provider: str | None = None
         self._model: str | None = None
@@ -126,6 +330,52 @@ class ModelSetupScreen(Screen[bool]):
 
     def on_mount(self) -> None:
         self._refresh_provider_fields()
+        if self._start is None:
+            return
+        self._fill_connection(self._start)
+        if self._start_error is not None:
+            self.query_one("#onboard-error", Label).update(
+                sanitize_terminal_text(
+                    self._start_error,
+                    maximum=512,
+                    preserve_lines=False,
+                    fallback="The check failed.",
+                )
+            )
+            secret = self.query_one("#model-secret", Input)
+            if secret.display:
+                secret.focus()
+        elif self._provider is not None and self._provider != "custom":
+            self.run_worker(
+                self._choose_model(self._provider),
+                name="model-selection",
+                group="model-setup-interaction",
+                exclusive=True,
+            )
+
+    def _fill_connection(self, connection: ModelRouteCandidate) -> None:
+        provider, _separator, model = connection.provider_id.partition(":")
+        if provider in BUILTIN_PROVIDER_IDS:
+            self._apply_provider_selection(provider, model)
+        else:
+            self._apply_provider_selection("custom", model)
+            self.query_one("#model-provider-id", Input).value = provider
+        self._reasoning_effort = connection.reasoning_effort
+        for selector, value in (
+            ("#model-base-url", connection.base_url),
+            ("#model-context", connection.profile.context_window_tokens),
+            ("#model-output", connection.profile.max_output_tokens),
+        ):
+            self.query_one(selector, Input).value = "" if value is None else str(value)
+        self._refresh_provider_fields()
+
+    def _saved_connection(self) -> ModelRouteCandidate | None:
+        """The saved connection of the provider the form names now."""
+
+        provider = self._provider
+        if provider == "custom":
+            provider = self.query_one("#model-provider-id", Input).value.strip().lower()
+        return _saved_for(self._connections, provider)
 
     def action_cancel(self) -> None:
         if not self._busy:
@@ -164,7 +414,10 @@ class ModelSetupScreen(Screen[bool]):
             )
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "model-id" and self._provider is not None:
+        if (
+            event.input.id in {"model-id", "model-provider-id"}
+            and self._provider is not None
+        ):
             self._refresh_provider_fields()
 
     async def _save_model(self, *, reconnect: bool = False) -> None:
@@ -227,7 +480,7 @@ class ModelSetupScreen(Screen[bool]):
             ):
                 api_key = None
                 self._subscription_prompt = None
-                if reconnect or not self.app.controller.has_saved_model_login(provider=provider):  # type: ignore[attr-defined]
+                if reconnect or self._saved_connection() is None:
                     subscription_credential = await self.app.controller.authenticate_model_subscription(  # type: ignore[attr-defined]
                         provider=provider,
                         on_verification=self._show_subscription_verification,
@@ -240,7 +493,7 @@ class ModelSetupScreen(Screen[bool]):
             }:
                 api_key = None
             else:
-                if api_key is None:
+                if api_key is None and self._saved_connection() is None:
                     raise ValueError("An API key is required for this provider.")
             if (
                 definition is not None
@@ -320,9 +573,14 @@ class ModelSetupScreen(Screen[bool]):
             in {EndpointMode.OPTIONAL_OVERRIDE, EndpointMode.REQUIRED}
         )
 
+        saved = self._saved_connection()
         self.query_one("#model-provider-id", Input).display = custom
         self.query_one("#model-id", Input).display = provider is not None
-        self.query_one("#model-secret", Input).display = requires_api_key
+        secret_input = self.query_one("#model-secret", Input)
+        secret_input.display = requires_api_key
+        secret_input.placeholder = (
+            "API key" if saved is None else "API key (blank keeps the saved one)"
+        )
         base_url_input = self.query_one("#model-base-url", Input)
         base_url_input.display = accepts_base_url
         base_url_input.placeholder = (
@@ -333,7 +591,13 @@ class ModelSetupScreen(Screen[bool]):
         self.query_one("#discover-models", Button).display = (
             definition is not None and definition.model_discovery is not None
         )
-        self.query_one("#model-profile", Input).display = (
+        profile = self.query_one("#model-profile", Input)
+        profile.placeholder = (
+            "AWS profile (optional; blank uses the default)"
+            if saved is None or saved.secret_reference is None
+            else "AWS profile (blank uses the default, not the saved one)"
+        )
+        profile.display = (
             definition is not None and definition.profile_credential is not None
         )
         thinking = self.query_one("#model-thinking", Button)
@@ -347,7 +611,7 @@ class ModelSetupScreen(Screen[bool]):
         saved_subscription = bool(
             definition is not None
             and definition.authentication is AuthenticationMode.CODEX_SUBSCRIPTION
-            and self.app.controller.has_saved_model_login(provider=provider)  # type: ignore[attr-defined]
+            and saved is not None
         )
         login_status = self.query_one("#model-login-status", Static)
         login_status.display = saved_subscription
@@ -378,6 +642,10 @@ class ModelSetupScreen(Screen[bool]):
                 "#model-output",
             ):
                 self.query_one(selector, Input).clear()
+            saved = _saved_for(self._connections, provider)
+            if saved is not None and saved.base_url is not None:
+                # The saved login works only at the address it was entered for.
+                self.query_one("#model-base-url", Input).value = saved.base_url
         elif model != current_model:
             self.query_one("#model-context", Input).clear()
             self.query_one("#model-output", Input).clear()
@@ -423,8 +691,10 @@ class ModelSetupScreen(Screen[bool]):
         if selected is None:
             return
         provider = selected[0]
-        if not isinstance(provider, str):
-            return
+        if isinstance(provider, str):
+            await self._choose_model(provider)
+
+    async def _choose_model(self, provider: str) -> None:
         suggestions = MODEL_SUGGESTIONS.get(provider, ())
         model_options = tuple(
             PickerOption(
@@ -448,7 +718,10 @@ class ModelSetupScreen(Screen[bool]):
         definition = provider_definition(provider)
         if definition is not None and definition.model_discovery is not None:
             self._apply_provider_selection(provider, None)
-            if definition.endpoint is not EndpointMode.REQUIRED:
+            if (
+                definition.endpoint is not EndpointMode.REQUIRED
+                or self.query_one("#model-base-url", Input).value
+            ):
                 await self._choose_discovered_model()
                 return
             self.query_one("#model-help", Static).update(

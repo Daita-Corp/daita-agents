@@ -62,6 +62,7 @@ from .screens.jobs import JobsScreen
 from .screens.mcp import MCPManagementScreen, MCPSetupScreen
 from .screens.onboarding import (
     AgentCreateScreen,
+    ModelConnectionsScreen,
     ModelSetupScreen,
     SourceSetupScreen,
 )
@@ -416,14 +417,12 @@ class DaitaApp(App[int]):
     async def _ensure_ready(self) -> None:
         await self._show_chat()
         if self.controller.model_configuration_requires_replacement:
-            changed = await self._await_modal(
-                ModelSetupScreen(
-                    initial_help=(
-                        "This agent's saved model settings are no longer compatible "
-                        "with this Daita release. Choose a provider and model to "
-                        "replace them. The agent's conversations, memory, sources, "
-                        "and other data are preserved."
-                    )
+            changed = await self._choose_model(
+                initial_help=(
+                    "This agent's saved model settings are no longer compatible "
+                    "with this Daita release. Choose a provider and model to "
+                    "replace them. The agent's conversations, memory, sources, "
+                    "and other data are preserved."
                 )
             )
             if changed:
@@ -435,6 +434,18 @@ class DaitaApp(App[int]):
                 await self._replace_conversation_transcript()
                 await self._refresh_status()
         await self._show_home_guidance()
+
+    async def _choose_model(self, *, initial_help: str | None = None) -> bool:
+        """Offer the saved connections, or the form when there are none."""
+
+        connections = await self.controller.model_connections()
+        return bool(
+            await self._await_modal(
+                ModelConnectionsScreen(connections, initial_help=initial_help)
+                if connections
+                else ModelSetupScreen(initial_help=initial_help)
+            )
+        )
 
     async def _show_home_guidance(self) -> None:
         chat = self.chat()
@@ -1084,7 +1095,7 @@ class DaitaApp(App[int]):
             await self._refresh_status()
             return
         if screen_name == "model_setup":
-            changed = await self._await_modal(ModelSetupScreen())
+            changed = await self._choose_model()
             if changed:
                 await self.controller.reopen_agent(
                     observer=self._observer,

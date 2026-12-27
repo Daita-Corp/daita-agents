@@ -1,4 +1,4 @@
-"""Add routine skip history and grants, conversation permissions and longer call limits."""
+"""Add routine skips and grants, conversation permissions, saved models and longer limits."""
 
 from __future__ import annotations
 
@@ -59,7 +59,25 @@ def _raised_call_policy(stored: dict[str, float]) -> dict[str, float]:
     return policy
 
 
-def _raise_saved_call_policy(path: Path) -> None:
+def _first_connections(value: dict[str, object]) -> list[object]:
+    """Save the route's logins as connections, one per provider."""
+
+    route = value.get("model_route")
+    candidates = route.get("candidates") if isinstance(route, dict) else None
+    if not isinstance(candidates, list):
+        raise ValueError("Historical model route is invalid")
+    connections: dict[str, object] = {}
+    for candidate in candidates:
+        provider_id = (
+            candidate.get("provider_id") if isinstance(candidate, dict) else None
+        )
+        if not isinstance(provider_id, str):
+            raise ValueError("Historical model route candidate is invalid")
+        connections.setdefault(provider_id.partition(":")[0], candidate)
+    return list(connections.values())
+
+
+def _upgrade_model_configuration(path: Path) -> None:
     if not path.exists():
         return
     if path.is_symlink() or not path.is_file():
@@ -71,6 +89,7 @@ def _raise_saved_call_policy(path: Path) -> None:
     ):
         raise ValueError("Historical model call policy is invalid")
     value["model_call_policy"] = _raised_call_policy(policy)
+    value["connections"] = _first_connections(value)
     # The coordinator applies this to a private staged copy and publishes it.
     path.write_bytes(
         json.dumps(
@@ -102,7 +121,7 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
                 (_dump(record), agent_id, routine_id),
             )
         connection.commit()
-    _raise_saved_call_policy(home / "config.json")
+    _upgrade_model_configuration(home / "config.json")
 
 
 REVISION_5 = HomeMigration(
@@ -115,7 +134,9 @@ REVISION_5 = HomeMigration(
         "routines keep asking. "
         "A new, empty table holds what a person allows in one conversation. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
-        "limit is kept and caps the raised limits that must not exceed it."
+        "limit is kept and caps the raised limits that must not exceed it. "
+        "The model configuration gains a list of saved connections, one per provider, that "
+        "starts with the models of the saved route."
     ),
     affected_paths=("state.db", "config.json"),
     target_schema=SCHEMA_REVISION_5,

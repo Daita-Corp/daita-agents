@@ -247,7 +247,11 @@ def _home_file_contract() -> dict[str, object]:
         "model_configuration": {
             "field_sets": _dictionary_field_sets(
                 configuration,
-                ("_encode_agent_config", "_persisted_profile_limits"),
+                (
+                    "_encode_agent_config",
+                    "_encode_model_candidate",
+                    "_persisted_profile_limits",
+                ),
             ),
             "model_call_policy_fields": sorted(
                 item.name for item in fields(ModelCallPolicy)
