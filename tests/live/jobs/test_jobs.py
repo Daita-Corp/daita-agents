@@ -225,9 +225,18 @@ async def test_live_chat_fan_out_request_starts_a_job_that_answers(
 ) -> None:
     agent, _open = await _sales_agent(tmp_path / "root", "live-chat-fan-out")
     try:
-        await agent.run(_CHAT_FAN_OUT)
+        chat = await agent.run(_CHAT_FAN_OUT)
         jobs = await agent.list_jobs()
         record_property("jobs_started", len(jobs))
+        # Evidence, not a pass condition: whether the chat left the job running.
+        (turn,) = await agent.conversation_runs(chat.conversation_id)
+        record_property(
+            "chat_job_checks",
+            sum(
+                call.name in {"job_inspect", "job_list"}
+                for call, _output in turn.transcript.tool_pairs
+            ),
+        )
         assert jobs, "the chat request started a background job"
         done = await wait_for_job(
             agent,
