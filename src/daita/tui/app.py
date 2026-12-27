@@ -24,7 +24,7 @@ from daita import (
     WorkKind,
 )
 from daita.errors import StateCompatibilityError
-from daita.host.protocol import AgentLockedError, WorkspaceBusyError
+from daita.host.protocol import AgentLockedError
 from daita.observation import AgentEventKind
 
 from .clipboard import deliver_clipboard
@@ -150,7 +150,6 @@ class DaitaApp(App[int]):
         self._approval_lock = asyncio.Lock()
         # Set by ChatScreen whenever it becomes the shown, mounted screen.
         self.chat_resumed = asyncio.Event()
-        self._pending_draft = ""
         self._pending_user_identity: str | None = None
         self._pending_question: str | None = None
         self._partial_identity = "assistant.partial"
@@ -1453,7 +1452,6 @@ class DaitaApp(App[int]):
             return
         screen.show_next_steps(False)
         self._pending_question = question
-        self._pending_draft = display or message
         pending_user_identity = f"user-{id(message)}"
         self._pending_user_identity = pending_user_identity
         screen.append_block(
@@ -1511,23 +1509,6 @@ class DaitaApp(App[int]):
                 await self._replace_conversation_transcript()
                 screen.show_notice("Run cancelled.")
             raise
-        except WorkspaceBusyError as error:
-            # The host is busy in another folder: nothing ran, so keep the draft.
-            screen = self.chat()
-            if screen is not None:
-                screen.clear_activity()
-                if self._pending_user_identity is not None:
-                    screen.remove_block(self._pending_user_identity)
-                    self._pending_user_identity = None
-                screen.composer().load_text(self._pending_draft)
-                screen.show_notice(
-                    sanitize_terminal_text(
-                        str(error),
-                        maximum=512,
-                        preserve_lines=False,
-                        fallback="Daita is busy in another folder.",
-                    )
-                )
         except Exception as error:
             screen = self.chat()
             if screen is not None:

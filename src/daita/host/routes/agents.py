@@ -9,7 +9,6 @@ from starlette.responses import Response
 from starlette.routing import Route as HttpRoute
 
 from ...agent import Agent
-from ..protocol import WorkspaceBusyError
 from . import AGENT_PREFIX, fields, guarded, host_of, read_body, request_cwd, respond
 
 if TYPE_CHECKING:
@@ -71,13 +70,7 @@ async def _open(request: Request) -> Response:
     host = host_of(request)
     values = fields(await read_body(request), {"cwd": str | None}, {"cwd": None})
     cwd = request_cwd(request, values["cwd"])
-    name = request.path_params["agent"]
-    try:
-        agent = await host.registry.get(name, cwd)
-    except WorkspaceBusyError:
-        # Attaching needs no folder: the agent stays in its own until it is idle.
-        # A run names its folder again and is refused there meanwhile.
-        agent = await host.registry.get(name)
+    agent = await host.registry.get(request.path_params["agent"], cwd)
     return respond(status(host, agent))
 
 

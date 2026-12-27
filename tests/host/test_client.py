@@ -48,7 +48,6 @@ from daita.host.protocol import (
     REMOTE_AGENT_SURFACE,
     ConversationBusyError,
     EventType,
-    WorkspaceBusyError,
 )
 from daita.host.server import AREAS
 from daita.host.supervise import host_is_newer, host_status, stop_host
@@ -781,15 +780,6 @@ async def test_host_errors_are_raised_as_the_same_exception_types(
 
         with pytest.raises(ConversationBusyError) as busy:
             await agent.run("Again.", conversation_id=active["conversation_id"])
-        # Another folder may attach meanwhile, but not run there.
-        elsewhere = await daita.connect(
-            "sales", cwd=harness.work("other"), root=harness.root
-        )
-        try:
-            with pytest.raises(WorkspaceBusyError) as moved:
-                await elsewhere.run("Hi.")
-        finally:
-            await elsewhere.close()
         with pytest.raises(AgentNotFoundError):
             await daita.connect("nobody", root=harness.root)
 
@@ -800,7 +790,6 @@ async def test_host_errors_are_raised_as_the_same_exception_types(
         await agent.close()
 
     assert busy.value.conversation_id == active["conversation_id"]
-    assert moved.value.folder == harness.work()
     await bounded(
         lambda: _no_active_runs(harness),
     )
@@ -1030,7 +1019,9 @@ async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
 ) -> None:
     authorized = asyncio.Event()
     fake_openai_device_login(monkeypatch, authorized)
-    harness = await start_host(agent_options={"model_validator": _validator()})
+    harness = await start_host(
+        agent_options={"model_validator": _validator()}, sweep_seconds=0.02
+    )
     await harness.create_agent()
     agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
     # A pending question makes the agent busy, like an active run.
@@ -1045,15 +1036,17 @@ async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
         busy = value(await harness.http.get("/v1/agents/sales"))["model_route"]
         authorized.set()
         await asyncio.wait_for(login, 10)
-        reopened = await harness.http.post(
-            "/v1/agents/sales/open", json={"cwd": str(harness.work("other"))}
-        )
+
+        async def applied() -> bool:
+            status = value(await harness.http.get("/v1/agents/sales"))
+            return status["model_route"] == route
+
+        await bounded(applied)
     finally:
         authorized.set()
         await agent.close()
 
     assert busy is None
-    assert value(reopened)["model_route"] == route
 
 
 @pytest.mark.integration

@@ -246,16 +246,12 @@ def _validate_workspace_composition(
 
 
 async def _open_workspace_backend(
-    workspace: LocalWorkspace | None,
+    workspace: LocalWorkspace,
     *,
-    hosted: bool,
     home: Path,
     clock: Callable[[], datetime],
     downloads_directory: Path | None = None,
 ) -> LocalWorkspaceBackend | None:
-    if hosted:
-        return None
-    assert workspace is not None
     if workspace.access is LocalFileAccess.NONE:
         return None
     return await LocalWorkspaceBackend.open(
