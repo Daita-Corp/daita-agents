@@ -32,6 +32,12 @@ upgraded home; it says the home is newer and leaves it unchanged.
   that conversation that it covers. A routine's sub-runs still cannot ask.
 - **A job's approval card waits up to a day** instead of 10 minutes; then the job goes
   to *Needs you*. A routine's card still waits 10 minutes.
+- **The terminal chat shows its jobs' progress.** Each unfinished job the conversation
+  started has one line, such as "Load regional files · 1 of 3 done", which says when the
+  job needs you. The result takes its place. The work board also says when a running job
+  waits for your approval, and its cards name the conversation (`WorkCard.conversation_id`,
+  also in `daita work show`). A job that failed now shows its notice in the chat at once;
+  before, it appeared only after your next message.
 - **Lists you choose one item from work from the keyboard.** The first entry starts
   highlighted, the arrow keys move from the filter box, and Enter chooses. Before,
   Enter did nothing until you moved into the list and highlighted an entry.

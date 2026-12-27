@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from textual.widgets import Input, SelectionList
 
-from daita import AlwaysAllow, SecretApproval
+from daita import AlwaysAllow, SecretApproval, WorkCard, WorkColumn, WorkKind
 from daita.tui.widgets.approval import KEYS_AFTER_SECONDS
+from daita.tui.widgets.status import JobLines
 from tests.tui._support import (
     CAPABILITY_LABELS,
     App,
@@ -348,6 +350,18 @@ def _background_request(title: str = "Nightly load") -> ApprovalRequest:
     )
 
 
+def _job_card(job_id: str) -> WorkCard:
+    return WorkCard(
+        kind=WorkKind.JOB,
+        id=job_id,
+        column=WorkColumn.RUNNING,
+        title="Load regional files",
+        status="running",
+        summary="1 of 3 done",
+        updated_at=datetime(2026, 10, 18, tzinfo=UTC),
+    )
+
+
 @pytest.mark.tui_driven
 async def test_a_long_card_shows_the_job_the_helper_and_its_buttons():
     # The longest names a job gives its helper's card.
@@ -360,6 +374,8 @@ async def test_a_long_card_shows_the_job_the_helper_and_its_buttons():
         chat = ChatScreen()
         await app.push_screen(chat)
         await pilot.pause()
+        # The chat's job lines give way to the card.
+        chat.query_one(JobLines).show([_job_card(f"job-{n}") for n in range(3)])
         answer = asyncio.create_task(app.handle_approval(request))
         await pilot.pause()
         panel = chat.query_one(ApprovalPanel)

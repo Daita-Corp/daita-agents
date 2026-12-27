@@ -306,6 +306,13 @@ ChatScreen.-narrow #main-tabs Tab {
     border-left: solid $warning;
 }
 
+#job-lines {
+    height: auto;
+    padding: 0 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
 #composer {
     height: auto;
     min-height: 3;

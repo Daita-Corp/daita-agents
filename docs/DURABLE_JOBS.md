@@ -93,10 +93,15 @@ a provider slot, so a sub-run waiting behind another is not timed out for it.
 
 ## Following and answering jobs
 
+The terminal chat shows one line for each unfinished job it started, such as "Load
+regional files · 1 of 3 done", and says when the job needs you. The line goes away
+when the job's result appears in the chat.
+
 Use `/jobs` in the terminal app to list jobs, see one job's checklist,
 sub-runs, question and result, answer it or cancel it. The work board shows
-running jobs with their progress ("3 of 7 done"), waiting and failed jobs under
-*Needs you*, and finished jobs under *Done*. From the shell:
+running jobs with their progress ("3 of 7 done") and whether one needs your
+approval, waiting and failed jobs under *Needs you*, and finished jobs under
+*Done*. From the shell:
 
 ```bash
 daita jobs list atlas

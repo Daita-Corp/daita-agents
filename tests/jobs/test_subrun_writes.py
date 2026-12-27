@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import pytest
 
-from daita import Agent, ApprovalRequest
+from daita import Agent, ApprovalRequest, WorkCard, WorkColumn
 from daita.capabilities import EffectOutcome
 from daita.host.interactions import InteractionHub, InteractionKind, approval_handler
 from daita.jobs import DelegationState, Job, JobState
@@ -163,6 +163,16 @@ async def test_a_card_names_the_job_and_the_helper_and_stops_both_clocks(
     _id, request = (await job.opened("north"))["north"]
     assert request.requester is not None
     assert OBJECTIVE in request.requester and "Write north" in request.requester
+
+    # The board says so: the job is still running, but waits for the person.
+    async def board_card() -> WorkCard:
+        board = await job.agent.work_board()
+        (card,) = board.columns[WorkColumn.RUNNING]
+        return card
+
+    waiting = await board_card()
+    assert waiting.id == started.job_id and "approval" in waiting.summary
+    assert waiting.conversation_id == started.conversation_id
 
     # The open card holds up neither the other helper nor its result.
     await asyncio.wait_for(other_finished.wait(), timeout=20)

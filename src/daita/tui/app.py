@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import traceback
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -20,11 +20,13 @@ from daita import (
     LoopExit,
     LoopExitKind,
     SecretApproval,
+    WorkCard,
     WorkColumn,
     WorkKind,
 )
 from daita.errors import StateCompatibilityError
 from daita.host.protocol import AgentLockedError
+from daita.jobs import JobState
 from daita.observation import AgentEventKind
 
 from .clipboard import deliver_clipboard
@@ -75,6 +77,7 @@ from .widgets.composer import (
     ComposerLimitReached,
     ComposerSubmitted,
 )
+from .widgets.status import JobLines
 from .widgets.transcript import TranscriptView
 from .widgets.welcome import WelcomeView
 
@@ -118,6 +121,7 @@ DAITA_THEME = Theme(
 
 _CREATE_NEW_AGENT_SELECTION = "daita:create-new-agent"
 _DELETE_AGENT_SELECTION = "daita:delete-agent"
+_LIVE_JOB_STATUSES = frozenset({JobState.RUNNING.value, JobState.WAITING_FOR_YOU.value})
 
 
 class DaitaApp(App[int]):
@@ -164,6 +168,7 @@ class DaitaApp(App[int]):
         self._start_bootstrap = start_bootstrap
         self._startup_error: Exception | None = None
         self._work_counts: dict[WorkColumn, int] = {}
+        self._job_cards: tuple[WorkCard, ...] = ()
         self._foreground_state = "ready"
         self._source_count = 0
         self._source_summary: str | None = None
@@ -527,6 +532,7 @@ class DaitaApp(App[int]):
 
     def _reset_background_status(self) -> None:
         self._work_counts = {}
+        self._job_cards = ()
         self._source_count = 0
         self._source_summary = None
         self._autonomous_run_ids.clear()
@@ -606,6 +612,17 @@ class DaitaApp(App[int]):
                 }
                 if screen is not None:
                     screen.query_one(CommandSections).update_work(board)
+                # Waiting jobs first: only the first few lines show.
+                self._job_cards = tuple(
+                    card
+                    for column in (
+                        WorkColumn.NEEDS_YOU,
+                        WorkColumn.RUNNING,
+                        WorkColumn.DONE,
+                    )
+                    for card in board.columns[column]
+                    if card.kind is WorkKind.JOB
+                )
                 current = {
                     column: {(card.kind, card.id) for card in board.columns[column]}
                     for column in (WorkColumn.NEEDS_YOU, WorkColumn.DONE)
@@ -633,7 +650,13 @@ class DaitaApp(App[int]):
             await self._refresh_status()
             needs_you = new_work.get(WorkColumn.NEEDS_YOU, 0)
             finished = new_work.get(WorkColumn.DONE, 0)
-            if finished and (self._run_task is None or self._run_task.done()):
+            shown = (
+                frozenset() if screen is None else screen.query_one(JobLines).job_ids
+            )
+            ended = shown - {card.id for card in self._chat_jobs()}
+            if (finished or ended) and (
+                self._run_task is None or self._run_task.done()
+            ):
                 # A job this chat started shows its result here; during a run
                 # the transcript reload after that run shows it instead.
                 try:
@@ -642,6 +665,8 @@ class DaitaApp(App[int]):
                     raise
                 except Exception:
                     pass
+            else:
+                self._show_job_lines(ended)
             if notify_new and needs_you:
                 noun = "item needs" if needs_you == 1 else "items need"
                 self.notify(
@@ -653,6 +678,23 @@ class DaitaApp(App[int]):
                     f"{finished} {noun} finished. Open /work.", title="Work", timeout=8
                 )
 
+    def _chat_jobs(self, ended: Collection[str] = ()) -> tuple[WorkCard, ...]:
+        """The open conversation's unfinished jobs, and the ``ended`` ones."""
+
+        # shortcut: from the board, which keeps 25 cards per column; read the jobs
+        # themselves if a chat ever has more unfinished ones.
+        return tuple(
+            card
+            for card in self._job_cards
+            if card.conversation_id == self.controller.conversation_id
+            and (card.status in _LIVE_JOB_STATUSES or card.id in ended)
+        )
+
+    def _show_job_lines(self, ended: Collection[str] = ()) -> None:
+        screen = self.chat()
+        if screen is not None:
+            screen.query_one(JobLines).show(self._chat_jobs(ended))
+
     async def _replace_conversation_transcript(self) -> None:
         screen = self.chat()
         if screen is None:
@@ -660,6 +702,7 @@ class DaitaApp(App[int]):
         conversation_id = self.controller.conversation_id
         if conversation_id is None:
             await screen.set_blocks(())
+            self._show_job_lines()
             return
         runs = await self.controller.conversation_runs(conversation_id)
         evidence = {
@@ -679,6 +722,7 @@ class DaitaApp(App[int]):
                 show_thinking=self.controller.show_model_thinking(),
             )
         )
+        self._show_job_lines()
 
     def _reset_context_usage(self) -> None:
         self._context_input_tokens = None
