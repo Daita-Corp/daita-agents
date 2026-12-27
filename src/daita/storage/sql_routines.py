@@ -1378,6 +1378,7 @@ def finalize_occurrence(
             if receipt.outcome is not EffectOutcome.SUCCEEDED:
                 continue
             results = result_blocks.get(receipt.call_id, [])
+            reference = results[0].output.get("effect_receipt") if results else None
             expected_reference = {
                 "receipt_id": receipt.receipt_id,
                 "receipt_digest": receipt.receipt_digest,
@@ -1388,8 +1389,12 @@ def finalize_occurrence(
                 len(results) != 1
                 or results[0].is_error
                 or results[0].capability_id != receipt.capability_id
-                or results[0].output.get("effect_receipt")
-                != FrozenJsonObject.from_mapping(expected_reference)
+                or not isinstance(reference, Mapping)
+                # Results saved by an older version have only these fields.
+                or any(
+                    reference.get(name) != value
+                    for name, value in expected_reference.items()
+                )
                 or results[0].output_sha256
                 != "sha256:"
                 + sha256(canonical_json(results[0].output).encode("utf-8")).hexdigest()

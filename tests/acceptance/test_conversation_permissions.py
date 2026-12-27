@@ -306,10 +306,12 @@ async def test_an_action_keeps_its_fixed_values_and_the_chat_is_told_them(
     (card,) = actions.approvals
     assert set(card.always_allow_arguments) == {"destination", "content"}
     assert "actions_without_asking" not in actions.told()
+    assert "at_the_time" in actions.told() and "in_advance" not in actions.told()
 
     await actions.chat(conversation_id, destination="fixed-room", content="Tuesday")
     assert len(actions.approvals) == 1 and len(actions.server.calls) == 2
     assert "actions_without_asking" in actions.told()
+    assert "in_advance" in actions.told()
 
     actions.answer = ApprovalDecision.DENY
     await actions.chat(conversation_id, destination="other-room", content="Tuesday")

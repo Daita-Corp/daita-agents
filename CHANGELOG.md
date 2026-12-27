@@ -114,6 +114,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A chat ends its answer once it has started a job.** It could keep checking on the
   job until its step limit, which kept the chat busy and gave you the result twice.
   The agent is now told to leave the job running; the result arrives by itself.
+- **The agent knows how you approved a write or action.** Its result now says whether
+  you approved it at the time or in advance. Before, a job could report that it was
+  unable to confirm your approval of something you had just approved on a card.
 
 ## 1.3.11 (2026-12-21)
 
