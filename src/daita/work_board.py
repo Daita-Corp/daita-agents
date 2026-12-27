@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
@@ -74,6 +74,10 @@ def _bounded(value: str, maximum: int) -> str:
     return text if len(text) <= maximum else text[: maximum - 1].rstrip() + "…"
 
 
+def _joined(*parts: str) -> str:
+    return " · ".join(part for part in parts if part)
+
+
 @dataclass(frozen=True, slots=True)
 class WorkCard:
     """One live or recent unit of work on the board."""
@@ -91,6 +95,8 @@ class WorkCard:
     delivery_id: str | None = None
     reads_30d: int = 0
     reads_7d: int = 0
+    # The conversation that started a job.
+    conversation_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, WorkKind):
@@ -122,6 +128,7 @@ class WorkCard:
         for identifier, name in (
             (self.routine_id, "work card routine_id"),
             (self.delivery_id, "work card delivery_id"),
+            (self.conversation_id, "work card conversation_id"),
         ):
             if identifier is not None:
                 _line(identifier, name, maximum=256)
@@ -166,7 +173,9 @@ class WorkBoard:
         _utc(self.generated_at, "work board generated_at")
 
 
-def _job_card(job: Job, now: datetime, done_window: timedelta) -> WorkCard | None:
+def _job_card(
+    job: Job, now: datetime, done_window: timedelta, *, awaiting_approval: bool
+) -> WorkCard | None:
     done, total = job.progress
     progress = f"{done} of {total} done" if total else ""
     started_at: datetime | None = None
@@ -174,11 +183,13 @@ def _job_card(job: Job, now: datetime, done_window: timedelta) -> WorkCard | Non
         column, started_at = WorkColumn.RUNNING, job.created_at
         running = len(job.running_delegations)
         activity = f"{running} sub-run{'s' if running != 1 else ''} running"
-        summary = " · ".join(
-            item for item in (progress, activity if running else "") if item
+        summary = _joined(
+            "needs your approval" if awaiting_approval else "",
+            progress,
+            activity if running else "",
         )
     elif job.state is JobState.WAITING_FOR_YOU:
-        column, summary = WorkColumn.NEEDS_YOU, job.question or ""
+        column, summary = WorkColumn.NEEDS_YOU, _joined(progress, job.question or "")
     elif job.state is JobState.FAILED:
         if now - job.updated_at > FAILED_JOB_WINDOW:
             return None
@@ -197,11 +208,15 @@ def _job_card(job: Job, now: datetime, done_window: timedelta) -> WorkCard | Non
         kind=WorkKind.JOB,
         id=job.job_id,
         column=column,
-        title=_bounded(job.objective, MAX_WORK_CARD_TITLE_CHARACTERS),
+        # Later lines carry the chat's hand-off context.
+        title=_bounded(
+            job.objective.strip().partition("\n")[0], MAX_WORK_CARD_TITLE_CHARACTERS
+        ),
         status=job.state.value,
         summary=_bounded(summary, MAX_WORK_CARD_SUMMARY_CHARACTERS),
         updated_at=job.updated_at,
         started_at=started_at,
+        conversation_id=job.conversation_id,
     )
 
 
@@ -337,6 +352,7 @@ def project_work_board(
     now: datetime,
     done_window: timedelta = DEFAULT_DONE_WINDOW,
     catalog_reviews: Iterable[CatalogReview] = (),
+    runs_awaiting_approval: Collection[str] = (),
 ) -> WorkBoard:
     """Place each job, routine, routine run and table review in one column."""
 
@@ -363,7 +379,12 @@ def project_work_board(
 
     cards: list[WorkCard] = []
     for job in latest_jobs.values():
-        job_card = _job_card(job, now, done_window)
+        job_card = _job_card(
+            job,
+            now,
+            done_window,
+            awaiting_approval=job.current_run_id in runs_awaiting_approval,
+        )
         if job_card is not None:
             cards.append(job_card)
     for routine in routine_list:
@@ -466,6 +487,7 @@ def work_board_projection(board: WorkBoard) -> dict[str, object]:
                     "delivery_id": card.delivery_id,
                     "reads_30d": card.reads_30d,
                     "reads_7d": card.reads_7d,
+                    "conversation_id": card.conversation_id,
                 }
                 for card in board.columns[column]
             ]

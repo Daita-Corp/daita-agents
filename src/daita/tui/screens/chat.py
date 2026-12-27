@@ -31,7 +31,7 @@ from ..widgets.composer import (
     ComposerCompletionDismissed,
     ComposerCompletionMoved,
 )
-from ..widgets.status import ActivityBar, NoticeBar, StatusBar
+from ..widgets.status import ActivityBar, JobLines, NoticeBar, StatusBar
 from ..widgets.transcript import TranscriptView
 from .help import HelpScreen
 
@@ -134,6 +134,8 @@ class ChatScreen(Screen[None]):
                         yield Static(welcome_text(), id="welcome", markup=False)
                     yield TranscriptView()
                     yield ApprovalPanel()
+                    # Last, so an open card keeps its buttons in a short window.
+                    yield JobLines()
                 yield CommandSections()
             with Vertical(id="chat-bottom"):
                 with Horizontal(id="next-steps"):
@@ -186,11 +188,13 @@ class ChatScreen(Screen[None]):
         if self.is_mounted:
             self._apply_layout()
             self.query_one(ApprovalPanel).fit_window()
+            self.query_one(JobLines).fit_window()
 
     def on_screen_resume(self) -> None:
         # Resume follows mount, on first show and after every dialog closes.
         self.daita_app.chat_resumed.set()
         self.query_one(ApprovalPanel).fit_window()  # resized behind a dialog
+        self.query_one(JobLines).fit_window()
         self._offer_card()
 
     def _apply_layout(self) -> None:

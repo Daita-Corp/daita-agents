@@ -442,6 +442,16 @@ class RunAdmissionCoordinator:
 
         return frozenset(self._active_conversations)
 
+    @property
+    def runs_awaiting_approval(self) -> frozenset[str]:
+        """Admitted runs with an open approval card, their own or a sub-run's."""
+
+        return frozenset(
+            lease.identity
+            for lease in self._active.values()
+            if lease.approval_pauses.paused
+        )
+
     def current_lease(self) -> AdmissionLease | None:
         """The live lease this task runs under; it grants no authority."""
         lease = self._admitted_context.get()

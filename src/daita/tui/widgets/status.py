@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Static, Tabs
 
-from ..models import HOST_GUIDANCE
+from daita import WorkCard, WorkColumn
+from daita.jobs import JobState
+
+from ..models import HOST_GUIDANCE, MIN_APPROVAL_ROWS
 from ..projection import format_token_count
-from ..sanitization import sanitize_terminal_text
+from ..sanitization import safe_display, sanitize_terminal_text
 
 # RemoteAgent.connection -> indicator text and style.
 HOST_STATES = {
@@ -231,6 +235,49 @@ class ActivityBar(Static):
         self.update(content)
 
 
+# A job that ended while an answer is being written; its result follows that answer.
+_ENDED_JOBS = {
+    JobState.DONE.value: "finished",
+    JobState.FAILED.value: "stopped",
+    JobState.CANCELLED.value: "cancelled",
+}
+
+
+class JobLines(Static):
+    """One line for each unfinished job the open conversation started."""
+
+    _VISIBLE = 3
+
+    def __init__(self) -> None:
+        super().__init__("", id="job-lines", markup=False)
+        self.display = False
+        self.job_ids: frozenset[str] = frozenset()
+
+    def show(self, cards: Sequence[WorkCard]) -> None:
+        self.job_ids = frozenset(card.id for card in cards)
+        lines = [_job_line(card) for card in cards[: self._VISIBLE]]
+        if hidden := len(cards) - len(lines):
+            lines.append(Text(f"+{hidden} more in /work", style="dim"))
+        self.update(Text("\n").join(lines))
+        self.fit_window()
+
+    def fit_window(self) -> None:
+        """Leave a short window's few rows to the conversation."""
+
+        self.display = bool(self.job_ids) and self.app.size.height >= MIN_APPROVAL_ROWS
+
+
+def _job_line(card: WorkCard) -> Text:
+    line = Text(safe_display(card.title, fallback="Background job", maximum=60))
+    ended = _ENDED_JOBS.get(card.status)
+    if ended is not None:
+        return line.append(f" · {ended}", style="dim")
+    if card.column is WorkColumn.NEEDS_YOU:
+        line.append(" · needs you", style="yellow")
+    summary = safe_display(card.summary, fallback="working", maximum=240)
+    return line.append(f" · {summary}", style="dim")
+
+
 class NoticeBar(Static):
     def __init__(self) -> None:
         super().__init__("", id="notice-bar", markup=False)
@@ -253,6 +300,7 @@ class NoticeBar(Static):
 
 __all__ = [
     "ActivityBar",
+    "JobLines",
     "NoticeBar",
     "StatusBar",
     "context_window_text",
