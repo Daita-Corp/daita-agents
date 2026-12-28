@@ -148,6 +148,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `~/.grok/config.toml` was refused, even those Grok writes itself. Daita now takes only
   your login from that folder and gives each request an empty settings folder, deleted
   afterwards.
+- **A file in an agent's own folder can no longer be connected as a SQLite source.**
+  That folder holds Daita's own state, such as `state.db`. Connecting one is now
+  refused, as a folder source already was. A source connected this way before stays
+  listed, and its next refresh fails with the same reason; detach it.
 
 ## 1.3.11 (2026-12-21)
 

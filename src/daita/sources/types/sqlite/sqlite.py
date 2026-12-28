@@ -122,6 +122,11 @@ class SQLiteResourceAdapter(DiscoveryAdapter):
     async def _discover(
         self, request: DiscoveryRequest
     ) -> tuple[ResourceBatch, ResourceBatch]:
+        require_outside_agent_homes(
+            Path(str(self._registration.configuration["path"])),
+            request.agent_home,
+            source_id=self._registration.id,
+        )
         cancellation = threading.Event()
         worker = asyncio.create_task(
             asyncio.to_thread(
@@ -201,6 +206,28 @@ def _safe_source_path(
     finally:
         os.close(descriptor)
     return resolved
+
+
+def require_outside_agent_homes(
+    path: Path, agent_home: Path | None, *, source_id: str = "sqlite:unopened"
+) -> None:
+    """Refuse a file in an agent home: that is Daita's own state, never a source.
+
+    The folder of agent homes is refused, not the whole state root, because
+    `daita demo` keeps its sample database beside it.
+    """
+
+    homes = [Path.home() / ".daita" / "agents"]
+    if agent_home is not None:
+        homes.append(agent_home.parent)
+    resolved = path.resolve()
+    if any(folder.resolve() in resolved.parents for folder in homes):
+        raise SQLiteSourceError(
+            "sqlite_path_private_state",
+            "A file inside a Daita agent home is Daita's own state and cannot "
+            "be a source.",
+            source_id=source_id,
+        )
 
 
 def _open_read_only(path: Path) -> sqlite3.Connection:
