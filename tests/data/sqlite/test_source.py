@@ -20,6 +20,7 @@ from daita.llm.providers.mock import MockModelProvider
 from daita.loop import LoopExitKind
 from daita.security import EmptySecretProvider
 from daita.sources.models import DiscoveryRequest
+from daita.sources.protocols import ResourceAdapterError
 from daita.sources.registry import SourceTypeRegistry
 from daita.sources.types.sqlite import sqlite_query as sqlite_query_module
 from tests.support.source_contract import (
@@ -394,6 +395,28 @@ async def test_invalid_sql_is_a_model_visible_tool_error(tmp_path):
         assert isinstance(details, Mapping)
         assert details["code"] == "sql_validation_failed"
         assert provider.requests[1].messages[-1] == transcript.messages[2]
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize("home", ["own", "another_agent"])
+async def test_sqlite_file_inside_an_agent_home_cannot_be_attached(
+    tmp_path: Path, home: str
+) -> None:
+    state = tmp_path / "state"
+    agent = await Agent.create(
+        "sqlite-private", root=state, workspace=workspace_for(state)
+    )
+    try:
+        folder = agent.home if home == "own" else agent.home.parent / "another"
+        folder.mkdir(exist_ok=True)
+        database = folder / "notes.sqlite"
+        with sqlite3.connect(database) as connection:
+            connection.execute("CREATE TABLE notes (body TEXT)")
+        with pytest.raises(ResourceAdapterError) as refused:
+            await agent.attach(SQLiteSource(database))
+        assert refused.value.code == "sqlite_path_private_state"
+        assert await agent.list_sources() == ()
     finally:
         await agent.close()
 

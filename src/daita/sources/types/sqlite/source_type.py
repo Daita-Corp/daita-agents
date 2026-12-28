@@ -121,6 +121,10 @@ SOURCE_TYPE = SourceType(
                 "safe. Check that the source is available at its original path, "
                 "then retry."
             ),
+            "sqlite_path_private_state": (
+                "The saved SQLite file is inside a Daita agent home, which is "
+                "Daita's own state and never a source. Detach this source."
+            ),
         },
         time_limits=frozenset({"sqlite_query_timeout"}),
     ),
