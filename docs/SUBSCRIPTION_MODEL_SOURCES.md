@@ -106,6 +106,20 @@ its login and normal credential refresh. The client may write the bounded reques
 and response to its own session or log files. Those are in the request's own
 folder, which Daita deletes when the request ends.
 
+## Reasoning level
+
+After you choose a model, `/model` offers the levels it accepts. **Provider default**
+sends none, so the service or client decides.
+
+| Subscription | Levels |
+| --- | --- |
+| Codex | `low`, `medium`, `high`, `xhigh`, `max` |
+| Claude Code | `low`, `medium`, `high`, `xhigh`, `max`; none on Claude Haiku 4.5 |
+| Grok Build | `low`, `medium`, `high`, and `xhigh` on Grok 4.7 |
+
+Your plan or organization can cap the level. Claude Code then runs at the highest
+level allowed without telling Daita. A higher level uses more of your allowance.
+
 ## What the model receives
 
 Subscription models receive the same Daita model request as API-backed models.

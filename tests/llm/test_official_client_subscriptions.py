@@ -88,7 +88,11 @@ def _tool_envelope() -> dict[str, object]:
 
 def _grok_help() -> bytes:
     return " ".join(
-        (*sorted(subscription_grok._GROK_REQUIRED_HELP_TOKENS), "streaming-json")
+        (
+            *sorted(subscription_grok._GROK_REQUIRED_HELP_TOKENS),
+            "--reasoning-effort",
+            "streaming-json",
+        )
     ).encode()
 
 
@@ -1026,3 +1030,33 @@ async def test_command_cancellation_survives_failed_process_cleanup(
         assert owner.poisoned
     finally:
         await asyncio.gather(task, *tuple(owner.tasks), return_exceptions=True)
+
+
+@pytest.mark.parametrize("effort", ("high", None))
+@pytest.mark.parametrize(
+    ("model_id", "flag"),
+    (
+        ("claude-code:claude-opus-5-5", "--effort"),
+        ("grok-build:grok-4.7", "--reasoning-effort"),
+    ),
+)
+async def test_official_clients_get_the_effort_only_when_the_route_sets_one(
+    model_id, flag, effort, monkeypatch
+):
+    provider = create_llm_provider(model_id, reasoning_effort=effort)
+    calls: list[tuple[str, ...]] = []
+
+    async def run(command):
+        if (setup := _grok_setup_result(command)) is not None:
+            return setup
+        calls.append(command.arguments)
+        return subscription_process._CompletedCommand(1, b"", b"stop here")
+
+    monkeypatch.setattr(provider, "_runner", run)
+    with pytest.raises(ModelProviderError):
+        await provider.generate(_request())
+
+    (arguments,) = calls
+    assert (flag in arguments) is (effort is not None)
+    if effort is not None:
+        assert arguments[arguments.index(flag) + 1] == effort

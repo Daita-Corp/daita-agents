@@ -302,6 +302,7 @@ def _codex(values: ProviderConstruction) -> ManagedModelProvider:
         credential=values.subscription_credential,
         credential_updater=values.credential_updater,
         max_output_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
     )
 
 
@@ -311,6 +312,7 @@ def _claude_code(values: ProviderConstruction) -> ManagedModelProvider:
     return ClaudeCodeSubscriptionProvider(
         values.model,
         max_output_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
     )
 
 
@@ -415,6 +417,7 @@ def _grok_build(values: ProviderConstruction) -> ManagedModelProvider:
     return GrokBuildSubscriptionProvider(
         values.model,
         max_output_tokens=values.max_output_tokens,
+        reasoning_effort=values.reasoning_effort,
     )
 
 
@@ -536,6 +539,9 @@ PROVIDER_DEFINITIONS = (
         subscription_login_command="sign in through Daita",
         tool_schema_keywords=PROJECTED_SCHEMA_KEYWORDS,
         tool_schema_nullable_types=True,
+        # From the Codex client's own model list, read on 2026-12-27. Its further
+        # levels, such as "ultra", are modes of that client.
+        reasoning_efforts=("low", "medium", "high", "xhigh", "max"),
     ),
     ProviderDefinition(
         "claude-code",
@@ -550,6 +556,9 @@ PROVIDER_DEFINITIONS = (
         True,
         subscription_client="Claude Code",
         subscription_login_command="claude auth login",
+        reasoning_efforts=("low", "medium", "high", "xhigh", "max"),
+        # Claude Code ignores a level this model cannot take instead of refusing it.
+        model_reasoning_efforts=MappingProxyType({"claude-haiku-4-5-20251001": ()}),
     ),
     ProviderDefinition(
         "grok-build",
@@ -564,6 +573,11 @@ PROVIDER_DEFINITIONS = (
         True,
         subscription_client="Grok Build",
         subscription_login_command="grok login",
+        # From xAI's model documentation, read on 2026-12-27.
+        reasoning_efforts=("low", "medium", "high", "xhigh"),
+        model_reasoning_efforts=MappingProxyType(
+            {"grok-4.5": ("low", "medium", "high")}
+        ),
     ),
     ProviderDefinition(
         "bedrock",

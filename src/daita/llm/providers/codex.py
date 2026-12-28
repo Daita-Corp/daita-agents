@@ -44,6 +44,7 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
         *,
         credential: str,
         max_output_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         credential_updater: Callable[[str], Awaitable[None]] | None = None,
         client: _OpenAIClient | None = None,
     ) -> None:
@@ -57,6 +58,7 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
             model,
             api_key=oauth.access_token,
             max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
             client=client,
         )
         self._credential = oauth

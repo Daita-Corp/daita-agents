@@ -13,6 +13,7 @@ from daita.llm.profiles import reviewed_model_profile
 from daita.llm.provider_definitions import reasoning_efforts
 from daita.llm.providers.gemini.messages import _count_request
 from daita.llm.routing import ModelRouteCandidate
+from daita.llm.subscription_auth import CodexOAuthCredential
 
 _REQUEST = ModelRequest(
     messages=(CanonicalMessage(role=MessageRole.USER, content=(TextBlock("Hi."),)),)
@@ -55,6 +56,17 @@ def test_effort_is_sent_only_when_the_route_sets_one(model_id, effort, wire_effo
     assert wire_effort(default._request_arguments(_REQUEST)) is None  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("effort", ("high", None))
+def test_codex_sends_the_effort_only_when_the_route_sets_one(effort):
+    credential = CodexOAuthCredential("access", "refresh", 9_999_999_999, "account")
+    provider = create_llm_provider(
+        "codex:gpt-6.1-sol",
+        subscription_credential=credential.to_secret(),
+        reasoning_effort=effort,
+    )
+    assert _openai(provider._request_arguments(_REQUEST)) == effort  # type: ignore[attr-defined]
+
+
 def test_anthropic_effort_and_structured_output_share_output_config():
     provider = create_llm_provider(
         "anthropic:claude-opus-5-5", api_key="offline", reasoning_effort="high"
@@ -79,7 +91,7 @@ def test_gemini_counts_a_request_that_pins_a_thinking_level():
     (
         ("gemini:gemini-3.8-flash", "max"),
         ("anthropic:claude-opus-5-5", "minimal"),
-        ("claude-code:claude-opus-5-5", "high"),
+        ("claude-code:claude-haiku-4-5-20251001", "low"),
         # Per-model gaps found against the live APIs.
         ("anthropic:claude-haiku-4-5-20251001", "low"),
         ("openai:gpt-6-sol", "minimal"),
@@ -134,3 +146,5 @@ def test_a_per_model_gap_leaves_the_rest_of_the_provider_untouched():
     assert "none" not in reasoning_efforts("openai", "gpt-6-astra")
     assert reasoning_efforts("anthropic", "claude-haiku-4-5-20251001") == ()
     assert "max" in reasoning_efforts("anthropic", "claude-sonnet-5")
+    assert "xhigh" in reasoning_efforts("grok-build", "grok-4.7")
+    assert "xhigh" not in reasoning_efforts("grok-build", "grok-4.5")

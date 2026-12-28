@@ -379,6 +379,7 @@ class GrokBuildSubscriptionProvider:
         model: str,
         *,
         max_output_tokens: int = 1_024,
+        reasoning_effort: str | None = None,
         executable: str = "grok",
         runner: _CommandRunner = _run_command,
         id_factory: Callable[[str], str] = _new_id,
@@ -396,6 +397,7 @@ class GrokBuildSubscriptionProvider:
             )
         self.model = model.strip()
         self.max_output_tokens = max_output_tokens
+        self._reasoning_effort = reasoning_effort
         self._executable = executable
         self._runner = runner
         self._id_factory = id_factory
@@ -465,6 +467,11 @@ class GrokBuildSubscriptionProvider:
                                 "--verbatim",
                                 "--model",
                                 self.model,
+                                *(
+                                    ()
+                                    if self._reasoning_effort is None
+                                    else ("--reasoning-effort", self._reasoning_effort)
+                                ),
                                 "--cwd",
                                 str(cwd),
                                 "--output-format",
@@ -572,9 +579,12 @@ class GrokBuildSubscriptionProvider:
                     provider_id=self.provider_id,
                 )
             help_text = help_result.stdout.decode("utf-8")
-            if _has_forbidden_control(
-                help_text
-            ) or not _GROK_REQUIRED_HELP_TOKENS.issubset(help_text.split()):
+            required = _GROK_REQUIRED_HELP_TOKENS
+            if self._reasoning_effort is not None:
+                required = required | {"--reasoning-effort"}
+            if _has_forbidden_control(help_text) or not required.issubset(
+                help_text.split()
+            ):
                 raise ModelProviderError(
                     ProviderErrorCode.CONFIGURATION_ERROR,
                     "Grok Build is incompatible; update Grok Build and run grok login",
