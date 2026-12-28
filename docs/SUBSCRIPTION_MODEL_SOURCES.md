@@ -32,22 +32,25 @@ The agent configuration stores only a reference to that keychain entry. Daita
 does not read or modify `~/.codex`, and it refreshes its own saved connection
 when necessary.
 
-To change models on the same Codex subscription, open model setup, choose the
-new model, and select **Validate and save**. Daita reuses the saved login and
-refreshes its token if needed; you do not need another browser sign-in.
+The login stays saved when you switch to another provider. To come back, open
+`/model` and choose it from the list. To use another model on the same
+subscription, press Enter on it while it is in use, or choose **Connect another
+provider** and then **Codex subscription**; pick the model and select **Validate and
+save**. Daita reuses the saved login and refreshes its token if needed; you do not
+need another browser sign-in. Press `d` in `/model` to disconnect it, which deletes
+the login from your keychain.
 Use **Reconnect / change account** to sign in again explicitly. The replacement
 is saved only after validation succeeds. A failed model change keeps the previous
 configuration and saved login; a token refreshed during validation remains saved.
 Model changes also check the schemas of attached MCP tools before saving. If the
 selected provider cannot represent those tools, choose a compatible model or
 review their access in `/mcp`. An incompatible saved route opens model setup for
-recovery without discarding the agent's data or MCP bindings.
+recovery without discarding the agent's data, saved logins or MCP bindings.
 
 Typed callers can likewise omit `subscription_credential` from
-`Agent.configure_model` when the current primary route already uses the same
-subscription provider and endpoint. A new credential explicitly replaces that
-connection. This does not reuse credentials across providers or add saved-account
-discovery.
+`Agent.configure_model` whenever the agent has a saved login for that subscription,
+and omit `model` too to return to the model last used with it. A new credential
+replaces the saved one. Logins are never shared across providers or agents.
 
 ## Configure Claude Code
 

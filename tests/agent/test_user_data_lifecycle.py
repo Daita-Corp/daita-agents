@@ -264,6 +264,50 @@ async def test_agent_delete_removes_home_and_all_owned_credentials(
     assert keychain.values == {}
 
 
+@pytest.mark.parametrize("released", (False, True), ids=("current", "not_upgraded"))
+async def test_agent_delete_removes_the_keys_of_connections_not_in_use(
+    tmp_path: Path, released: bool
+) -> None:
+    keychain = _Keychain()
+    agent = await Agent.create(
+        "atlas", root=tmp_path, keychain=keychain, workspace=workspace_for(tmp_path)
+    )
+    home = agent.home
+    await agent.close()
+    for provider in ("openai", "anthropic"):
+        agent = await Agent.open(
+            "atlas",
+            root=tmp_path,
+            keychain=keychain,
+            model_validator=MockModelProvider(
+                (_validation_response(f"{provider}:test-model"),),
+                provider_id=f"{provider}:test-model",
+            ),
+            workspace=workspace_for(tmp_path),
+        )
+        await agent.configure_model(
+            provider=provider,
+            model="test-model",
+            api_key=f"{provider}-secret",
+            context_window_tokens=8_192,
+            max_output_tokens=1_024,
+        )
+        await agent.close()
+    assert len(keychain.values) == 2
+    if released:
+        # Settings saved before connections existed hold only the route.
+        config_path = home / "config.json"
+        document = json.loads(config_path.read_text(encoding="utf-8"))
+        unused = document.pop("connections")[1]
+        document["model_route"]["candidates"].append(unused)
+        config_path.write_text(json.dumps(document), encoding="utf-8")
+
+    await Agent.delete("atlas", root=tmp_path, keychain=keychain)
+
+    assert not home.exists()
+    assert keychain.values == {}
+
+
 async def test_agent_delete_accepts_incompatible_preproduction_source_state(
     tmp_path: Path,
 ) -> None:

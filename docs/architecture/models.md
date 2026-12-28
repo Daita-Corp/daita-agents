@@ -199,4 +199,11 @@ messages. Adapters add it to both generation and input counting (Anthropic
 without one keep their digests. It is not a `ModelProfile` field and never
 reaches `ModelRequest`.
 
+`config.json` keeps `connections` beside the route: one route candidate per
+provider, latest used first, with the current route's first candidate among them.
+`EmbeddedAgent.configure_model` is the only writer besides `disconnect_model`. It
+works on the raw entries, so one this release can't admit survives with its key,
+and it deletes a keychain entry only when nothing in the saved document refers to
+it any more. A connection never affects a run; only the route does.
+
 Do not add provider branches to `AgentLoop`.
