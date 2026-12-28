@@ -81,10 +81,16 @@ folders can therefore run at once, each in its own. `SessionFolders`
 last run ends. An agent the host opened by itself has no folder until a client
 brings one, and the runs that started before then cannot write to a path.
 
-Applying a new model does close and reopen the agent, which cuts off its runs. So
-the host does it only while the agent is idle: no chat run, open question, job
-run or routine run in progress. Jobs and routines that only wait do not count. A
-model saved meanwhile applies at the first sweep that finds the agent idle
+Changing the model does not close the agent either. Every run, with its sub-runs,
+keeps the model it started with, and the next run uses the new one. `SessionModels`
+(`hosting/session_models.py`) holds the open models. When a model's last run ends it
+closes that model and deletes a login that was replaced or disconnected meanwhile.
+
+An agent opened without a working model, or with its own configuration, does close
+and reopen to use a newly saved model, which cuts off its runs. So the host does it
+only while the agent is idle: no chat run, open question, job run or routine run in
+progress. Jobs and routines that only wait do not count. A model saved meanwhile
+applies at the first sweep that finds the agent idle
 (`AgentRegistry.reopen_changed`).
 
 A client replaces a host only when the host is the same or an older version.

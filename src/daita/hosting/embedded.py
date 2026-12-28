@@ -187,6 +187,7 @@ from ..jobs.models import LIVE_JOB_STATES, TERMINAL_JOB_STATES, Job, JobState
 from ..jobs.owner import JobOwner
 from ..jobs.supervisor import JobRunExecutor, JobSupervisor, RunChildren
 from ..llm.discovery import DiscoveredModel, discover_models, model_access_warning
+from ..llm.factory import create_model_route_provider
 from ..llm.models import (
     CanonicalMessage,
     ModelCallPolicy,
@@ -407,6 +408,7 @@ from .execution_governor import (
 )
 from .home_upgrade import AgentHomeStatus, inspect_agent_home, upgrade_agent_home
 from .keeper import FILL_RESOURCES, CatalogKeeper, KeeperRead, KeptSource
+from .session_models import SessionModel, SessionModels
 from .sources import (
     SourceEditConfirmationHandler,
     SourceEditPreview,
@@ -485,6 +487,9 @@ LINK_CHECK_MAX_BYTES = 16 * 1_024 * 1_024
 LINK_CHECK_TIMEOUT_SECONDS = 10.0
 _LOGGER = logging.getLogger("daita.hosting")
 _T = TypeVar("_T")
+_ModelBuilder = Callable[
+    [ModelProvider | None, ModelProfile | None, ModelRoute | None], SessionModel
+]
 
 
 def _utc_now() -> datetime:
@@ -552,6 +557,16 @@ async def _current_execution_contracts(
         mcp_capability_ids=expected_origins,
     )
     return result
+
+
+def _mcp_model_ids(
+    route: ModelRoute | None, profile: ModelProfile | None
+) -> tuple[str, ...]:
+    """The models that must be able to use every attached MCP tool."""
+
+    if route is not None:
+        return tuple(candidate.provider_id for candidate in route.candidates)
+    return () if profile is None else (profile.id,)
 
 
 def _validate_conversation_id(value: str) -> None:
@@ -626,7 +641,9 @@ class EmbeddedAgent:
         writer_lock: _WriterLock | None,
         store: StateStore,
         distribution_owner: DistributionOwner,
-        loop: AgentLoop | None,
+        models: SessionModels,
+        # Builds a saved model to switch to; None when a change needs a reopen.
+        build_model: _ModelBuilder | None,
         transcripts: StateStore,
         capabilities: CapabilityRegistry,
         catalog_service: CatalogService,
@@ -641,7 +658,6 @@ class EmbeddedAgent:
         semantic_domain: SemanticCapabilityDomain,
         memory_store: MemoryStore,
         skill_store: SkillStore,
-        context_builder: AgentContextBuilder | None,
         artifact_store: AgentHomeArtifactStore,
         artifact_delivery: LocalArtifactDelivery | None,
         admission_coordinator: RunAdmissionCoordinator,
@@ -650,9 +666,6 @@ class EmbeddedAgent:
         source_backends: SourceBackends,
         combined_query_engine: LocalFileQueryBackend | None,
         scratchpad: Scratchpad | None = None,
-        model_profile: ModelProfile | None,
-        model_route: ModelRoute | None,
-        owned_model_provider: ManagedModelProvider | None,
         limits: LoopLimits,
         model_call_policy: ModelCallPolicy,
         secret_provider: SecretProvider,
@@ -675,9 +688,8 @@ class EmbeddedAgent:
         self._home = home
         self._close_state = close_state
         self._session_folders = session_folders
-        self.model_profile = model_profile
-        self.model_route = model_route
-        self._owned_model_provider = owned_model_provider
+        self._models = models
+        self._build_model = build_model
         self._limits = limits
         self._model_call_policy = model_call_policy
         self._secret_provider = secret_provider
@@ -697,7 +709,6 @@ class EmbeddedAgent:
         self._writer_lock = writer_lock
         self._store = store
         self._distribution_owner = distribution_owner
-        self._loop = loop
         self._transcripts = transcripts
         self._capabilities = capabilities
         self._catalog_service = catalog_service
@@ -712,7 +723,6 @@ class EmbeddedAgent:
         self._semantic_domain = semantic_domain
         self._memory_store = memory_store
         self._skill_store = skill_store
-        self._context_builder = context_builder
         self._artifact_store = artifact_store
         self._artifact_delivery = artifact_delivery
         self._clock = clock
@@ -767,6 +777,29 @@ class EmbeddedAgent:
                 "externally stored agents have no local home; configuration belongs to the caller"
             )
         return self._home
+
+    @property
+    def model_profile(self) -> ModelProfile | None:
+        return self._models.latest.profile
+
+    @property
+    def model_route(self) -> ModelRoute | None:
+        return self._models.latest.route
+
+    @property
+    def _loop(self) -> AgentLoop | None:
+        return self._models.latest.loop
+
+    @property
+    def _context_builder(self) -> AgentContextBuilder | None:
+        builder = self._models.latest.context_builder
+        return builder if isinstance(builder, AgentContextBuilder) else None
+
+    @property
+    def model_reopen_required(self) -> bool:
+        """Whether a saved model change applies only once the agent reopens."""
+
+        return self._model_reopen_required
 
     @property
     def session_source_id(self) -> str | None:
@@ -1270,6 +1303,7 @@ class EmbeddedAgent:
                 admission_observations=(
                     False if config is None else config.admission_observations
                 ),
+                model_is_saved=not explicit_configuration and model is not None,
                 model_call_policy=model_call_policy,
                 clock=resolved_clock,
                 id_factory=resolved_ids,
@@ -1450,14 +1484,12 @@ class EmbeddedAgent:
         advisory_storage: AdvisoryStorage | None = None,
         close_state: bool = True,
         admission_cleanup: AsyncExitStack | None = None,
+        model_is_saved: bool = False,
     ) -> Self:
-        owned_model_provider: ManagedModelProvider | None = None
-        if model_route is not None:
-            if model is None or not isinstance(model, ManagedModelProvider):
-                raise AgentNotConfiguredError(
-                    "configured model route did not produce a managed provider"
-                )
-            owned_model_provider = model
+        if model_route is not None and not isinstance(model, ManagedModelProvider):
+            raise AgentNotConfiguredError(
+                "configured model route did not produce a managed provider"
+            )
         # Hosted hosts have no local file authority: no folder type, no session source.
         registry = SourceTypeRegistry(source_types, local_files=not hosted)
 
@@ -1687,17 +1719,6 @@ class EmbeddedAgent:
                 1 if analysis_limits is None else analysis_limits.worker_count
             ),
         )
-        declared_model = model
-        model = _admit_host_model(
-            model,
-            admission_coordinator,
-            identity=identity.id,
-            home=home,
-            profile=model_profile,
-            owned=owned_model_provider is not None,
-        )
-        if owned_model_provider is not None:
-            owned_model_provider = cast(ManagedModelProvider, model)
         memory_store = MemoryStore(home, memory_lock, storage=advisory_storage)
         skill_store = SkillStore(home, skill_lock, storage=advisory_storage)
         if advisory_storage is not None:
@@ -1809,17 +1830,6 @@ class EmbeddedAgent:
                 registry,
             )
         )
-        if model is not None and context_builder is None:
-            assert model_profile is not None
-            if not model_profile.supports_tools:
-                raise AgentNotConfiguredError(
-                    "the data agent requires a tool-capable model profile"
-                )
-        mcp_model_ids = (
-            tuple(candidate.provider_id for candidate in model_route.candidates)
-            if model_route is not None
-            else (() if model_profile is None else (model_profile.id,))
-        )
         resolved_mcp_client_factory: MCPClientFactory
         if mcp_client_factory is None:
             resolved_mcp_client_factory = SDKMCPClientFactory()
@@ -1834,7 +1844,7 @@ class EmbeddedAgent:
                     secrets=secret_provider,
                     connection_provider=mcp_connection_provider,
                     clock=clock,
-                    model_ids=mcp_model_ids,
+                    model_ids=_mcp_model_ids(model_route, model_profile),
                 )
             )
         except MCPAdmissionError as error:
@@ -1901,11 +1911,6 @@ class EmbeddedAgent:
             distribution_declaration_bundle,
             distribution_owner,
         )
-        # The host's retry wrapper is not caller configuration; frozen contracts
-        # keep describing the declared provider and profile.
-        model_contracts = _model_execution_contracts(
-            declared_model, model_profile, model_route, model_call_policy
-        )
 
         async def read_execution_contracts(
             *,
@@ -1917,14 +1922,13 @@ class EmbeddedAgent:
             return await _current_execution_contracts(
                 store,
                 capabilities,
-                model_contracts,
+                models.current.contracts,
                 agent_id=agent_id,
                 capability_ids=capability_ids,
                 connector_binding_ids=connector_binding_ids,
                 model_route_ids=model_route_ids,
             )
 
-        model_routes = _stage_c_model_routes(declared_model, model_route)
         routine_owner = RoutineOwner(agent_id=identity.id, store=store, clock=clock)
         routine_lifecycle = routine_capability_declarations(routine_owner)
         routine_declaration_bundle = _domain_declarations(
@@ -2027,7 +2031,7 @@ class EmbeddedAgent:
                 clock=clock,
                 bindings=bindings,
                 existing=existing,
-                model_ids=mcp_model_ids,
+                model_ids=_mcp_model_ids(models.latest.route, models.latest.profile),
             )
             next_domains = (
                 *native_domains,
@@ -2068,48 +2072,84 @@ class EmbeddedAgent:
                 ),
             )
 
-        resolved_context = context_builder
-        resolved_tools = tools
-        if model is not None and resolved_context is None:
-            assert model_profile is not None
-            resolved_context = AgentContextBuilder(
-                data_view,
-                profile=model_profile,
-                user_timezone=(lambda: None) if hosted else None,
-                effect_receipts=store,
-                jobs=store,
-                memory=memory_store,
-                skills=skill_store,
-                semantics=store,
-                session_folder=session_folder_context,
-                save_folders=(
-                    None
-                    if artifact_delivery is None
-                    else artifact_delivery.save_folders
-                ),
-                max_context_evidence_bytes=limits.max_context_evidence_bytes,
-            )
-            resolved_tools = capability_runtime
         transcripts = store
-        loop = (
-            None
-            if model is None
-            else AgentLoop(
-                model=model,
-                context_builder=_require_value(resolved_context),
-                tools=_require_value(resolved_tools),
-                transcripts=transcripts,
-                limits=limits,
-                model_call_policy=model_call_policy,
-                clock=clock,
-                observer=run_observer,
-                stream_model_calls=(
-                    model_profile.supports_streaming
-                    if model_profile is not None
-                    else False
-                ),
-                preparation_scope=lambda run: _source_snapshot(store, run.agent_id),
+
+        def build_model(
+            model: ModelProvider | None,
+            profile: ModelProfile | None,
+            route: ModelRoute | None,
+        ) -> SessionModel:
+            """Everything a run takes from its model, for one model."""
+
+            admitted = _admit_host_model(
+                model,
+                admission_coordinator,
+                identity=identity.id,
+                home=home,
+                profile=profile,
+                owned=route is not None,
             )
+            if admitted is None:
+                return SessionModel(profile=profile)
+            model_context = context_builder
+            model_tools = tools
+            if model_context is None:
+                assert profile is not None
+                if not profile.supports_tools:
+                    raise AgentNotConfiguredError(
+                        "the data agent requires a tool-capable model profile"
+                    )
+                model_context = AgentContextBuilder(
+                    data_view,
+                    profile=profile,
+                    user_timezone=(lambda: None) if hosted else None,
+                    effect_receipts=store,
+                    jobs=store,
+                    memory=memory_store,
+                    skills=skill_store,
+                    semantics=store,
+                    session_folder=session_folder_context,
+                    save_folders=(
+                        None
+                        if artifact_delivery is None
+                        else artifact_delivery.save_folders
+                    ),
+                    max_context_evidence_bytes=limits.max_context_evidence_bytes,
+                )
+                model_tools = capability_runtime
+            return SessionModel(
+                loop=AgentLoop(
+                    model=admitted,
+                    context_builder=model_context,
+                    tools=_require_value(model_tools),
+                    transcripts=transcripts,
+                    limits=limits,
+                    model_call_policy=model_call_policy,
+                    clock=clock,
+                    observer=run_observer,
+                    stream_model_calls=(
+                        profile.supports_streaming if profile is not None else False
+                    ),
+                    preparation_scope=lambda run: _source_snapshot(store, run.agent_id),
+                ),
+                context_builder=model_context,
+                profile=profile,
+                route=route,
+                route_ids=_stage_c_model_routes(model, route),
+                # The host's retry wrapper is not caller configuration; frozen
+                # contracts keep describing the declared provider and profile.
+                contracts=_model_execution_contracts(
+                    model, profile, route, model_call_policy
+                ),
+                provider=(
+                    None if route is None else cast(ManagedModelProvider, admitted)
+                ),
+            )
+
+        models = SessionModels(
+            build_model(model, model_profile, model_route),
+            delete_login=keychain.delete,
+            close_seconds=model_call_policy.cleanup_timeout_seconds,
         )
 
         async def machine_run_scope(
@@ -2218,6 +2258,8 @@ class EmbeddedAgent:
             admitted: Callable[[], Awaitable[bool]] | None = None,
             background: RunChildren | None = None,
         ) -> LoopExit | None:
+            # A sub-run finds its main run's model here, never a newer one.
+            loop = models.current.loop
             if loop is None:
                 return None
             run_input = await capability_runtime.freeze_source_scope(run_input)
@@ -2245,7 +2287,6 @@ class EmbeddedAgent:
                 until: float,
                 main_pauses: ApprovalPauses | None = None,
             ) -> LoopExit | None:
-                assert loop is not None
                 session = RunSession(
                     run=run_input,
                     writer=RunSessionWriter(store, run_input, predecessor=predecessor),
@@ -2293,7 +2334,7 @@ class EmbeddedAgent:
                 return await execute(lease, lease.absolute_deadline)
 
         job_executor: JobRunExecutor | None = (
-            execute_job_run if loop is not None else None
+            execute_job_run if models.latest.loop is not None else None
         )
         job_supervisor = JobSupervisor(
             agent_id=identity.id,
@@ -2306,12 +2347,9 @@ class EmbeddedAgent:
             list_artifacts=lambda conversation_id, limit: artifact_store.list_refs(
                 conversation_id=conversation_id, limit=limit, newest_first=True
             ),
-            model_routes=model_routes,
+            models=models,
             per_run_max_tokens=limits.max_total_tokens,
             per_run_max_cost_usd=limits.max_estimated_cost_usd,
-            context_window_tokens=(
-                None if model_profile is None else model_profile.maximum_input_tokens
-            ),
             clock=clock,
             id_factory=id_factory,
             admission=admission_coordinator,
@@ -2326,6 +2364,7 @@ class EmbeddedAgent:
             occurrence: RoutineOccurrence,
             run_input: RunInput,
         ) -> LoopExit | None:
+            loop = models.current.loop
             if loop is None:
                 return None
             routine = await store.load_scheduled_routine(
@@ -2420,9 +2459,11 @@ class EmbeddedAgent:
             runtime=capability_runtime,
             distribution=distribution_owner,
             artifacts=artifact_store,
-            execute_run=(execute_routine_run if loop is not None else None),
+            execute_run=(
+                execute_routine_run if models.latest.loop is not None else None
+            ),
             machine_scope=machine_run_scope,
-            model_routes=model_routes,
+            models=models,
             per_run_max_tokens=limits.max_total_tokens,
             per_run_max_cost_usd=limits.max_estimated_cost_usd,
             clock=clock,
@@ -2441,7 +2482,8 @@ class EmbeddedAgent:
             writer_lock=writer_lock,
             store=store,
             distribution_owner=distribution_owner,
-            loop=loop,
+            models=models,
+            build_model=build_model if model_is_saved else None,
             transcripts=transcripts,
             capabilities=capabilities,
             catalog_service=catalog_service,
@@ -2456,11 +2498,6 @@ class EmbeddedAgent:
             semantic_domain=semantic_domain,
             memory_store=memory_store,
             skill_store=skill_store,
-            context_builder=(
-                resolved_context
-                if isinstance(resolved_context, AgentContextBuilder)
-                else None
-            ),
             artifact_store=artifact_store,
             artifact_delivery=artifact_delivery,
             admission_coordinator=admission_coordinator,
@@ -2469,9 +2506,6 @@ class EmbeddedAgent:
             source_backends=source_backends,
             combined_query_engine=combined_engine,
             scratchpad=scratchpad,
-            model_profile=model_profile,
-            model_route=model_route,
-            owned_model_provider=owned_model_provider,
             limits=limits,
             model_call_policy=model_call_policy,
             secret_provider=secret_provider,
@@ -2591,8 +2625,8 @@ class EmbeddedAgent:
             remaining = {**document, "connections": kept}
             before = _owned_model_credential_references(self.identity.id, document)
             after = _owned_model_credential_references(self.identity.id, remaining)
-            # The open agent keeps its route until it is reopened, so the saved
-            # route and the running one both count as in use.
+            # An agent that must reopen first still uses its open route, so the
+            # saved route and that one both count as in use.
             running = () if self.model_route is None else self.model_route.candidates
             in_use = {
                 _connection_provider(item)
@@ -2603,12 +2637,18 @@ class EmbeddedAgent:
                     f"{provider} is the model in use; switch to another model first"
                 )
             # The key goes first: if a later step fails, the connection is still
-            # listed and disconnecting it again finishes the job.
-            for uri in before.keys() - after.keys():
-                await self._keychain.delete(before[uri])
+            # listed and disconnecting it again finishes the job. A key that a
+            # run in progress needs goes when that run ends.
+            dropped = [before[uri] for uri in before.keys() - after.keys()]
+            in_runs = [item for item in dropped if self._models.uses(item)]
+            for reference in dropped:
+                if reference not in in_runs:
+                    await self._keychain.delete(reference)
             await _await_sync_completion(
                 lambda: _write_model_configuration(self.home, remaining)
             )
+            self._models.retire(in_runs)
+            await self._models.delete_unused()  # the runs may have ended meanwhile
 
     async def configure_model(
         self,
@@ -2625,8 +2665,9 @@ class EmbeddedAgent:
     ) -> ModelRoute:
         """Validate and atomically persist one non-secret model route.
 
-        The active loop is deliberately left unchanged. Callers close and reopen
-        the agent before using the replacement route.
+        The next run uses it, and runs in progress finish on the model they
+        started with. An agent opened with its own configuration, or without a
+        model, uses it once it is closed and reopened.
         Omitting the credential reuses the provider's saved login, only at the
         address it was saved for. Omitting the model switches to the provider's
         saved connection as it was last used, at another reasoning level if given.
@@ -2797,19 +2838,46 @@ class EmbeddedAgent:
                     call_policy=self._model_call_policy,
                     provider_admission=self._provider_admission,
                 )
-                await _await_sync_completion(
-                    lambda: _write_model_configuration(self.home, replacement)
+                # Built before the commit: what fails here changes nothing.
+                switched = (
+                    None
+                    if self._build_model is None
+                    else self._build_model(
+                        create_model_route_provider(
+                            route, secret_provider=self._secret_provider
+                        ),
+                        route.model_profile,
+                        route,
+                    )
                 )
-                committed = True
-                self._model_reopen_required = True
-                for uri in previous_keys.keys() - kept_keys.keys():
-                    try:
-                        await asyncio.wait_for(
-                            self._keychain.delete(previous_keys[uri]),
-                            timeout=_CREDENTIAL_CLEANUP_TIMEOUT_SECONDS,
-                        )
-                    except BaseException:
-                        pass
+                previous = None
+                # No MCP tool is attached between the last check and the switch.
+                async with self._mcp_commit_lock:
+                    validate_mcp_model_compatibility(
+                        await self._store.list_mcp_bindings(self.identity.id),
+                        _mcp_model_ids(route, None),
+                    )
+                    await _await_sync_completion(
+                        lambda: _write_model_configuration(self.home, replacement)
+                    )
+                    committed = True
+                    if switched is None:
+                        self._model_reopen_required = True
+                    else:
+                        previous = self._models.switch(switched)
+                        self._job_supervisor.model_changed()
+                        self._routine_supervisor.model_changed()
+                self._models.retire(
+                    previous_keys[uri]
+                    for uri in previous_keys.keys() - kept_keys.keys()
+                )
+                try:
+                    if previous is None:
+                        await self._models.delete_unused()
+                    else:
+                        await self._models.release(previous)
+                except BaseException:  # noqa: BLE001
+                    pass  # The switch is saved; closing the agent cleans up again.
                 return route
             except BaseException:
                 if reference is not None and new_key and not committed:
@@ -2830,7 +2898,7 @@ class EmbeddedAgent:
         unattended: bool = False,
         workspace: LocalWorkspace | None = None,
     ) -> LoopExit:
-        async with self._session_folders.hold(workspace):
+        async with self._session_folders.hold(workspace), self._models.hold():
             return await self._run_connected(
                 message,
                 conversation_id=conversation_id,
@@ -2892,7 +2960,7 @@ class EmbeddedAgent:
     ) -> LoopExit:
         """Run one explicit user-authorized foreground learning action."""
 
-        async with self._session_folders.hold(workspace):
+        async with self._session_folders.hold(workspace), self._models.hold():
             return await self._run(
                 message,
                 conversation_id=conversation_id,
@@ -4417,13 +4485,7 @@ class EmbeddedAgent:
                     self._mcp_connection_provider, principal_id
                 )
             inspection = await client.inspect(observed_at=self._clock())
-            model_ids = (
-                tuple(
-                    candidate.provider_id for candidate in self.model_route.candidates
-                )
-                if self.model_route is not None
-                else (() if self.model_profile is None else (self.model_profile.id,))
-            )
+            model_ids = _mcp_model_ids(self.model_route, self.model_profile)
             return replace(
                 inspection,
                 tools=tuple(
@@ -5877,18 +5939,14 @@ class EmbeddedAgent:
             except BaseException as error:
                 if first_error is None:
                     first_error = error
-        owned_model_provider = self._owned_model_provider
-        model_shutdown_deadline = (
-            asyncio.get_running_loop().time()
-            + self._model_call_policy.cleanup_timeout_seconds
-        )
-        if owned_model_provider is not None:
-            try:
-                await owned_model_provider.close(deadline=model_shutdown_deadline)
-                self._owned_model_provider = None
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
+        try:
+            await self._models.close(
+                deadline=asyncio.get_running_loop().time()
+                + self._model_call_policy.cleanup_timeout_seconds
+            )
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
         activated_bindings = (
             *self._mcp_activated_bindings.values(),
             *self._retired_mcp_bindings,
@@ -5932,9 +5990,10 @@ class EmbeddedAgent:
 
     def _require_loop(self) -> AgentLoop:
         self._require_open()
-        if self._loop is None:
+        loop = self._models.current.loop
+        if loop is None:
             raise AgentNotConfiguredError("agent execution requires a model")
-        return self._loop
+        return loop
 
     def _require_artifact_delivery(self) -> LocalArtifactDelivery:
         if self._artifact_delivery is None:

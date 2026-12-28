@@ -23,8 +23,7 @@ from . import (
 )
 
 TABLE = (
-    # The open agent keeps its old route until reopened, so reopen it when idle.
-    Route("POST", "/model", "configure_model", reopen=True),
+    Route("POST", "/model", "configure_model", changes_model=True),
     Route("GET", "/model/connections", "list_model_connections"),
     Route("DELETE", "/model/connections/{provider}", "disconnect_model"),
     Route("GET", "/model/explicit-limits", "model_requires_explicit_limits"),

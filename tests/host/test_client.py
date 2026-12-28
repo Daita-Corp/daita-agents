@@ -82,8 +82,13 @@ from tests.support.host import (
     value,
     work_folder,
 )
-from tests.support.jobs import JobModel, reply
+from tests.support.jobs import reply
 from tests.support.mcp import MemoryKeychain
+from tests.support.session_models import (
+    ScriptedModels,
+    connection,
+    scripted_models as scripted_models,
+)
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 
 NAME = "parity"
@@ -1106,8 +1111,8 @@ async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["job", "routine"])
-async def test_a_new_model_waits_for_a_background_run_and_then_applies(
-    start_host: StartHost, kind: str
+async def test_a_new_model_applies_at_once_and_a_background_run_finishes_on_its_own(
+    start_host: StartHost, scripted_models: ScriptedModels, kind: str
 ) -> None:
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -1116,14 +1121,17 @@ async def test_a_new_model_waits_for_a_background_run_and_then_applies(
         await release.wait()
         return reply(text="Checked.")
 
-    model = JobModel()
-    model.script(main=[work], user=[work])
+    old = scripted_models["openai:test-model"]
+    old.script(main=[work], user=[work])
+    scripted_models["anthropic:test-model"].script(user=[reply(text="Hello.")])
     harness = await start_host(
-        model=model, agent_options={"model_validator": _validator()}, sweep_seconds=0.02
+        agent_options={"keychain": scripted_models.keychain}, sweep_seconds=0.02
     )
     await harness.create_agent()
     agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
+    other = await daita.connect("sales", cwd=harness.work(), root=harness.root)
     try:
+        await agent.configure_model(**connection("openai"))
         if kind == "job":
             await agent.start_job("Check every invoice.")
         else:
@@ -1138,19 +1146,21 @@ async def test_a_new_model_waits_for_a_background_run_and_then_applies(
         await asyncio.wait_for(started.wait(), 10)
         before = harness.host.registry.opened("sales")
 
-        await agent.configure_model(**_OPENAI)
-        await asyncio.sleep(0.2)
-        assert harness.host.registry.opened("sales") is before
+        route = await agent.configure_model(**connection("anthropic"))
+        assert (await agent.run("Hello?")).final_text == "Hello."
+        assert agent.model_route == route
+        # Another open window shows the new model too.
+        await bounded(lambda: other.model_route == route)
 
         release.set()
-        await bounded(
-            lambda: harness.host.registry.opened("sales") not in {before, None}
-        )
         # The run finished and delivered; nothing was cut off and run again.
         assert len(await bounded(agent.list_deliveries)) == 1
+        assert harness.host.registry.opened("sales") is before
     finally:
+        release.set()
+        await other.close()
         await agent.close()
-    assert len(model.requests) == 1
+    assert len(old.requests) == 1
 
 
 _OPENAI: dict[str, Any] = {

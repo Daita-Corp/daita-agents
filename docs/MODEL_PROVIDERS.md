@@ -47,8 +47,17 @@ await agent.disconnect_model(provider="openai")  # deletes its key
   another address it asks for the key again.
 - Every switch makes the usual small check first. If it fails, the current model,
   the connections and their keys stay as they were.
+- A switch applies to the next message, even while a job or routine runs. Each run
+  finishes on the model it started with, and so do its sub-runs. A job that goes on
+  in a new run uses the new model, and one waiting for the old provider's rate limit
+  goes on at once.
 - A new key replaces the old one, which is deleted after the new one is checked
-  and saved.
+  and saved. A key that a run in progress still uses, replaced or disconnected, is
+  deleted when that run ends or the agent closes. If Daita is killed before then, the
+  old key stays in the OS keychain, though the agent no longer uses it.
+- An agent opened without a working model, or with its own `config`, `model` or
+  other loop settings, uses a newly saved model after it is reopened
+  (`Agent.model_reopen_required`). The host does that once the agent is idle.
 - For Amazon Bedrock, a call that names a model but no `profile` uses the default
   credential chain and forgets a saved profile.
 - The model in use can't be disconnected; switch first.

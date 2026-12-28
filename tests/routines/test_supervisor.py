@@ -13,6 +13,7 @@ from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capability_runtime import CapabilityRuntime
 from daita.config import HostCapacityLimits
 from daita.distribution import DistributionOwner, OutcomeState
+from daita.hosting.session_models import SessionModel, SessionModels
 from daita.identity import AgentIdentity
 from daita.llm.models import (
     CanonicalMessage,
@@ -214,7 +215,7 @@ async def test_supervisor_runs_one_due_slot_and_delivers_once(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: NOW,
@@ -299,7 +300,7 @@ async def test_quota_rejection_holds_the_route_without_counting_a_failure(
         execute_run=execute,
         machine_scope=_SCOPE,
         # An uncapped subscription route: the run's token limit still bounds it.
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=None,
         clock=lambda: NOW,
@@ -381,7 +382,7 @@ async def test_unclaimable_past_due_routine_waits_the_poll_interval(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: NOW,
@@ -450,7 +451,7 @@ async def test_past_due_routine_under_quota_hold_waits_for_the_hold_to_end(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=clock,
@@ -558,7 +559,7 @@ async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: NOW,
@@ -674,7 +675,7 @@ async def test_recovery_finishes_exhausted_or_unstarted_occurrence_without_repla
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: now,
@@ -786,7 +787,7 @@ async def _run_occurrences(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: clock[0],
@@ -931,7 +932,7 @@ async def test_a_routine_waiting_for_a_slot_keeps_its_claim_and_holds_up_no_othe
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: clock[0],
@@ -1020,7 +1021,7 @@ async def test_an_agents_routines_leave_a_background_slot_for_its_jobs(
         artifacts=artifacts,
         execute_run=execute,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=lambda: NOW,

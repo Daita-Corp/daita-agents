@@ -19,6 +19,13 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `Agent.list_model_connections` and `Agent.disconnect_model` are new. Deleting an
   agent deletes all its saved keys. After the upgrade your current model is the first
   entry; enter each other provider's key once more.
+- **Changing the model no longer blocks the chat while a job or routine runs.** The
+  next message uses the new model at once, and what is running finishes on the model it
+  started with. Before, every message was refused with "close and reopen required" until
+  the work ended, which could take a day if a job waited for an approval. A job waiting
+  for the old provider's rate limit goes on with the new model. A key you replace or
+  disconnect while a run uses it is deleted when that run ends. An agent opened with its
+  own configuration still has to be reopened; `Agent.model_reopen_required` says so.
 - **A routine can write to tables you name without asking each time.** Say so when
   you create or change it, or pass `allow_writes`; the confirm card lists each
   table, operation and row limit. Or press `a`, **always allow**, on the routine's

@@ -35,6 +35,7 @@ from ..distribution.models import (
 from ..distribution.owner import conversation_inbox_plan
 from ..grants import ConversationPermissions, actions_to_tell
 from ..hosting.execution_governor import AdmissionClosedError, RunAdmissionCoordinator
+from ..hosting.session_models import SessionModels
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import MessageRole, ModelSensitivity, TextBlock
 from ..llm.pricing import STALL_USAGE_UNREPORTED, CostEstimateStatus
@@ -281,10 +282,9 @@ class JobSupervisor:
         load_transcript: Callable[[str], Awaitable[Transcript]],
         load_result: Callable[[str], Awaitable[LoopExit | None]],
         list_artifacts: Callable[[str, int], Awaitable[tuple[ArtifactRef, ...]]],
-        model_routes: tuple[str, ...],
+        models: SessionModels,
         per_run_max_tokens: int,
         per_run_max_cost_usd: Decimal | None,
-        context_window_tokens: int | None,
         clock: Callable[[], datetime],
         id_factory: Callable[[str], str],
         admission: RunAdmissionCoordinator,
@@ -307,14 +307,9 @@ class JobSupervisor:
         self._load_transcript = load_transcript
         self._load_result = load_result
         self._list_artifacts = list_artifacts
-        self._model_routes = tuple(model_routes)
+        self._models = models
         self._per_run_max_tokens = per_run_max_tokens
         self._per_run_max_cost_usd = per_run_max_cost_usd
-        self._stop_after_input_tokens = (
-            None
-            if context_window_tokens is None
-            else max(1, int(context_window_tokens * JOB_CONTEXT_THRESHOLD))
-        )
         self._clock = clock
         self._id_factory = id_factory
         self._admission = admission
@@ -366,6 +361,13 @@ class JobSupervisor:
     def wake(self) -> None:
         if not self._closing:
             self._wake.set()
+
+    def model_changed(self) -> None:
+        """Try jobs held by the old model's rate limit on the new one now."""
+
+        self._held_until.clear()
+        self._quota_holds.clear()
+        self.wake()
 
     def cancel(self, job_id: str) -> None:
         """Stop a cancelled job's main run; its sub-runs stop with it."""
@@ -465,7 +467,7 @@ class JobSupervisor:
                 continue
             self._held_until.pop(job.job_id, None)
             worker = asyncio.create_task(
-                self._run_main(job.job_id), name=f"daita-job:{job.job_id}"
+                self._run_held(job.job_id), name=f"daita-job:{job.job_id}"
             )
             self._workers[job.job_id] = worker
 
@@ -479,6 +481,12 @@ class JobSupervisor:
 
             worker.add_done_callback(done)
         return bool(running) or bool(self._workers)
+
+    async def _run_held(self, job_id: str) -> None:
+        # The run and its sub-runs keep this model; the job's next run takes
+        # the one the agent uses then.
+        async with self._models.hold():
+            await self._run_main(job_id)
 
     async def _run_main(self, job_id: str) -> None:
         assert self._execute_run is not None
@@ -514,7 +522,7 @@ class JobSupervisor:
                 result = await self._execute_run(
                     run,
                     requester=job_title(job),
-                    stop_after_input_tokens=self._stop_after_input_tokens,
+                    stop_after_input_tokens=self._stop_after_input_tokens(),
                     main=True,
                     admitted=admitted,
                     background=self.open_children(run_id),
@@ -547,7 +555,10 @@ class JobSupervisor:
         state, question, failure_code = _outcome(result)
         rate_limited = failure_code == ProviderErrorCode.RATE_LIMIT_ERROR.value
         holds = self._quota_holds.pop(job_id, 0) + 1 if rate_limited else 0
-        if rate_limited and holds >= _MAX_QUOTA_HOLDS:
+        if rate_limited and self._models.replaced:
+            # The next run uses another model, so it need not wait.
+            state = failure_code = None
+        elif rate_limited and holds >= _MAX_QUOTA_HOLDS:
             state, failure_code = JobState.FAILED, _failure_code(failure_code)
             rate_limited = False
         elif rate_limited:
@@ -822,7 +833,7 @@ class JobSupervisor:
             item for item in receipts if item.outcome is EffectOutcome.SUCCEEDED
         ]
         fixed = await self._machine_scope(
-            RunOrigin.JOB, job.source_ids, self._model_routes
+            RunOrigin.JOB, job.source_ids, self._models.current.route_ids
         )
         scope = ExecutionScope(
             contract_bindings=fixed.contract_bindings,
@@ -841,7 +852,7 @@ class JobSupervisor:
             allowed_access_modes=frozenset(AccessMode),
             allowed_operational_effects=frozenset(OperationalEffect),
             sensitivity_ceiling=ModelSensitivity.RESTRICTED,
-            eligible_model_routes=self._model_routes,
+            eligible_model_routes=self._models.current.route_ids,
             per_run_max_cost_usd=self._per_run_max_cost_usd,
             per_run_max_tokens=self._per_run_max_tokens,
             distribution_plan_digest=conversation_inbox_plan(
@@ -878,6 +889,14 @@ class JobSupervisor:
             start=_start(
                 RunOrigin.JOB, f"job:{job.job_id}:run:{job.run_count}", payload, scope
             ),
+        )
+
+    def _stop_after_input_tokens(self) -> int | None:
+        profile = self._models.current.profile
+        return (
+            None
+            if profile is None
+            else max(1, int(profile.maximum_input_tokens * JOB_CONTEXT_THRESHOLD))
         )
 
     async def _previous_message(self, run_id: str | None) -> str | None:
