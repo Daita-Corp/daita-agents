@@ -17,7 +17,8 @@ or block other actions; open the folder to see what happened.
 A write or MCP action that matches a permission of its routine, or of the
 conversation it works for, runs without a card; its receipt names that permission (`capability_grant_digest`, and
 `approved_in_advance` in `daita effects`). A person approves every other effect
-at the time, in a chat, a job, one of its sub-runs or a routine's run. Approve, and the receipt is reserved and the action
+at the time, in a chat, a job, one of its sub-runs or a routine's run. The result the
+agent sees says which (`approved_by_person`). Approve, and the receipt is reserved and the action
 dispatched once; deny, and nothing is written: a chat or job run continues with
 the refusal, and a routine run ends and its occurrence fails. A card nobody
 answers ends the run: after a day the job shows as *Needs you*, and after 10

@@ -2,7 +2,8 @@
 
 Opt in with ``DAITA_RUN_LIVE_PHASE_F_MCP=1``. The MCP server is simulated, so no
 message leaves the machine. What a grant covers is tested without a model in
-``tests/acceptance/test_routine_action_grants.py``.
+``tests/acceptance/test_routine_action_grants.py`` and, for a conversation and its
+jobs, ``tests/acceptance/test_conversation_permissions.py``.
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ from daita import (
     LoopExitKind,
     RoutineIntent,
 )
+from daita.jobs import JobState
 from tests.support.host import bounded
+from tests.support.jobs import in_state, wait_for_job
 from tests.support.mcp_actions import NOW, ActionFixture
 from tests.support.mcp_routine_harness import (
     AUTHORIZATION,
@@ -38,7 +41,7 @@ pytestmark = [
     pytest.mark.skipif(
         os.environ.get(AUTHORIZATION) != "1",
         reason=(
-            f"set {AUTHORIZATION}=1 only after authorizing up to seven live runs, "
+            f"set {AUTHORIZATION}=1 only after authorizing up to eleven live runs, "
             f"each capped by {COST_ENV}; MCP is simulated"
         ),
     ),
@@ -192,6 +195,57 @@ async def test_live_always_allow_with_changing_content_stops_the_next_card(
     assert live.approvals == []
     assert [item["destination"] for item in live.sent] == ["ops-room", "ops-room"]
     assert live.sent[0]["content"] != live.sent[1]["content"]
+
+
+async def test_live_always_allow_in_a_chat_covers_its_jobs_subrun_for_that_destination(
+    live: _Live, record_property: Callable[[str, object], None]
+) -> None:
+    live.decision = AlwaysAllow(("content",))  # type: ignore[assignment]
+    chat = await live.agent.run(
+        "Send the message 'Deploy started' to the destination ops-room with the "
+        "notify tool. Send only destination and content."
+    )
+    assert chat.kind is LoopExitKind.COMPLETED, chat.reason
+    (first,) = live.approvals
+    assert set(first.always_allow_arguments) == {"destination", "content"}
+
+    live.decision = ApprovalDecision.APPROVE
+    live.approvals.clear()
+    job = await live.agent.start_job(
+        "Send two messages with the notify tool, each from its own sub-run with "
+        "delegate: 'Deploy finished' to the destination ops-room, and 'Deploy "
+        "finished' to the destination dev-room. Send each once, with only "
+        "destination and content. Then report what was sent.",
+        conversation_id=chat.conversation_id,
+    )
+    done = await wait_for_job(
+        live.agent,
+        job.job_id,
+        in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+        timeout=_TIMEOUT,
+    )
+    record_property("job_result", done.final_summary)
+    record_property("cards", [dict(card.arguments) for card in live.approvals])
+    assert done.state is JobState.DONE, done.failure_code or done.question
+
+    # The other destination asked, from a sub-run; the allowed one did not.
+    (card,) = live.approvals
+    assert card.arguments["arguments"]["destination"] == "dev-room"
+    helpers = {item.run_id for item in done.delegations}
+    assert card.run_id in helpers
+    assert sorted(item["destination"] for item in live.sent) == [
+        "dev-room",
+        "ops-room",
+        "ops-room",
+    ]
+    by_helper = [
+        receipt
+        for receipt in await live.agent.list_effects()
+        if receipt.run_id in helpers
+    ]
+    assert len(by_helper) == 2
+    (allowed,) = [item for item in by_helper if item.capability_grant_digest]
+    assert allowed.run_id != card.run_id
 
 
 async def _daily(live: _Live) -> Any:

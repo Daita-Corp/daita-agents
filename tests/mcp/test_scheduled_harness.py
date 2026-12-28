@@ -383,8 +383,13 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
     monkeypatch.setenv("DAITA_PHASE_F_LIVE_PROFILE", profile_name)
     model = HarnessModel()
     original_generate = model.generate
+    # The routine starts while the chat is still answering, so neither may take
+    # the other's scripted reply.
+    occurrence: list[ModelResponse] = []
 
     async def generate(request):
+        if "Machine-originated bounded run" in str(request.messages):
+            return occurrence.pop(0)
         if (
             fail_confirmation
             and model.steps
@@ -418,8 +423,8 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
             ),
             response(ToolCall("create", "routine_save", arguments)),
             response(text="Created the approved routine."),
-            *action_script(scenario),
         ]
+        occurrence[:] = action_script(scenario)
         result, transcript = await scenario.run(scenario.routine_prompt())
         from daita.loop.models import ConversationRun
         from daita.tui.projection import project_conversation
@@ -463,7 +468,7 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
         immediate, transcript = await scenario.scheduled_result(1)
         assert_completed(immediate, transcript)
         scenario.check_answer(immediate, status="server_reported", research=True)
-        model.steps = action_script(scenario)
+        occurrence[:] = action_script(scenario)
         scenario.clock = NEXT_SLOT
         scenario.agent._embedded._routine_supervisor.wake()
         weekly, transcript = await scenario.scheduled_result(2)

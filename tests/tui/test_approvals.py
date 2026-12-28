@@ -436,18 +436,26 @@ async def test_a_background_card_takes_the_keyboard_only_when_nobody_is_typing()
 
 
 @pytest.mark.tui_driven
-async def test_keys_typed_as_a_card_opens_stay_in_the_message():
+async def test_keys_typed_as_a_card_opens_stay_in_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+):
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
     async with app.run_test(size=(100, 32)) as pilot:
         chat = ChatScreen()
         await app.push_screen(chat)
         await pilot.pause()
         composer = chat.query_one(Composer)
-        answer = asyncio.create_task(app.handle_approval(_background_request()))
-        await pilot.pause()
-        await pilot.press(*"yes")
+        # On a slow machine the first key can come after the card may take the
+        # keyboard, so hold the card back until that key is in the message.
+        with monkeypatch.context() as patch:
+            patch.setattr("daita.tui.screens.chat.KEYS_AFTER_SECONDS", 60.0)
+            answer = asyncio.create_task(app.handle_approval(_background_request()))
+            await pilot.pause()
+            await pilot.press("y")
+        await pilot.press(*"es")
         await pilot.pause(_SETTLED)
         assert composer.text == "yes"
+        assert chat.focused is composer
         assert not answer.done()
 
         # Clearing the draft lets the card take the keyboard.

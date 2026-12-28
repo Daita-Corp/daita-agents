@@ -325,6 +325,12 @@ def _with_effect_reference(
                 "receipt_digest": receipt.receipt_digest,
                 "outcome": receipt.outcome.value,
                 "evidence_basis": receipt.evidence_basis.value,
+                # A person approves every effect; without this a run reports doubt.
+                "approved_by_person": (
+                    "at_the_time"
+                    if receipt.capability_grant_digest is None
+                    else "in_advance"
+                ),
             },
         },
     )

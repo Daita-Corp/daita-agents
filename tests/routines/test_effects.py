@@ -6,11 +6,12 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from daita._json import FrozenJsonObject
+from daita._json import FrozenJsonObject, canonical_json
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capabilities import (
     AccessMode,
@@ -922,13 +923,39 @@ async def test_failed_assignment_keeps_authenticated_partial_artifacts(
         await store.close()
 
 
-async def test_corrupted_tool_result_cannot_satisfy_an_effect_requirement(tmp_path):
+def _older_result(output):
+    """The result as a version without ``approved_by_person`` saved it."""
+
+    reference = dict(output["effect_receipt"])
+    del reference["approved_by_person"]
+    return {**output, "effect_receipt": reference}
+
+
+def _other_outcome(output):
+    reference = {**output["effect_receipt"], "outcome": "not_applied"}
+    return {**output, "effect_receipt": reference}
+
+
+@pytest.mark.parametrize(
+    "saved, failure",
+    (
+        (
+            lambda output: {"receipt_id": "a receipt ID alone is not evidence"},
+            "outcome_effect_result_invalid",
+        ),
+        (_other_outcome, "outcome_effect_result_invalid"),
+        (_older_result, None),
+    ),
+)
+async def test_only_a_result_that_matches_its_receipt_satisfies_an_effect_requirement(
+    tmp_path, saved, failure
+):
     import sqlite3
 
     from daita.llm.models import MessageRole, ToolResultBlock
     from daita.storage.sqlite_codecs import decode_message, encode_message
 
-    async def corrupt_result(store, run, result):
+    async def rewrite_result(store, run, result):
         with sqlite3.connect(store.path) as connection:
             for position, data in connection.execute(
                 "SELECT position, data FROM messages WHERE run_id = ?", (run.id,)
@@ -938,9 +965,10 @@ async def test_corrupted_tool_result_cannot_satisfy_an_effect_requirement(tmp_pa
                     continue
                 block = message.content[0]
                 if isinstance(block, ToolResultBlock) and block.call_id == "action-one":
+                    output = saved(block.output)
+                    digest = sha256(canonical_json(output).encode()).hexdigest()
                     forged = replace(
-                        block,
-                        output={"receipt_id": "a receipt ID alone is not evidence"},
+                        block, output=output, output_sha256=f"sha256:{digest}"
                     )
                     connection.execute(
                         "UPDATE messages SET data = ? WHERE run_id = ? AND position = ?",
@@ -954,14 +982,11 @@ async def test_corrupted_tool_result_cannot_satisfy_an_effect_requirement(tmp_pa
     store, owner, runtime, executor, model, inspection, proposal, supervisor = (
         await _assignment(
             tmp_path,
-            after_run=corrupt_result,
+            after_run=rewrite_result,
         )
     )
     try:
-        assert (
-            inspection.recent_occurrences[0].failure_code
-            == "outcome_effect_result_invalid"
-        )
+        assert inspection.recent_occurrences[0].failure_code == failure
         receipt = (await store.list_effect_receipts("agent-effect"))[0]
         assert receipt.outcome is EffectOutcome.SUCCEEDED and executor.calls == 1
     finally:
