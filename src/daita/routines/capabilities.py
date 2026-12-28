@@ -554,12 +554,12 @@ def _schedule_schema() -> dict[str, object]:
             "anchor_at|anchor_after_seconds. once_next_weekday: timezone, weekday "
             "(Mon=1), hour, minute. calendar: timezone, hour, minute, optional "
             "weekdays/month_days/months. ISO 8601 with offset; IANA zones. "
-            "event: code repeats a read, without a model: tool (data_query or an "
+            "event: code repeats a read, no model: tool (data_query or an "
             "MCP read), arguments, interval_seconds (default 300), and either items "
-            "(path of the result's list, newest first) with id_fields (an unseen "
-            "identity is an event; add updated_at to catch changes) or value (path) "
-            "with equals|above|below. once=true ends after one run. Paths: rows, "
-            "rows.0.status, text.0.items."
+            "(JSON pointer to the list, newest first) with id_fields (field names; "
+            "unseen ones are events; updated_at catches changes) or value "
+            "(pointer) with equals|above|below. once=true ends after one run. "
+            "Pointers: /rows, /rows/0/status, /text/0/items."
         ),
         "properties": {
             "kind": {

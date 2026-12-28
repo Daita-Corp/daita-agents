@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:ae847c8023e7d72dc7e14f8702b408e9bc39b7f4a16ae86f07d1c25da5c3a169",
+  "surface_digest": "sha256:d59bcdf5b13950c779c512319b57b1ae4f6707220e18dfab776d229422daf58f",
   "recorded_on": "2026-12-28",
   "billing": "subscription",
   "cases": {
@@ -14,7 +14,7 @@
     "tests/live/data/test_model_write_acceptance.py::test_live_drift_during_approval_does_not_reapply[postgresql-openai:gpt-6.1-terra-0]": "passed",
     "tests/live/data/test_model_write_acceptance.py::test_live_mixed_upsert_and_repeat[postgresql-openai:gpt-6.1-terra-0]": "passed",
     "tests/live/data/test_source_connect.py::test_live_model_connects_an_api_from_one_request_and_uses_it": "passed",
-    "tests/live/data/test_source_connect.py::test_live_model_reaches_a_keyless_api_from_plain_words": "passed_on_rerun",
+    "tests/live/data/test_source_connect.py::test_live_model_reaches_a_keyless_api_from_plain_words": "passed",
     "tests/live/data_operations/test_workflows.py::test_live_analytical_correctness[openai:gpt-6.1-terra-0-join_grain-00]": "passed",
     "tests/live/jobs/test_jobs.py::test_live_chat_fan_out_request_starts_a_job_that_answers": "passed",
     "tests/live/jobs/test_jobs.py::test_live_chat_fan_out_through_the_host_reaches_the_work_board": "passed",

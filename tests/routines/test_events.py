@@ -59,7 +59,7 @@ ORDERS = {
         "source": "Shop",
         "sql": "SELECT id, note FROM orders ORDER BY id DESC LIMIT 500",
     },
-    "items": "rows",
+    "items": "/rows",
     "id_fields": ["id"],
     "interval_seconds": 60,
 }
@@ -67,7 +67,7 @@ IMPORT_DONE = {
     "kind": "event",
     "tool": "data_query",
     "arguments": {"source": "Shop", "sql": "SELECT state FROM imports"},
-    "value": "rows.0.state",
+    "value": "/rows/0/state",
     "equals": "done",
     "interval_seconds": 60,
 }
@@ -367,11 +367,11 @@ async def test_a_one_time_wait_for_a_new_row_ends_after_its_run(shop: _Shop) -> 
         {"tool": "data_write"},
         {"tool": "delegate", "arguments": {"goal": "Look.", "context": ""}},
         {"tool": "no_such_tool"},
-        {"items": "records"},
+        {"items": "/records"},
         {"id_fields": ["number"]},
         {"id_fields": []},
         {"interval_seconds": 5},
-        {"value": "rows.0.id", "above": 3},
+        {"value": "/rows/0/id", "above": 3},
     ],
 )
 async def test_a_trigger_that_cannot_be_checked_or_only_read_is_not_saved(
@@ -632,6 +632,35 @@ async def test_a_chat_saves_a_trigger_after_one_card_that_shows_the_read(
         await agent.close()
 
 
+async def test_a_check_across_two_sources_keeps_both_by_id(shop: _Shop) -> None:
+    other = shop.root / "crm.sqlite"
+    with sqlite3.connect(other) as connection:
+        connection.execute("CREATE TABLE people (id INTEGER, name TEXT)")
+        connection.execute("INSERT INTO people VALUES (1, 'Ada'), (2, 'Grace')")
+    await shop.agent.attach(SQLiteSource(path=other, name="CRM"))
+    routine_id = await shop.save(
+        {
+            **ORDERS,
+            "arguments": {
+                "inputs": [
+                    {"alias": "o", "source": "Shop", "sql": "SELECT id FROM orders"},
+                    {"alias": "p", "source": "CRM", "sql": "SELECT * FROM people"},
+                ],
+                "sql": "SELECT o.id, p.name FROM o JOIN p ON o.id = p.id",
+            },
+        }
+    )
+    schedule = (await shop.look(routine_id)).routine.schedule
+    assert isinstance(schedule, EventSchedule)
+    named = json.loads(canonical_json(schedule.arguments))["inputs"]
+    assert {item["source"] for item in named} == {
+        item.id for item in await shop.agent.list_sources()
+    }
+    shop.order(2)
+    await shop.check(routine_id)
+    assert shop.model.told[0]["events"][0]["item"]["name"] == "Grace"
+
+
 async def test_a_read_only_mcp_tool_starts_runs_and_an_action_never_does(
     tmp_path: Path,
 ) -> None:
@@ -639,8 +668,8 @@ async def test_a_read_only_mcp_tool_starts_runs_and_an_action_never_does(
     clock, model = _Clock(), _Runs()
 
     def inbox(*messages: str) -> None:
-        # Many servers return their JSON as text.
-        body = json.dumps({"messages": [{"id": item} for item in messages]})
+        # Many servers return their JSON as text, and nest what identifies an item.
+        body = json.dumps({"messages": [{"node": {"id": item}} for item in messages]})
         server.results["lookup"] = {
             "content": [{"type": "text", "text": body}],
             "structuredContent": {"answer": "ok"},
@@ -684,8 +713,8 @@ async def test_a_read_only_mcp_tool_starts_runs_and_an_action_never_does(
                         "kind": "event",
                         "tool": names[tool],
                         "arguments": {"query": "unread"} if tool == "lookup" else {},
-                        "items": "text.0.messages",
-                        "id_fields": ["id"],
+                        "items": "/text/0/messages",
+                        "id_fields": ["/node/id"],
                     },
                 }
             )

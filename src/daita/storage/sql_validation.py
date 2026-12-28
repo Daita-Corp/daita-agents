@@ -5,8 +5,6 @@ Runs inside one caller-owned read connection when a store opens.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 from ..adapters.mcp import MCP_MAX_BINDINGS_PER_AGENT
 from ..artifacts.models import MAX_ARTIFACTS_PER_AGENT
 from ..distribution.models import (
@@ -58,6 +56,7 @@ from .sqlite_codecs import (
 )
 from .sqlite_codecs.analysis import decode_analysis_evidence
 from .sqlite_codecs.jobs import decode_job
+from .sqlite_graph import datetime_from_us
 from .sqlite_records import SourceReadScope
 
 
@@ -408,8 +407,7 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         decode_routine_event(
             data,
             key=key,
-            noticed_at=datetime(1970, 1, 1, tzinfo=UTC)
-            + timedelta(microseconds=noticed_at_us),
+            noticed_at=datetime_from_us(noticed_at_us, "event"),
             occurrence_id=taken_by,
         )
         if (agent_id, owner_id) not in routines:

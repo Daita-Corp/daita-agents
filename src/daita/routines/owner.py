@@ -21,6 +21,7 @@ from ..capabilities import (
     RecoveryKind,
     ToolRecovery,
     looks_secret_shaped,
+    map_argument_paths,
     recovery_details,
 )
 from ..distribution import Delivery, OutcomeArtifactReference
@@ -101,7 +102,6 @@ SCHEDULE_KEYS = {
         }
     ),
 }
-_QUERY_TOOL_NAME = "data_query"
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
@@ -357,13 +357,33 @@ class RoutineOwner:
         self._clock = clock
         self._wake: Callable[[], None] | None = None
         self._check: Callable[[ScheduledRoutine], Awaitable[CheckResult]] | None = None
+        self._source_arguments: Callable[[str], tuple[str, ...]] = lambda _: ()
 
     def bind_check(
-        self, check: Callable[[ScheduledRoutine], Awaitable[CheckResult]]
+        self,
+        check: Callable[[ScheduledRoutine], Awaitable[CheckResult]],
+        source_arguments: Callable[[str], tuple[str, ...]],
     ) -> None:
-        """Try each new event trigger with ``check`` before it is saved."""
+        """Try each new event trigger with ``check`` before it is saved.
+
+        ``source_arguments`` names a tool's arguments that hold a source.
+        """
 
         self._check = check
+        self._source_arguments = source_arguments
+
+    def _rename_sources(
+        self, schedule: EventSchedule, rename: Callable[[str], str]
+    ) -> FrozenJsonObject:
+        def leaf(value: object, _: str) -> object:
+            return rename(value) if isinstance(value, str) else value
+
+        return FrozenJsonObject.from_mapping(
+            map_argument_paths(
+                schedule.arguments,
+                ((path, leaf) for path in self._source_arguments(schedule.tool)),
+            )
+        )
 
     def bind_wake(self, wake: Callable[[], None]) -> None:
         if self._wake is not None:
@@ -475,7 +495,15 @@ class RoutineOwner:
             if item.active
         )
         if intent.schedule is not None and isinstance(schedule, EventSchedule):
-            schedule = _fixed_read(schedule, registrations, refs)
+            _refuse_unsafe_check(schedule)
+            # Stored by ID, so a name cannot come to mean another source.
+            schedule = replace(
+                schedule,
+                arguments=self._rename_sources(
+                    schedule,
+                    lambda name: _resolve_sources((name,), registrations, refs)[0],
+                ),
+            )
         source_ids = (
             _resolve_sources(intent.sources, registrations, refs)
             if intent.sources is not None
@@ -642,7 +670,9 @@ class RoutineOwner:
                     {
                         "check": {
                             "tool": schedule.tool,
-                            "arguments": _shown_read(schedule, names),
+                            "arguments": self._rename_sources(
+                                schedule, lambda item: names.get(item, item)
+                            ),
                         },
                         "started_by": "Anyone who can change what this check reads",
                     }
@@ -1003,69 +1033,30 @@ def _trigger(schedule: RoutineSchedule) -> EventSchedule | None:
     return schedule if isinstance(schedule, EventSchedule) else None
 
 
-def _fixed_read(
-    schedule: EventSchedule,
-    registrations: tuple[SourceRegistration, ...],
-    refs: ScopeRefs | None,
-) -> EventSchedule:
-    """Fix the check's read: its sources by ID, and nothing that saves a file."""
-
+def _refuse_unsafe_check(schedule: EventSchedule) -> None:
     if looks_secret_shaped(canonical_json(schedule.arguments)):
         raise RoutineError(
             "routine_event_secret",
             "A check's arguments are saved, so they cannot hold a password, key "
             "or token.",
         )
-    if schedule.tool != _QUERY_TOOL_NAME:
-        return schedule
     if "save_as" in schedule.arguments:
         raise RoutineError(
             "routine_schedule_invalid", "A check only reads; leave out save_as."
         )
-    return replace(
-        schedule,
-        arguments=_with_sources(
-            schedule.arguments,
-            lambda name: _resolve_sources((name,), registrations, refs)[0],
-        ),
-    )
-
-
-def _shown_read(
-    schedule: EventSchedule, names: Mapping[str, str]
-) -> Mapping[str, object]:
-    if schedule.tool != _QUERY_TOOL_NAME:
-        return schedule.arguments
-    return _with_sources(schedule.arguments, lambda item: names.get(item, item))
-
-
-def _with_sources(
-    arguments: Mapping[str, object], rename: Callable[[str], str]
-) -> FrozenJsonObject:
-    """A query's arguments with each source it names renamed."""
-
-    renamed = dict(arguments)
-    if isinstance(source := arguments.get("source"), str):
-        renamed["source"] = rename(source)
-    if isinstance(inputs := arguments.get("inputs"), tuple):
-        renamed["inputs"] = tuple(
-            _with_sources(item, rename) if isinstance(item, Mapping) else item
-            for item in inputs
-        )
-    return FrozenJsonObject.from_mapping(renamed)
 
 
 def _event_text(schedule: EventSchedule) -> str:
     rule = schedule.rule
     if isinstance(rule, NewItems):
         noticed = (
-            f"{schedule.tool} returns new {rule.items} "
+            f"{schedule.tool} returns new {rule.items[1:]} "
             f"(by {', '.join(rule.id_fields)})"
         )
     else:
         verb = "is" if rule.operator == "equals" else f"is {rule.operator}"
         noticed = (
-            f"{rule.value} of {schedule.tool} {verb} {canonical_json(rule.target)}"
+            f"{rule.value[1:]} of {schedule.tool} {verb} {canonical_json(rule.target)}"
         )
     text = (
         f"{'Once, when' if schedule.once else 'When'} {noticed}, "

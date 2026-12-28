@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from hashlib import sha256
 
-from .._json import FrozenJsonObject, canonical_json
+from .._json import FrozenJsonObject, canonical_json, json_child, json_pointer
 from ..capabilities import ExecutionScope, OperationalEffect
 from ..capability_runtime import CapabilityRuntime
 from ..llm.models import (
@@ -170,29 +170,28 @@ def _key(rule: NewItems, item: Mapping[str, object]) -> str:
 
 
 def _at(value: object, path: str) -> object:
-    """The value at a dotted path; past the end of a list there is none yet."""
+    """The value a path names; past the end of a list there is none yet."""
 
-    for part in path.split("."):
+    # An identity field is usually a plain name; a nested one needs a pointer.
+    for step in json_pointer(path) if path.startswith("/") else (path,):
         value = _parsed(value)
-        if isinstance(value, Mapping):
-            if part not in value:
-                raise RoutineCheckError(
-                    "check_result_shape",
-                    f"The result has no {path}: {part!r} is not one of "
-                    f"{', '.join(sorted(map(str, value))[:20]) or 'no fields'}.",
-                )
-            value = value[part]
-        elif isinstance(value, (list, tuple)) and part.isdecimal():
-            if int(part) >= len(value):
-                return None
-            value = value[int(part)]
-        elif value is None:
+        if value is None:
             return None
-        else:
+        try:
+            value = json_child(value, step)
+        except IndexError:
+            return None
+        except KeyError as error:
+            inside = (
+                ", ".join(sorted(map(str, value))[:20])
+                if isinstance(value, Mapping)
+                else ""
+            )
             raise RoutineCheckError(
                 "check_result_shape",
-                f"The result has no {path}: nothing is inside the value at {part!r}.",
-            )
+                f"The result has no {path}: {step!r} is not one of "
+                f"{inside or 'its fields; there are none'}.",
+            ) from error
     return value
 
 

@@ -60,10 +60,10 @@ def test_run_immediately_is_a_creation_choice_only():
             "kind": "event",
             "tool": "data_query",
             "arguments": {"source": "Shop", "sql": "SELECT id FROM orders"},
-            "items": "rows",
+            "items": "/rows",
             "id_fields": ["id"],
         },
-        {"kind": "event", "tool": "ci_get", "value": "text.0.state", "equals": True},
+        {"kind": "event", "tool": "ci_get", "value": "/text/0/state", "equals": True},
         {
             "kind": "calendar",
             "timezone": "America/Chicago",

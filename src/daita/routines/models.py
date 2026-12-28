@@ -359,7 +359,7 @@ class NewItems:
         if not 1 <= len(fields) <= 8 or len(set(fields)) != len(fields):
             raise ValueError("event id_fields must name 1 to 8 different fields")
         for item in fields:
-            _result_path(item, "event id_fields")
+            _text(item, "event id_fields", maximum=256)
         object.__setattr__(self, "id_fields", fields)
 
 
@@ -439,8 +439,8 @@ def _is_number(value: object) -> bool:
 
 def _result_path(value: str, name: str) -> None:
     _text(value, name, maximum=256)
-    if any(not part for part in value.split(".")):
-        raise ValueError(f"{name} must be a dotted path such as rows or rows.0.id")
+    if not value.startswith("/"):
+        raise ValueError(f"{name} must be a JSON pointer such as /rows or /rows/0/id")
 
 
 RoutineSchedule: TypeAlias = (

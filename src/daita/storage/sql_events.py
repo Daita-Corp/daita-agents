@@ -6,7 +6,7 @@ it to a run and moving the routine on succeed or fail together.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from .._json import FrozenJsonObject
 from ..llm.models import ModelSensitivity
@@ -22,11 +22,11 @@ from ..routines.models import (
 )
 from .sql_connection import SQLConnection
 from .sqlite_codecs import decode_routine_event, encode_routine_event
+from .sqlite_graph import datetime_from_us, datetime_to_us
 
 # How long, and how many per agent, settled events are kept.
 KEPT_EVENTS = 10_000
 EVENT_DAYS = 90
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def save_trigger(
@@ -134,7 +134,7 @@ def take_waiting(
         "UPDATE events SET taken_at_us = ?, taken_by = ? "
         "WHERE agent_id = ? AND owner_id = ? AND key = ?",
         [
-            (_us(taken_at), occurrence_id, agent_id, owner_id, key)
+            (datetime_to_us(taken_at), occurrence_id, agent_id, owner_id, key)
             for (key,) in connection.execute(
                 "SELECT key FROM events WHERE agent_id = ? AND owner_id = ? "
                 "AND taken_at_us IS NULL "
@@ -179,7 +179,7 @@ def too_many_runs(
     row = connection.execute(
         "SELECT COUNT(DISTINCT taken_by) FROM events "
         "WHERE agent_id = ? AND owner_id = ? AND taken_at_us >= ?",
-        (routine.agent_id, routine.routine_id, _us(since)),
+        (routine.agent_id, routine.routine_id, datetime_to_us(since)),
     ).fetchone()
     assert row is not None
     return int(row[0]) >= MAX_EVENT_RUNS_PER_HOUR
@@ -206,7 +206,7 @@ def list_events(
         decode_routine_event(
             data,
             key=key,
-            noticed_at=_EPOCH + timedelta(microseconds=noticed_at_us),
+            noticed_at=datetime_from_us(noticed_at_us, "event"),
             occurrence_id=taken_by,
         )
         for key, noticed_at_us, taken_by, data in connection.execute(
@@ -235,8 +235,8 @@ def _insert(
             routine.agent_id,
             routine.routine_id,
             item.key,
-            _us(noticed_at),
-            _us(noticed_at) if settled else None,
+            datetime_to_us(noticed_at),
+            datetime_to_us(noticed_at) if settled else None,
             encode_routine_event(
                 RoutineEvent(
                     key=item.key,
@@ -258,16 +258,14 @@ def _trim(connection: SQLConnection, agent_id: str, now: datetime) -> None:
         "ORDER BY noticed_at_us DESC LIMIT 1 OFFSET ?",
         (agent_id, KEPT_EVENTS),
     ).fetchone()
-    before = _us(now - timedelta(days=EVENT_DAYS))
+    before = now - timedelta(days=EVENT_DAYS)
+    if oldest is not None:
+        before = max(before, datetime_from_us(oldest[0], "event"))
     connection.execute(
         "DELETE FROM events WHERE agent_id = ? AND present = 0 "
         "AND taken_at_us IS NOT NULL AND noticed_at_us < ?",
-        (agent_id, before if oldest is None else max(before, int(oldest[0]))),
+        (agent_id, datetime_to_us(before)),
     )
-
-
-def _us(value: datetime) -> int:
-    return (value - _EPOCH) // timedelta(microseconds=1)
 
 
 __all__ = [

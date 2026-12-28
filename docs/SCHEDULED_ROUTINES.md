@@ -104,7 +104,7 @@ starts only when the check finds something new.
     "source": "Shop",
     "sql": "SELECT id, total, updated_at FROM orders ORDER BY id DESC LIMIT 100"
   },
-  "items": "rows",
+  "items": "/rows",
   "id_fields": ["id"],
   "interval_seconds": 300
 }
@@ -118,9 +118,11 @@ starts only when the check finds something new.
 | `interval_seconds` | Time between checks: 300 by default, at least 60. |
 | `once` | End after the first run, for "tell me when it finishes". |
 
-Paths are dotted: `rows`, `rows.0.status`. An MCP result has its text blocks under
-`text` and any structured result under `structured`; text that holds JSON is read as
-JSON, so `text.0.messages` works.
+`items` and `value` are JSON pointers, as `records_path` is for an API: `/rows`,
+`/rows/0/status`. `id_fields` are names of an item's fields; a nested one is a pointer
+from the item, such as `/node/id`. An MCP result has its text blocks under `/text` and
+any structured result under `/structured`; text that holds JSON is read as JSON, so
+`/text/0/messages` works.
 
 - **Saving tries the check.** One that fails, finds no such field or could change
   something is refused with the reason. What is there already starts nothing, except

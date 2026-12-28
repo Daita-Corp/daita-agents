@@ -667,7 +667,7 @@ def build_parser() -> argparse.ArgumentParser:
                 '"timezone": "America/Chicago", "hour": 9, "minute": 0}\', or an '
                 'event: \'{"kind": "event", "tool": "data_query", "arguments": '
                 '{"source": "Shop", "sql": "SELECT id FROM orders ORDER BY id DESC '
-                'LIMIT 100"}, "items": "rows", "id_fields": ["id"]}\''
+                'LIMIT 100"}, "items": "/rows", "id_fields": ["id"]}\''
             ),
         )
         action.add_argument(

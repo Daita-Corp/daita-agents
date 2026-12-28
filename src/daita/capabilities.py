@@ -1506,7 +1506,7 @@ def model_identity_schema(schema: Mapping[str, object]) -> Mapping[str, object]:
     return FrozenJsonObject.from_mapping(cast(Mapping[str, object], project(schema)))
 
 
-def _map_paths(
+def map_argument_paths(
     arguments: Mapping[str, object],
     leaves: Iterable[tuple[str, _Leaf]],
     base: str = "",
@@ -1589,7 +1589,7 @@ def resolve_result_refs(
             ),
         )
 
-    return _map_paths(
+    return map_argument_paths(
         arguments, ((spec, leaf) for spec in capability.result_ref_arguments)
     )
 
@@ -1840,7 +1840,7 @@ def resolve_identity_refs(
     ):
         leaf = leaf_for(parent, keys)
         if parent:
-            arguments = _map_paths(arguments, ((parent, leaf),), base)
+            arguments = map_argument_paths(arguments, ((parent, leaf),), base)
         else:
             arguments = cast(Mapping[str, object], leaf(arguments, base))
     return arguments
@@ -2893,11 +2893,11 @@ class CapabilityRegistry:
                         return inner
                     return resolve_identity_refs(schema, inner, source_scope, base=at)
 
-                return _map_paths(value, ((member, nested),), path)
+                return map_argument_paths(value, ((member, nested),), path)
 
             return leaf
 
-        return _map_paths(
+        return map_argument_paths(
             resolve_identity_refs(capability.input_schema, arguments, source_scope),
             (
                 (container, delegated(member, kind))

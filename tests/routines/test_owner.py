@@ -551,14 +551,14 @@ async def test_allowed_writes_last_until_the_prompt_or_sources_change(
     async def nothing(_: ScheduledRoutine) -> CheckResult:
         return CheckResult((), ModelSensitivity.INTERNAL)
 
-    owner.bind_check(nothing)
+    owner.bind_check(nothing, lambda _: ("source",))
     event = parse_schedule(
         FrozenJsonObject.from_mapping(
             {
                 "kind": "event",
                 "tool": "data_query",
                 "arguments": {"source": "sales", "sql": "SELECT id FROM daily"},
-                "items": "rows",
+                "items": "/rows",
                 "id_fields": ["id"],
             }
         ),

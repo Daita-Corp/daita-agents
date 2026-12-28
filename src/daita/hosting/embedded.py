@@ -60,6 +60,7 @@ from ..artifacts.models import (
 from ..artifacts.store import AgentHomeArtifactStore
 from ..capabilities import (
     SCRATCHPAD_NAME,
+    SOURCE_ID_PATTERN,
     ApprovalDecision,
     ApprovalHandler,
     ApprovalRequest,
@@ -72,6 +73,8 @@ from ..capabilities import (
     ExecutionScope,
     OperationalEffect,
     ToolView,
+    identity_ref_paths,
+    model_identity_key,
 )
 from ..capability_runtime import (
     CapabilityRuntime,
@@ -2509,6 +2512,22 @@ class EmbeddedAgent:
                 allowed_operational_effects=frozenset({OperationalEffect.NONE}),
             )
 
+        def source_arguments(tool: str) -> tuple[str, ...]:
+            try:
+                ids = capabilities.tool_capability_ids(tool)
+            except KeyError:
+                return ()  # the check refuses an unknown tool
+            return tuple(
+                dict.fromkeys(
+                    ".".join(map(model_identity_key, path.split(".")))
+                    for item in ids
+                    for path, pattern in identity_ref_paths(
+                        capabilities.capability(item).input_schema
+                    )
+                    if pattern == SOURCE_ID_PATTERN
+                )
+            )
+
         check_routine = RoutineChecker(
             runtime=capability_runtime,
             scope=check_scope,
@@ -2516,7 +2535,7 @@ class EmbeddedAgent:
             id_factory=id_factory,
         )
         if models.latest.loop is not None:
-            routine_owner.bind_check(check_routine)
+            routine_owner.bind_check(check_routine, source_arguments)
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,
             store=store,
