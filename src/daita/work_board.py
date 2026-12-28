@@ -18,12 +18,15 @@ from .distribution.models import (
 from .jobs.models import Job, JobState
 from .routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
+    MAX_EVENT_RUNS_PER_HOUR,
     MAX_ROUTINE_ATTEMPTS,
     ROUTINE_SKIP_NOTICE_WINDOW,
+    TOO_MANY_RUNS,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineState,
     ScheduledRoutineSummary,
+    ScheduleKind,
 )
 
 MAX_WORK_CARDS_PER_COLUMN = 25
@@ -224,12 +227,22 @@ def _routine_card(routine: ScheduledRoutineSummary, now: datetime) -> WorkCard |
     # Routine summaries carry no timestamp; the board's reading time stands in.
     if routine.state is RoutineState.ACTIVE and routine.next_due_at is not None:
         column, summary = WorkColumn.SCHEDULED, ""
+        if routine.schedule_kind is ScheduleKind.EVENT:
+            summary = (
+                "Waiting for an event; the time is its next check"
+                if routine.check_failure_code is None
+                else f"Its last check failed ({routine.check_failure_code})"
+            )
     elif routine.state is RoutineState.NEEDS_ATTENTION:
         failures = routine.consecutive_failures
         column, summary = WorkColumn.NEEDS_YOU, "Needs attention"
         if failures:
             noun = "failure" if failures == 1 else "failures"
             summary = f"Needs attention after {failures} consecutive {noun}"
+        if routine.check_failure_code == TOO_MANY_RUNS:
+            summary = f"Events started it {MAX_EVENT_RUNS_PER_HOUR} times in an hour"
+        elif routine.check_failure_code is not None:
+            summary = f"Its checks keep failing ({routine.check_failure_code})"
     else:
         return None
     skipped = routine.missed_slots + routine.overlapped_slots

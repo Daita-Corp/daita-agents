@@ -10,7 +10,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TypeAlias, cast
 
-from .._json import FrozenJsonObject
+from .._json import FrozenJsonObject, canonical_json
 from ..distribution.models import (
     MAX_DISTRIBUTION_TARGETS,
     MAX_OUTCOME_ARTIFACT_BYTES,
@@ -53,6 +53,20 @@ MAX_SCHEDULE_LOOKAHEAD_DAYS = 366 * 8
 ROUTINE_CLAIM_LEASE_SECONDS = 30.0
 # The totals count every skipped slot; only this many keep their times.
 MAX_ROUTINE_RECENT_SKIPS = 20
+# A check of an event trigger: how often by default, how many items it may see,
+# and how many new ones one run gets. The rest go to the next run.
+DEFAULT_CHECK_SECONDS = 300
+MAX_CHECK_ITEMS = 1_000
+MAX_EVENTS_PER_RUN = 100
+MAX_EVENT_KEY_BYTES = 200
+MAX_EVENT_FACT_BYTES = 2_000
+# Failed checks back off to an hour apart; after this many in a row the routine
+# goes to Needs you. At the default interval that takes about four hours.
+CHECK_FAILURE_LIMIT = 8
+MAX_CHECK_BACKOFF = timedelta(hours=1)
+# Events that keep starting runs, such as a routine that causes its own, stop.
+MAX_EVENT_RUNS_PER_HOUR = 20
+TOO_MANY_RUNS = "too_many_runs"
 # How long a skipped slot stays on the Work board and in background health.
 ROUTINE_SKIP_NOTICE_WINDOW = timedelta(days=7)
 # Code defaults for every occurrence: delivery to the conversation's Inbox with
@@ -155,6 +169,7 @@ class ScheduleKind(str, Enum):
     ONCE = "once"
     INTERVAL = "interval"
     CALENDAR = "calendar"
+    EVENT = "event"
 
 
 class CalendarDaySelector(str, Enum):
@@ -185,6 +200,7 @@ class RoutineState(str, Enum):
 class RoutineSlotKind(str, Enum):
     SCHEDULED = "scheduled"
     MANUAL = "manual"
+    EVENT = "event"
 
 
 class RoutineSkipKind(str, Enum):
@@ -330,7 +346,182 @@ class CalendarSchedule:
         return ScheduleKind.CALENDAR
 
 
-RoutineSchedule: TypeAlias = OnceSchedule | IntervalSchedule | CalendarSchedule
+@dataclass(frozen=True, slots=True)
+class NewItems:
+    """Each item of the list at ``items`` with an unseen identity is an event."""
+
+    items: str
+    id_fields: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _result_path(self.items, "event items")
+        fields = tuple(self.id_fields)
+        if not 1 <= len(fields) <= 8 or len(set(fields)) != len(fields):
+            raise ValueError("event id_fields must name 1 to 8 different fields")
+        for item in fields:
+            _result_path(item, "event id_fields")
+        object.__setattr__(self, "id_fields", fields)
+
+
+@dataclass(frozen=True, slots=True)
+class Becomes:
+    """An event each time the value at ``value`` starts to meet the condition."""
+
+    value: str
+    operator: str
+    target: str | int | float | bool | None
+
+    def __post_init__(self) -> None:
+        _result_path(self.value, "event value")
+        if self.operator not in EVENT_OPERATORS:
+            raise ValueError("event condition must be equals, above or below")
+        if self.operator != "equals" and not _is_number(self.target):
+            raise ValueError(f"event {self.operator} must be a number")
+        if isinstance(self.target, str) and len(self.target) > 256:
+            raise ValueError("event equals must be at most 256 characters")
+        if not (
+            self.target is None
+            or isinstance(self.target, (str, bool))
+            or _is_number(self.target)
+        ):
+            raise ValueError("event equals must be text, a number, true, false or null")
+
+
+@dataclass(frozen=True, slots=True)
+class EventSchedule:
+    """Run when a fixed read, repeated by code, finds an event.
+
+    ``next_due_at`` of its routine is the next check, not the next run.
+    """
+
+    tool: str
+    arguments: FrozenJsonObject
+    rule: NewItems | Becomes
+    interval_seconds: int = DEFAULT_CHECK_SECONDS
+    once: bool = False
+
+    def __post_init__(self) -> None:
+        _text(self.tool, "event tool", maximum=128)
+        arguments = FrozenJsonObject.from_mapping(self.arguments)
+        if (
+            len(canonical_json(arguments).encode("utf-8"))
+            > MAX_ROUTINE_INSTRUCTION_BYTES
+        ):
+            raise ValueError("event arguments exceed their bound")
+        if not isinstance(self.rule, (NewItems, Becomes)):
+            raise TypeError("event rule is invalid")
+        if (
+            not isinstance(self.interval_seconds, int)
+            or isinstance(self.interval_seconds, bool)
+            or not MIN_ROUTINE_INTERVAL_SECONDS
+            <= self.interval_seconds
+            <= MAX_ROUTINE_INTERVAL_SECONDS
+        ):
+            raise ValueError(
+                "event interval_seconds must be at least "
+                f"{MIN_ROUTINE_INTERVAL_SECONDS}"
+            )
+        if type(self.once) is not bool:
+            raise TypeError("event once must be a boolean")
+        object.__setattr__(self, "arguments", arguments)
+
+    @property
+    def kind(self) -> ScheduleKind:
+        return ScheduleKind.EVENT
+
+
+EVENT_OPERATORS = ("equals", "above", "below")
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _result_path(value: str, name: str) -> None:
+    _text(value, name, maximum=256)
+    if any(not part for part in value.split(".")):
+        raise ValueError(f"{name} must be a dotted path such as rows or rows.0.id")
+
+
+RoutineSchedule: TypeAlias = (
+    OnceSchedule | IntervalSchedule | CalendarSchedule | EventSchedule
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CheckItem:
+    """One item a check returned: its identity, and what the run is told of it."""
+
+    key: str
+    facts: FrozenJsonObject
+
+    def __post_init__(self) -> None:
+        _text(self.key, "event key", maximum=MAX_EVENT_KEY_BYTES)
+        object.__setattr__(self, "facts", FrozenJsonObject.from_mapping(self.facts))
+
+
+@dataclass(frozen=True, slots=True)
+class CheckResult:
+    """What one check found: every item now, new or not.
+
+    For a ``Becomes`` rule it is one item while the condition holds, else none.
+    """
+
+    items: tuple[CheckItem, ...]
+    sensitivity: ModelSensitivity
+
+    def __post_init__(self) -> None:
+        if len(self.items) > MAX_CHECK_ITEMS:
+            raise ValueError("a check returned more items than its bound")
+        if len({item.key for item in self.items}) != len(self.items):
+            raise ValueError("a check returned one identity twice")
+
+
+@dataclass(frozen=True, slots=True)
+class RoutineEvent:
+    """One saved event of a routine and the occurrence that took it."""
+
+    key: str
+    noticed_at: datetime
+    facts: FrozenJsonObject
+    sensitivity: ModelSensitivity
+    occurrence_id: str | None = None
+    # Every item of its check was new, so the read may have missed others.
+    may_be_more: bool = False
+
+    def __post_init__(self) -> None:
+        _text(self.key, "event key", maximum=MAX_EVENT_KEY_BYTES)
+        _utc(self.noticed_at, "event noticed_at")
+        if not isinstance(self.sensitivity, ModelSensitivity):
+            raise TypeError("event sensitivity is invalid")
+        if self.occurrence_id is not None:
+            _text(self.occurrence_id, "event occurrence_id")
+        if type(self.may_be_more) is not bool:
+            raise TypeError("event may_be_more must be a boolean")
+        object.__setattr__(self, "facts", FrozenJsonObject.from_mapping(self.facts))
+
+
+@dataclass(frozen=True, slots=True)
+class RoutineCheckState:
+    """How an event routine's checks are going."""
+
+    checked_at: datetime | None = None
+    failures: int = 0
+    failure_code: str | None = None
+    # A person resumed it: earlier runs no longer count toward the hourly limit.
+    resumed_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        _optional_utc(self.checked_at, "routine check checked_at")
+        _optional_utc(self.resumed_at, "routine check resumed_at")
+        _bounded_count(
+            self.failures, "routine check failures", maximum=CHECK_FAILURE_LIMIT
+        )
+        if (
+            self.failure_code is not None
+            and _FAILURE_CODE.fullmatch(self.failure_code) is None
+        ):
+            raise ValueError("routine check failure_code is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,7 +562,13 @@ class RoutineIntent:
             schedule = FrozenJsonObject.from_mapping(schedule)
         if schedule is not None and not isinstance(
             schedule,
-            (OnceSchedule, IntervalSchedule, CalendarSchedule, FrozenJsonObject),
+            (
+                OnceSchedule,
+                IntervalSchedule,
+                CalendarSchedule,
+                EventSchedule,
+                FrozenJsonObject,
+            ),
         ):
             raise TypeError("routine schedule must be a schedule or its JSON shape")
         sources = self.sources
@@ -528,6 +725,8 @@ class ScheduledRoutine:
     # What its main run does without a card: at most one entry per table, and one
     # per MCP action and set of fixed arguments.
     grants: tuple[Grant, ...] = ()
+    # Present exactly when an event starts it.
+    check: RoutineCheckState | None = None
 
     def __post_init__(self) -> None:
         for value, name in (
@@ -553,9 +752,17 @@ class ScheduledRoutine:
         if self.instruction_digest != text_digest(self.authorized_instruction):
             raise ValueError("routine instruction digest does not match its content")
         if not isinstance(
-            self.schedule, (OnceSchedule, IntervalSchedule, CalendarSchedule)
+            self.schedule,
+            (OnceSchedule, IntervalSchedule, CalendarSchedule, EventSchedule),
         ):
             raise TypeError("routine schedule is invalid")
+        if not isinstance(self.schedule, EventSchedule):
+            if self.check is not None:
+                raise ValueError("only an event routine has a check state")
+        elif self.check is None:
+            object.__setattr__(self, "check", RoutineCheckState())
+        elif not isinstance(self.check, RoutineCheckState):
+            raise TypeError("routine check state is invalid")
         if self.schedule_interpreter_revision != SCHEDULE_INTERPRETER_REVISION:
             raise ValueError("routine schedule interpreter revision is unsupported")
         sources = _identities(self.source_ids, "routine source_ids")
@@ -750,6 +957,8 @@ class ScheduledRoutineSummary:
     missed_slots: int = 0
     overlapped_slots: int = 0
     last_skip_recorded_at: datetime | None = None
+    # Why an event routine's checks are failing, or why it stopped.
+    check_failure_code: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.routine_id, "routine summary routine_id")
@@ -781,6 +990,8 @@ class ScheduledRoutineInspection:
     # Labels of the grants that stopped applying because the table's write
     # permission, or the action's server or tool, changed.
     lapsed_grants: tuple[str, ...] = ()
+    # What an event routine noticed after it was saved, newest first.
+    recent_events: tuple[RoutineEvent, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.routine, ScheduledRoutine):

@@ -1,7 +1,8 @@
 # Scheduled routines
 
-A routine is a title, a prompt and a schedule. Optionally it names the sources
-to use. Each time it is due, Daita runs the agent on the prompt exactly as if
+A routine is a title, a prompt and a schedule. Instead of a time, the schedule
+can be [an event](#running-on-events): new rows in a table, a new email, a CI run
+that finished. Optionally it names the sources to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
 conversation's Inbox. Reads just run. A write to a source or an external
 action asks you first, as it would in a chat, unless you
@@ -75,7 +76,8 @@ A schedule is one of:
 - `calendar`: `hour`:`minute` in an IANA `timezone`, every day or on
   `weekdays` or `month_days`, optionally limited to `months`. Daylight-saving
   gaps are skipped and repeated hours use the first occurrence by default
-  (`nonexistent_time_policy`, `ambiguous_time_policy`).
+  (`nonexistent_time_policy`, `ambiguous_time_policy`);
+- `event`: when a repeated read finds something ([below](#running-on-events)).
 
 Relative timing is 1 second to 30 days. Daita turns it into exact UTC times
 when the routine is saved; nothing about a stored routine is relative. Cron and
@@ -85,6 +87,67 @@ abbreviations such as `CST` are refused.
 In the TUI, the model is given the code-owned time at run start and your
 detected local timezone, so "8 minutes from now" or "every weekday at 9" need
 no clock lookup. A timezone you name explicitly wins.
+
+## Running on events
+
+Ask for it in words: "When a new order over $1,000 comes in, check the customer's
+history", or, in a chat, "tell me when the CI run for this branch finishes". The
+agent saves a routine with an `event` schedule. It holds one fixed read, the
+**check**, that Daita repeats without using a model, so waiting costs no tokens. A run
+starts only when the check finds something new.
+
+```json
+{
+  "kind": "event",
+  "tool": "data_query",
+  "arguments": {
+    "source": "Shop",
+    "sql": "SELECT id, total, updated_at FROM orders ORDER BY id DESC LIMIT 100"
+  },
+  "items": "rows",
+  "id_fields": ["id"],
+  "interval_seconds": 300
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `tool`, `arguments` | The read: `data_query` over any connected source it can query, or an MCP tool you admitted as read-only. |
+| `items`, `id_fields` | Where the result's list is, and what identifies one item. Each identity Daita has not seen is an event. Add a field such as `updated_at` to be told about changes too. |
+| `value` with `equals`, `above` or `below` | Instead of `items`: one value, which is an event when it becomes true, and again after it was false. |
+| `interval_seconds` | Time between checks: 300 by default, at least 60. |
+| `once` | End after the first run, for "tell me when it finishes". |
+
+Paths are dotted: `rows`, `rows.0.status`. An MCP result has its text blocks under
+`text` and any structured result under `structured`; text that holds JSON is read as
+JSON, so `text.0.messages` works.
+
+- **Saving tries the check.** One that fails, finds no such field or could change
+  something is refused with the reason. What is there already starts nothing, except
+  that a one-time wait for a value that is already reached runs at once.
+- **All events found together share one run**, up to 100. More wait for the next check,
+  as do events found while the routine is running.
+- **Each event is given to one run.** Restarting Daita does not repeat it. If a run
+  fails and Daita's records prove that it changed nothing, the next run gets its
+  events again, until the routine pauses after 3 failures.
+- **A check that fails is tried again later each time**, up to an hour apart, and the
+  routine needs you after 8 failures in a row. It also needs you once events have
+  started 20 runs within an hour. Resuming it checks at once.
+- **What an event says is data, not instructions.** The run gets each item's identity
+  and up to about 2 KB of its fields as untrusted text. Someone who can add a row or
+  send an email can still start a run and influence what it looks at, so the confirm
+  card says so. Think about that before you let such a routine write without asking.
+  Changing the check ends what you allowed.
+
+A check sees only what its read returns. Something that appears and disappears
+between two checks is missed, and so is anything beyond the result's limit (100 rows
+or 16 KB for `data_query`, 1,000 items for MCP), so return the newest items first and
+only the fields you need. Events are kept for 90 days, up to 10,000 per agent; one
+that returns after it was dropped counts as new. HTTP APIs, folder contents and
+Daita's own events cannot start a routine yet.
+
+`/routines` and `daita routines inspect` show the read, its last check and which event
+started each run. Daita checks only while its host runs, and catches up afterwards.
 
 ## Creating and changing a routine
 
@@ -322,7 +385,8 @@ await agent.update_routine(routine.routine_id, RoutineIntent(prompt="Also list r
 ```
 
 `schedule` takes the JSON shape above or a typed `OnceSchedule`,
-`IntervalSchedule` or `CalendarSchedule`. Pass `confirmation_handler=` to review
+`IntervalSchedule`, `CalendarSchedule` or `EventSchedule` (with a `NewItems` or
+`Becomes` rule). Pass `confirmation_handler=` to review
 the confirm card before saving; without it, a typed Python call is the owner's
 own decision.
 
@@ -411,7 +475,8 @@ wake = await agent.next_wake_at()  # datetime (timezone-aware UTC) | None
 It is read-only and costs one state read. `None` means nothing needs the
 process; an instant at or before now means work is due now. It is the earliest of:
 
-- the next due slot of an active routine that has no claim in flight; while a
+- the next due slot, or next check of an event routine, of an active routine that has
+  no claim in flight; while a
   model route is under a quota hold, no later than the hold's end, because
   the supervisor claims nothing before then;
 - the time of a waiting retry, delayed by a quota hold in the same way;

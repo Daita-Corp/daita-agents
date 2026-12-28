@@ -126,6 +126,8 @@ from ..distribution import (
 from ..domains.analysis import AnalysisCapabilityDomain
 from ..domains.data import (
     ARTIFACT_DOMAIN_OWNER_ID,
+    DATA_QUERY_CAPABILITY_ID,
+    DATA_QUERY_COMBINED_CAPABILITY_ID,
     DATA_QUERY_MAX_BYTES,
     DATA_QUERY_MAX_ROWS,
     DATA_QUERY_TOOL_NAME,
@@ -250,6 +252,7 @@ from ..routines.capabilities import (
     RoutineCapabilityDomain,
     routine_capability_declarations,
 )
+from ..routines.checks import RoutineChecker
 from ..routines.models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     RoutineControlAction,
@@ -260,8 +263,13 @@ from ..routines.models import (
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
 )
-from ..routines.owner import PreparedRoutine, RoutineOwner, save_reason
-from ..routines.supervisor import RoutineSupervisor
+from ..routines.owner import (
+    PreparedRoutine,
+    RoutineCheckError,
+    RoutineOwner,
+    save_reason,
+)
+from ..routines.supervisor import RoutineSupervisor, routine_execution_scope
 from ..run_modes import MODE_POLICIES
 from ..scope import (
     EffectiveSourceScope,
@@ -459,6 +467,15 @@ def _backends_with(backends: SourceBackends, method: str) -> tuple[Any, ...]:
 
 _CONVERSATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _MAX_DISCOVERED_AGENTS = 100
+# What an event routine's check may read with, besides MCP tools without effects.
+# Other data tools without an effect may still save a file, such as an export.
+CHECK_CAPABILITY_IDS = frozenset(
+    {
+        DATA_QUERY_CAPABILITY_ID,
+        DATA_QUERY_COMBINED_CAPABILITY_ID,
+        PATH_QUERY_CAPABILITY_ID,
+    }
+)
 # Scheduled and job runs may use every capability except these owners'
 # (invariant 6): creating, changing or running routines and jobs, and connecting
 # sources, stays with a person. Local computer files are excluded by scope: no
@@ -2156,6 +2173,7 @@ class EmbeddedAgent:
             origin: RunOrigin,
             source_ids: tuple[str, ...],
             model_route_ids: tuple[str, ...],
+            reads_for_check: bool = False,
         ) -> MachineRunScope:
             """Fix what a routine or job run may use as it starts (invariant 6)."""
 
@@ -2174,6 +2192,18 @@ class EmbeddedAgent:
             capability_ids = machine_run_capability_ids(
                 capabilities, machine_run_excluded_owners(origin)
             )
+            if reads_for_check:
+                capability_ids = tuple(
+                    capability_id
+                    for capability_id in capability_ids
+                    if (
+                        capability_id in CHECK_CAPABILITY_IDS
+                        or capabilities.resolve_domain_owner(capability_id)
+                        == MCP_DOMAIN_OWNER_ID
+                    )
+                    and capabilities.capability(capability_id).operational_effect
+                    is OperationalEffect.NONE
+                )
             connector_ids = machine_run_connector_binding_ids(capabilities)
             return MachineRunScope(
                 source_ids=source_tuple,
@@ -2452,6 +2482,41 @@ class EmbeddedAgent:
                 is OperationalEffect.NONE
             }
 
+        async def check_scope(
+            routine: ScheduledRoutine, check_id: str
+        ) -> ExecutionScope:
+            routes = models.current.route_ids
+            fixed = await machine_run_scope(
+                RunOrigin.SCHEDULED_ROUTINE,
+                routine.source_ids,
+                routes,
+                reads_for_check=True,
+            )
+            if not fixed.capability_ids:
+                raise RoutineCheckError(
+                    "check_tool_unavailable",
+                    "This agent has no data source or MCP read to check.",
+                )
+            return replace(
+                routine_execution_scope(
+                    routine,
+                    check_id,
+                    fixed,
+                    routes=routes,
+                    per_run_max_cost_usd=limits.max_estimated_cost_usd,
+                    per_run_max_tokens=limits.max_total_tokens,
+                ),
+                allowed_operational_effects=frozenset({OperationalEffect.NONE}),
+            )
+
+        check_routine = RoutineChecker(
+            runtime=capability_runtime,
+            scope=check_scope,
+            clock=clock,
+            id_factory=id_factory,
+        )
+        if models.latest.loop is not None:
+            routine_owner.bind_check(check_routine)
         routine_supervisor = RoutineSupervisor(
             agent_id=identity.id,
             store=store,
@@ -2469,6 +2534,7 @@ class EmbeddedAgent:
             clock=clock,
             id_factory=id_factory,
             repeatable=repeatable_capabilities,
+            check=check_routine,
         )
         routine_owner.bind_wake(routine_supervisor.wake)
         if scratchpad is not None:

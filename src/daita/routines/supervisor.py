@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -20,7 +21,11 @@ from ..capabilities import (
     ExecutionScopeKind,
     OperationalEffect,
 )
-from ..capability_runtime import CapabilityRuntime, MachineScopeBuilder
+from ..capability_runtime import (
+    CapabilityRuntime,
+    MachineRunScope,
+    MachineScopeBuilder,
+)
 from ..distribution import DistributionOwner, OutcomeArtifactReference
 from ..distribution.owner import conversation_inbox_plan
 from ..grants import actions_to_tell
@@ -47,15 +52,20 @@ from ..storage.sqlite_records import (
     unexpected_is_retryable,
 )
 from .models import (
+    MAX_EVENTS_PER_RUN,
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
     ROUTINE_SKIP_NOTICE_WINDOW,
+    CheckResult,
+    EventSchedule,
+    RoutineEvent,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
+    RoutineSlotKind,
     RoutineState,
     ScheduledRoutine,
 )
-from .owner import RoutineOwner, RoutineSupervisorStore
+from .owner import RoutineCheckError, RoutineOwner, RoutineSupervisorStore
 
 _logger = logging.getLogger(__name__)
 
@@ -71,6 +81,11 @@ _QUOTA_HOLD_MAXIMUM = timedelta(hours=1)
 # shortcut: this many unanswered cards hold up the other routines until one is
 # answered or expires; stop counting waiting runs if that shows up.
 _PARALLEL_RUNS = 6
+# Checks of different event routines made at once, apart from the runs above, so
+# a slow server delays neither runs nor other routines' times.
+_PARALLEL_CHECKS = 4
+# What a run is told of its events; with its allowed actions, it fits a payload.
+_MAX_TOLD_EVENTS_BYTES = 28 * 1024
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}\Z")
 
 RoutineRunExecutor = Callable[
@@ -100,11 +115,12 @@ class RoutineSupervisor:
         id_factory: Callable[[str], str],
         poll_seconds: float = _DEFAULT_POLL_SECONDS,
         repeatable: Callable[[], Mapping[str, str]] = dict,
+        check: Callable[[ScheduledRoutine], Awaitable[CheckResult]] | None = None,
     ) -> None:
         """The model and per-run limits are the agent's own: every occurrence
         runs with the current model and the normal run limits. ``repeatable``
         names the capabilities a run may use and still be tried again, with
-        their current contract digests."""
+        their current contract digests. ``check`` makes an event routine's read."""
         if not isinstance(agent_id, str) or not agent_id:
             raise ValueError("routine supervisor agent_id must be non-empty text")
         if execute_run is not None and not callable(execute_run):
@@ -136,6 +152,8 @@ class RoutineSupervisor:
         # One run per routine at a time; different routines run side by side,
         # so a card open in one never holds up another.
         self._workers: dict[str, asyncio.Task[None]] = {}
+        self._check = check
+        self._checks: dict[str, asyncio.Task[None]] = {}
         self._closing = False
         self._host_closed = False
         self._failed = False
@@ -267,7 +285,11 @@ class RoutineSupervisor:
         current_loop = asyncio.get_running_loop()
         tasks = tuple(
             item
-            for item in (self._driver, *self._workers.values())
+            for item in (
+                self._driver,
+                *self._workers.values(),
+                *self._checks.values(),
+            )
             if item is not None and item.get_loop() is current_loop
         )
         if tasks:
@@ -278,6 +300,7 @@ class RoutineSupervisor:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._driver = None
         self._workers.clear()
+        self._checks.clear()
 
     async def _drive(self) -> None:
         try:
@@ -320,7 +343,9 @@ class RoutineSupervisor:
                                 timeout = min(
                                     timeout, max(0.05, self._quota_hold_end(now))
                                 )
-                            elif self._claim_refused:
+                            elif self._claim_refused or self._checks:
+                                # A routine being checked is past due itself and
+                                # must not hide the next one's time.
                                 timeout = min(timeout, self._poll_seconds)
                 except AdmissionClosedError:
                     self._stop_for_host_close()
@@ -343,7 +368,7 @@ class RoutineSupervisor:
         except asyncio.CancelledError:
             return
         finally:
-            workers = tuple(self._workers.values())
+            workers = (*self._workers.values(), *self._checks.values())
             if self._failed and workers:
                 for worker in workers:
                     worker.cancel("supervisor_failed")
@@ -438,6 +463,19 @@ class RoutineSupervisor:
                 break
             if self._quota_held(now):
                 continue
+            if isinstance(routine.schedule, EventSchedule):
+                if (
+                    self._check is not None
+                    and routine.routine_id not in running
+                    and routine.routine_id not in self._checks
+                    and len(self._checks) < _PARALLEL_CHECKS
+                ):
+                    self._track(
+                        self._checks,
+                        routine.routine_id,
+                        self._look(routine, self._check),
+                    )
+                continue
             try:
                 occurrence = await self._store.claim_due_routine_occurrence(
                     self._agent_id,
@@ -480,15 +518,20 @@ class RoutineSupervisor:
     def _launch(self, occurrence: RoutineOccurrence) -> None:
         if not self._can_launch() or occurrence.routine_id in self._running():
             return
-        task = asyncio.create_task(
-            self._run_held(occurrence),
-            name=f"daita-routine:{occurrence.occurrence_id}",
-        )
-        self._workers[occurrence.routine_id] = task
+        self._track(self._workers, occurrence.routine_id, self._run_held(occurrence))
+
+    def _track(
+        self,
+        tasks: dict[str, asyncio.Task[None]],
+        routine_id: str,
+        work: Coroutine[Any, Any, None],
+    ) -> None:
+        task = asyncio.create_task(work, name=f"daita-routine:{routine_id}")
+        tasks[routine_id] = task
 
         def done(completed: asyncio.Task[None]) -> None:
-            if self._workers.get(occurrence.routine_id) is completed:
-                del self._workers[occurrence.routine_id]
+            if tasks.get(routine_id) is completed:
+                del tasks[routine_id]
             if not completed.cancelled():
                 error = completed.exception()
                 if error is not None:
@@ -500,6 +543,51 @@ class RoutineSupervisor:
             self._wake.set()
 
         task.add_done_callback(done)
+
+    async def _look(
+        self,
+        routine: ScheduledRoutine,
+        check: Callable[[ScheduledRoutine], Awaitable[CheckResult]],
+    ) -> None:
+        """Make one check of an event routine; start its run if events wait."""
+
+        assert routine.next_due_at is not None
+        try:
+            async with self._models.hold():
+                found = await check(routine)
+        except StorageError:
+            raise
+        except Exception as error:
+            code = _failure_code(error).removeprefix("routine_")
+            _logger.warning(
+                "routine %s could not be checked (%s)", routine.routine_id, code
+            )
+            await self._store.record_routine_check_failure(
+                self._agent_id,
+                routine.routine_id,
+                expected_revision=routine.revision,
+                expected_due_at=routine.next_due_at,
+                failed_at=self._clock(),
+                failure_code=code,
+            )
+            return
+        now = self._clock()
+        can_start = (
+            self._can_launch()
+            and len(self._running()) < _PARALLEL_RUNS
+            and not self._quota_held(now)
+        )
+        occurrence = await self._store.record_routine_check(
+            self._agent_id,
+            routine.routine_id,
+            expected_revision=routine.revision,
+            expected_due_at=routine.next_due_at,
+            checked_at=now,
+            found=found,
+            claim_token=self._id_factory("routine-claim") if can_start else None,
+        )
+        if occurrence is not None:
+            self._launch(occurrence)
 
     async def _run_held(self, occurrence: RoutineOccurrence) -> None:
         # The run and its sub-runs keep this model until the run ends.
@@ -525,7 +613,17 @@ class RoutineSupervisor:
             run_id = self._id_factory("run")
             if _RUN_ID.fullmatch(run_id) is None:
                 raise ValueError("routine run identity is invalid")
-            run_input = _run_input(routine, occurrence, scope, run_id)
+            events = (
+                await self._store.list_routine_events(
+                    self._agent_id,
+                    routine.routine_id,
+                    occurrence_id=occurrence.occurrence_id,
+                    limit=MAX_EVENTS_PER_RUN,
+                )
+                if occurrence.slot_kind is RoutineSlotKind.EVENT
+                else ()
+            )
+            run_input = _run_input(routine, occurrence, scope, run_id, events)
             assert self._execute_run is not None
             result = await self._execute_run(occurrence, run_input)
             if result is None:
@@ -712,35 +810,56 @@ class RoutineSupervisor:
             routine.source_ids,
             self._models.current.route_ids,
         )
-        return ExecutionScope(
-            contract_bindings=fixed.contract_bindings,
-            scope_id=f"scope:{occurrence.occurrence_id}",
-            revision=1,
-            agent_id=routine.agent_id,
-            principal_id=routine.owner_principal_id,
-            grant_id=f"routine:{routine.routine_id}:revision:{routine.revision}",
-            job_id=None,
-            job_revision=None,
-            routine_id=routine.routine_id,
-            routine_revision=routine.revision,
-            occurrence_id=occurrence.occurrence_id,
-            allowed_source_ids=fixed.source_ids,
-            allowed_connector_binding_ids=fixed.connector_binding_ids,
-            allowed_resource_ids=fixed.resource_ids,
-            unrestricted_source_ids=fixed.unrestricted_source_ids,
-            allowed_capability_ids=fixed.capability_ids,
-            allowed_access_modes=frozenset(AccessMode),
-            allowed_operational_effects=frozenset(OperationalEffect),
-            sensitivity_ceiling=ModelSensitivity.RESTRICTED,
-            eligible_model_routes=self._models.current.route_ids,
+        return routine_execution_scope(
+            routine,
+            occurrence.occurrence_id,
+            fixed,
+            routes=self._models.current.route_ids,
             per_run_max_cost_usd=self._per_run_max_cost_usd,
             per_run_max_tokens=self._per_run_max_tokens,
-            distribution_plan_digest=conversation_inbox_plan(
-                routine.conversation_id,
-                sensitivity_ceiling=ROUTINE_INBOX_SENSITIVITY,
-            ).plan_digest,
-            scope_kind=ExecutionScopeKind.SCHEDULED_ROUTINE,
         )
+
+
+def routine_execution_scope(
+    routine: ScheduledRoutine,
+    occurrence_id: str,
+    fixed: MachineRunScope,
+    *,
+    routes: tuple[str, ...],
+    per_run_max_cost_usd: Decimal | None,
+    per_run_max_tokens: int,
+) -> ExecutionScope:
+    """The scope of one occurrence, or of one check, which has its own ID."""
+
+    return ExecutionScope(
+        contract_bindings=fixed.contract_bindings,
+        scope_id=f"scope:{occurrence_id}",
+        revision=1,
+        agent_id=routine.agent_id,
+        principal_id=routine.owner_principal_id,
+        grant_id=f"routine:{routine.routine_id}:revision:{routine.revision}",
+        job_id=None,
+        job_revision=None,
+        routine_id=routine.routine_id,
+        routine_revision=routine.revision,
+        occurrence_id=occurrence_id,
+        allowed_source_ids=fixed.source_ids,
+        allowed_connector_binding_ids=fixed.connector_binding_ids,
+        allowed_resource_ids=fixed.resource_ids,
+        unrestricted_source_ids=fixed.unrestricted_source_ids,
+        allowed_capability_ids=fixed.capability_ids,
+        allowed_access_modes=frozenset(AccessMode),
+        allowed_operational_effects=frozenset(OperationalEffect),
+        sensitivity_ceiling=ModelSensitivity.RESTRICTED,
+        eligible_model_routes=routes,
+        per_run_max_cost_usd=per_run_max_cost_usd,
+        per_run_max_tokens=per_run_max_tokens,
+        distribution_plan_digest=conversation_inbox_plan(
+            routine.conversation_id,
+            sensitivity_ceiling=ROUTINE_INBOX_SENSITIVITY,
+        ).plan_digest,
+        scope_kind=ExecutionScopeKind.SCHEDULED_ROUTINE,
+    )
 
 
 def _run_input(
@@ -748,6 +867,7 @@ def _run_input(
     occurrence: RoutineOccurrence,
     scope: ExecutionScope,
     run_id: str,
+    events: tuple[RoutineEvent, ...] = (),
 ) -> RunInput:
     payload: dict[str, object] = {
         "routine_id": routine.routine_id,
@@ -756,12 +876,73 @@ def _run_input(
         "scheduled_for": occurrence.scheduled_for.isoformat(),
         "slot_kind": occurrence.slot_kind.value,
         **actions_to_tell(routine.grants),
+        **_events_to_tell(events),
     }
+    run = machine_run_input(
+        routine,
+        scope,
+        run_id=run_id,
+        created_at=occurrence.claimed_at or occurrence.created_at,
+        payload=payload,
+    )
+    return replace(
+        run,
+        history_sensitivity=max(
+            (run.history_sensitivity, *(item.sensitivity for item in events)),
+            key=lambda item: item.routing_rank,
+        ),
+    )
+
+
+def _events_to_tell(events: tuple[RoutineEvent, ...]) -> dict[str, object]:
+    """The events that started a run, as untrusted data within a payload's bound."""
+
+    if not events:
+        return {}
+    told: list[dict[str, object]] = []
+    size = 0
+    for event in events:
+        bare: dict[str, object] = {
+            "id": event.key,
+            "noticed_at": event.noticed_at.isoformat(),
+        }
+        for item in ({**bare, "item": event.facts}, bare):
+            added = len(canonical_json(item).encode("utf-8")) + 1
+            if size + added <= _MAX_TOLD_EVENTS_BYTES:
+                told.append(item)
+                size += added
+                break
+    return {
+        "events": told,
+        **(
+            {"events_not_shown": len(events) - len(told)}
+            if len(told) < len(events)
+            else {}
+        ),
+        **(
+            {"more_events_may_exist": True}
+            if len(events) == MAX_EVENTS_PER_RUN
+            or any(item.may_be_more for item in events)
+            else {}
+        ),
+    }
+
+
+def machine_run_input(
+    routine: ScheduledRoutine,
+    scope: ExecutionScope,
+    *,
+    run_id: str,
+    created_at: datetime,
+    payload: Mapping[str, object],
+) -> RunInput:
+    """The input of a routine's run, or of its check, which no model sees."""
+
     return RunInput(
         id=run_id,
         agent_id=routine.agent_id,
         message=routine.authorized_instruction,
-        created_at=occurrence.claimed_at or occurrence.created_at,
+        created_at=created_at,
         # Runs live in the routine's own conversation, so they never queue
         # behind its chat; results still go to routine.conversation_id's Inbox.
         conversation_id=routine.routine_id,
@@ -785,8 +966,15 @@ def _run_input(
 
 def _failure_code(error: BaseException) -> str:
     raw = getattr(error, "code", type(error).__name__)
+    if isinstance(error, RoutineCheckError):
+        raw = error.cause
     normalized = re.sub(r"[^a-z0-9_]+", "_", str(raw).casefold()).strip("_")
     return f"routine_{normalized[:96] or 'execution_failed'}"
 
 
-__all__ = ["RoutineRunExecutor", "RoutineSupervisor"]
+__all__ = [
+    "RoutineRunExecutor",
+    "RoutineSupervisor",
+    "machine_run_input",
+    "routine_execution_scope",
+]

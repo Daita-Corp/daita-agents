@@ -1107,8 +1107,8 @@ class PresentationController:
                 "run",
                 run_message=(
                     "Save a routine with routine_save: a title, a self-contained "
-                    "prompt, a schedule and optional sources, asking only for a "
-                    "missing schedule. The request is: " + instruction
+                    "prompt, a schedule or event and optional sources, asking only "
+                    "for a missing schedule. The request is: " + instruction
                 ),
                 conversation_id=conversation_id,
             )

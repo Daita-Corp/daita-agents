@@ -15,6 +15,7 @@ from textual.widgets.option_list import Option
 
 from daita import (
     ConversationPermission,
+    EventSchedule,
     RoutineState,
     ScheduledRoutineInspection,
     ScheduledRoutineSummary,
@@ -24,6 +25,7 @@ from daita.grants import Grant, TableWriteGrant
 from daita.routines.capabilities import (
     routine_inspection_projection,
 )
+from daita.routines.models import RoutineCheckState, ScheduleKind
 
 from ..sanitization import safe_display, sanitize_terminal_text
 from .confirm import ConfirmScreen
@@ -333,7 +335,11 @@ def render_routine_overview(summary: ScheduledRoutineSummary) -> str:
             safe_display(summary.title, fallback="Assignment", maximum=128),
             f"State: {summary.state.value.replace('_', ' ')}  ·  revision {summary.revision}",
             f"Schedule: {summary.schedule_kind.value.replace('_', ' ')}",
-            "Next run: "
+            (
+                "Next check: "
+                if summary.schedule_kind is ScheduleKind.EVENT
+                else "Next run: "
+            )
             + (
                 "none"
                 if summary.next_due_at is None
@@ -366,7 +372,13 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         "",
         "Schedule",
         safe_display(routine["schedule_text"], fallback="schedule", maximum=512),
-        f"Next run: {routine['next_due_at'] or 'none'}",
+        *(
+            _check_lines(inspection.routine.schedule, inspection.routine.check)
+            if isinstance(inspection.routine.schedule, EventSchedule)
+            else ()
+        ),
+        ("Next run" if inspection.routine.check is None else "Next check")
+        + f": {routine['next_due_at'] or 'none'}",
         "",
         "Instruction",
         prompt,
@@ -389,6 +401,7 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
             f"{item['scheduled_for']} · {item['disposition']}"
             f"{failure} · {len(item['delivery_ids'])} deliveries · "
             f"{len(item['effect_receipt_ids'])} effect receipts"
+            + _started_by(inspection, item["occurrence_id"])
         )
     skips = routine["recent_skipped_slots"]
     assert isinstance(skips, tuple)
@@ -405,6 +418,36 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         maximum=8000,
         preserve_lines=True,
         fallback="Assignment details unavailable.",
+    )
+
+
+def _check_lines(
+    schedule: EventSchedule, check: RoutineCheckState | None
+) -> tuple[str, ...]:
+    read = safe_display(
+        canonical_json(schedule.arguments), fallback="no arguments", maximum=1200
+    )
+    last = "none yet"
+    if check is not None and check.checked_at is not None:
+        last = check.checked_at.isoformat() + (
+            "" if check.failure_code is None else f" · {check.failure_code}"
+        )
+    return (f"Reads: {read}", f"Last check: {last}")
+
+
+def _started_by(inspection: ScheduledRoutineInspection, occurrence_id: object) -> str:
+    keys = [
+        item.key
+        for item in inspection.recent_events
+        if item.occurrence_id == occurrence_id
+    ]
+    if not keys:
+        return ""
+    more = f" and {len(keys) - 3} more" if len(keys) > 3 else ""
+    return (
+        " · event "
+        + ", ".join(safe_display(key, fallback="event", maximum=64) for key in keys[:3])
+        + more
     )
 
 

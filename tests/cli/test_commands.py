@@ -1404,6 +1404,7 @@ def test_cli_routine_list_uses_public_agent_surface(tmp_path: Path) -> None:
                     revision=2,
                     occurrence_count=1,
                     consecutive_failures=0,
+                    check_failure_code=None,
                 ),
             )
         ),
@@ -1424,6 +1425,7 @@ def test_cli_routine_list_uses_public_agent_surface(tmp_path: Path) -> None:
             "revision": 2,
             "occurrence_count": 1,
             "consecutive_failures": 0,
+            "check_failure_code": None,
         }
     ]
     fake.list_routines.assert_awaited_once()

@@ -2794,6 +2794,17 @@ def _tool_guidance(
                 "(its approval card asks the person for any key; never ask in chat)",
             )
         )
+    if "routines.create" in candidates:
+        # On demand, so named here for "tell me when it is done" to reach it.
+        instructions.append(
+            reference(
+                "routines.create",
+                "routine_save",
+                "work at a later time, or when something happens that a query or a "
+                "read-only MCP tool can show, such as a new row or a closed ticket "
+                "(find that read first; the person is told when it happens)",
+            )
+        )
     if capability_ids & {"routines.create", "routines.update"}:
         instructions.append(
             "A routine's run asks the person before each write to a source or "

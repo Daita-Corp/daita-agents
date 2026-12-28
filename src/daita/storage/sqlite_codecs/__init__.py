@@ -40,8 +40,10 @@ from .identity import (
 from .mcp_bindings import decode_mcp_binding, encode_mcp_binding
 from .receipts import decode_receipt, encode_receipt
 from .routines import (
+    decode_routine_event,
     decode_routine_occurrence,
     decode_scheduled_routine,
+    encode_routine_event,
     encode_routine_occurrence,
     encode_scheduled_routine,
 )
@@ -87,6 +89,7 @@ __all__ = [
     "decode_outcome_reference",
     "decode_receipt",
     "decode_relational_write_scope",
+    "decode_routine_event",
     "decode_routine_occurrence",
     "decode_run_input",
     "decode_scheduled_routine",
@@ -115,6 +118,7 @@ __all__ = [
     "encode_outcome_reference",
     "encode_receipt",
     "encode_relational_write_scope",
+    "encode_routine_event",
     "encode_routine_occurrence",
     "encode_run_input",
     "encode_scheduled_routine",

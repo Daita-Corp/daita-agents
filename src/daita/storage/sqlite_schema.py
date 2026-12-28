@@ -213,7 +213,26 @@ CREATE TABLE conversation_permissions (
     PRIMARY KEY(agent_id, conversation_id)
 );
 """
-CURRENT_DATABASE_SQL = REVISION_4_DATABASE_SQL + CONVERSATION_PERMISSIONS_SQL
+# What an event routine noticed, once per key. A row waits for a run while
+# taken_at_us is null; without taken_by it was there when the trigger was saved.
+# present: the latest check still returned it, so it is never trimmed.
+EVENTS_SQL = """
+CREATE TABLE events (
+    agent_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    noticed_at_us INTEGER NOT NULL,
+    taken_at_us INTEGER,
+    taken_by TEXT,
+    present INTEGER NOT NULL CHECK (present IN (0, 1)),
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    PRIMARY KEY(agent_id, owner_id, key)
+);
+CREATE INDEX events_by_time ON events(agent_id, noticed_at_us);
+"""
+CURRENT_DATABASE_SQL = (
+    REVISION_4_DATABASE_SQL + CONVERSATION_PERMISSIONS_SQL + EVENTS_SQL
+)
 SCHEMA_REVISION_5 = schema_from_sql(CURRENT_DATABASE_SQL)
 CURRENT_SCHEMA = SCHEMA_REVISION_5
 
@@ -223,6 +242,7 @@ __all__ = [
     "CONVERSATION_PERMISSIONS_SQL",
     "CURRENT_DATABASE_SQL",
     "CURRENT_SCHEMA",
+    "EVENTS_SQL",
     "JOBS_SQL",
     "RETIRE_GRAPH_SQL",
     "RETIRE_LEARNING_CANDIDATES_SQL",

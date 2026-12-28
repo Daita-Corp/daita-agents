@@ -339,6 +339,12 @@ same file runs it as a restricted role without the `pg_stat_*` views, and, with
 started, through PgBouncer in transaction mode with and without prepared-statement
 tracking.
 
+The event cases (`tests/live/routines/test_events.py`) ask a real model in plain
+words to report each new order and to say when an import is done. They expect one
+event routine each, nothing started by what was already there, and one run that
+reports the event. They use a local SQLite file and
+`DAITA_RUN_CONTRACT_QUALIFICATION=1`.
+
 The scheduled-write case (`tests/live/routines/test_scheduled_write.py`) runs a
 real model's one-time routine in a real host while no client watches: the run
 asks to upsert one row into the real `postgres-large` fixture with

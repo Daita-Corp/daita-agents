@@ -17,6 +17,7 @@ from .models import (
     AmbiguousTimePolicy,
     CalendarDaySelector,
     CalendarSchedule,
+    EventSchedule,
     IntervalSchedule,
     NonexistentTimePolicy,
     OnceSchedule,
@@ -45,7 +46,7 @@ class PassedSlots:
 def validate_schedule(schedule: RoutineSchedule) -> None:
     """Validate zone availability and prove a calendar has a realizable date."""
 
-    if isinstance(schedule, (OnceSchedule, IntervalSchedule)):
+    if isinstance(schedule, (OnceSchedule, IntervalSchedule, EventSchedule)):
         return
     try:
         ZoneInfo(schedule.timezone)
@@ -178,6 +179,13 @@ def manual_slot_key(
     )
 
 
+def event_slot_key(routine_id: str, routine_revision: int, taken_at: datetime) -> str:
+    """One run per moment events were taken; the routine runs one at a time."""
+
+    key = scheduled_slot_key(routine_id, routine_revision, taken_at)
+    return "event:" + key.partition(":")[2]
+
+
 def occurrence_id(routine_id: str, slot_key: str) -> str:
     _identity(routine_id, "routine_id")
     _identity(slot_key, "slot_key")
@@ -198,6 +206,9 @@ def _next_slot(
     inclusive: bool,
 ) -> datetime | None:
     validate_schedule(schedule)
+    if isinstance(schedule, EventSchedule):
+        # Its slots are checks, each one interval after the last.
+        return boundary + timedelta(seconds=schedule.interval_seconds)
     if isinstance(schedule, OnceSchedule):
         if schedule.exact_at > boundary or (
             inclusive and schedule.exact_at == boundary

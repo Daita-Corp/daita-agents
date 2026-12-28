@@ -40,7 +40,9 @@ from ..llm.pricing import (
 from ..loop.models import LoopExitKind, RunOrigin, Transcript
 from ..routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
+    CHECK_FAILURE_LIMIT,
     MAX_ACTIVE_ROUTINES_PER_AGENT,
+    MAX_CHECK_BACKOFF,
     MAX_ROUTINE_ATTEMPTS,
     MAX_ROUTINE_CONSECUTIVE_FAILURES,
     MAX_ROUTINE_RECENT_SKIPS,
@@ -48,6 +50,10 @@ from ..routines.models import (
     ROUTINE_CLAIM_LEASE_SECONDS,
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
+    TOO_MANY_RUNS,
+    CheckResult,
+    EventSchedule,
+    RoutineCheckState,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
     RoutineSkipKind,
@@ -58,6 +64,7 @@ from ..routines.models import (
     routine_subrun_conversation_range,
 )
 from ..routines.schedule import (
+    event_slot_key,
     first_slot,
     manual_slot_key,
     next_slot,
@@ -67,6 +74,7 @@ from ..routines.schedule import (
     select_due_slot,
 )
 from ..run_modes import ROUTINE_FAILURE_LIMIT
+from . import sql_events as _events
 from .sql_connection import SQLConnection
 from .sql_deliveries import reserve_delivery_slot
 from .sqlite_codecs import (
@@ -409,6 +417,7 @@ def admit_routine(
     *,
     clock: Callable[[], datetime],
     run_immediately: bool,
+    found: CheckResult | None,
 ) -> ScheduledRoutine:
     row = connection.execute(
         "SELECT 1 FROM scheduled_routines WHERE agent_id = ? AND routine_id = ?",
@@ -447,6 +456,21 @@ def admit_routine(
             encoded,
         ),
     )
+    if isinstance(normalized.schedule, EventSchedule):
+        _events.save_trigger(
+            connection, normalized, found, saved_at=normalized.created_at
+        )
+        started = replace(
+            normalized,
+            check=RoutineCheckState(checked_at=normalized.created_at),
+            next_due_at=(
+                None
+                if normalized.next_due_at is None
+                else _first_due(connection, normalized, normalized.created_at)
+            ),
+        )
+        _replace_routine_row(connection, encoded, started)
+        return started
     if run_immediately:
         if normalized.state is not RoutineState.ACTIVE:
             raise ValueError("routine_immediate_requires_active_creation")
@@ -573,6 +597,7 @@ def revise_routine(
     routine: ScheduledRoutine,
     *,
     expected_revision: int,
+    found: CheckResult | None,
 ) -> ScheduledRoutine | None:
     loaded = _load_routine_row(connection, routine.agent_id, routine.routine_id)
     if loaded is None:
@@ -596,8 +621,16 @@ def revise_routine(
         or routine.occurrence_count != current.occurrence_count
     ):
         raise ValueError("routine revision changed immutable lifecycle state")
+    check = settled.check
+    if routine.schedule != current.schedule:
+        _events.save_trigger(connection, routine, found, saved_at=routine.updated_at)
+        check = (
+            RoutineCheckState(checked_at=routine.updated_at)
+            if isinstance(routine.schedule, EventSchedule)
+            else None
+        )
     if routine.state is RoutineState.ACTIVE:
-        due = first_slot(routine.schedule, not_before=routine.updated_at)
+        due = _first_due(connection, routine, routine.updated_at)
         if due is None:
             raise ValueError("routine_schedule_passed")
     else:
@@ -612,11 +645,164 @@ def revise_routine(
         missed_slots=settled.missed_slots,
         overlapped_slots=settled.overlapped_slots,
         recent_skips=settled.recent_skips,
+        check=check,
         next_due_at=due,
         active_occurrence_id=None,
     )
     _replace_routine_row(connection, encoded, normalized)
     return normalized
+
+
+def _first_due(
+    connection: SQLConnection, routine: ScheduledRoutine, saved_at: datetime
+) -> datetime | None:
+    """The first time after a save; an event already waiting starts at once."""
+
+    if _events.any_waiting(connection, routine.agent_id, routine.routine_id):
+        return saved_at
+    return first_slot(routine.schedule, not_before=saved_at)
+
+
+def record_check(
+    connection: SQLConnection,
+    agent_id: str,
+    routine_id: str,
+    *,
+    expected_revision: int,
+    expected_due_at: datetime,
+    checked_at: datetime,
+    found: CheckResult,
+    claim_token: str | None,
+) -> RoutineOccurrence | None:
+    """Save one check's events and claim the run that takes the waiting ones.
+
+    Without a ``claim_token`` no run can start now: waiting events stay, and the
+    routine stays due.
+    """
+
+    loaded = _checked_routine(
+        connection, agent_id, routine_id, expected_revision, expected_due_at
+    )
+    if loaded is None:
+        return None
+    current, encoded = loaded
+    assert current.check is not None
+    _events.save_found(connection, current, found, noticed_at=checked_at)
+    checked = replace(
+        current,
+        check=replace(
+            current.check, checked_at=checked_at, failures=0, failure_code=None
+        ),
+        next_due_at=next_slot(current.schedule, after=checked_at),
+        updated_at=max(checked_at, current.updated_at),
+    )
+    if not _events.any_waiting(connection, agent_id, routine_id):
+        _replace_routine_row(connection, encoded, checked)
+        return None
+    if _events.too_many_runs(connection, current, checked_at):
+        assert checked.check is not None
+        _logger.warning("routine %s stopped: events start it too often", routine_id)
+        _replace_routine_row(
+            connection,
+            encoded,
+            replace(
+                checked,
+                check=replace(checked.check, failure_code=TOO_MANY_RUNS),
+                next_due_at=None,
+                state=RoutineState.NEEDS_ATTENTION,
+            ),
+        )
+        return None
+    if claim_token is None:
+        _replace_routine_row(
+            connection, encoded, replace(checked, next_due_at=expected_due_at)
+        )
+        return None
+    occurrence = _claim_routine_slot(
+        connection,
+        checked,
+        encoded,
+        slot_kind=RoutineSlotKind.EVENT,
+        slot_key=event_slot_key(routine_id, current.revision, checked_at),
+        scheduled_for=checked_at,
+        claimed_at=checked_at,
+        claim_token=claim_token,
+    )
+    _events.take_waiting(
+        connection,
+        agent_id,
+        routine_id,
+        occurrence_id=occurrence.occurrence_id,
+        taken_at=checked_at,
+    )
+    return occurrence
+
+
+def record_check_failure(
+    connection: SQLConnection,
+    agent_id: str,
+    routine_id: str,
+    *,
+    expected_revision: int,
+    expected_due_at: datetime,
+    failed_at: datetime,
+    failure_code: str,
+) -> None:
+    """Wait longer after each failed check; ask the person after too many."""
+
+    loaded = _checked_routine(
+        connection, agent_id, routine_id, expected_revision, expected_due_at
+    )
+    if loaded is None:
+        return
+    current, encoded = loaded
+    assert current.check is not None and isinstance(current.schedule, EventSchedule)
+    failures = current.check.failures + 1
+    interval = timedelta(seconds=current.schedule.interval_seconds)
+    stopped = failures >= CHECK_FAILURE_LIMIT
+    _replace_routine_row(
+        connection,
+        encoded,
+        replace(
+            current,
+            check=replace(
+                current.check,
+                checked_at=failed_at,
+                failures=failures,
+                failure_code=failure_code,
+            ),
+            next_due_at=(
+                None
+                if stopped
+                else failed_at
+                + max(interval, min(interval * 2**failures, MAX_CHECK_BACKOFF))
+            ),
+            state=(RoutineState.NEEDS_ATTENTION if stopped else RoutineState.ACTIVE),
+            updated_at=max(failed_at, current.updated_at),
+        ),
+    )
+
+
+def _checked_routine(
+    connection: SQLConnection,
+    agent_id: str,
+    routine_id: str,
+    expected_revision: int,
+    expected_due_at: datetime,
+) -> tuple[ScheduledRoutine, str] | None:
+    """The routine a check was for, unless it changed or started meanwhile."""
+
+    loaded = _load_routine_row(connection, agent_id, routine_id)
+    if (
+        loaded is None
+        or not isinstance(loaded[0].schedule, EventSchedule)
+        or loaded[0].revision != expected_revision
+        or loaded[0].state is not RoutineState.ACTIVE
+        or loaded[0].next_due_at != expected_due_at
+        or loaded[0].active_occurrence_id is not None
+    ):
+        return None
+    return loaded
 
 
 def allow_routine_write(
@@ -663,11 +849,18 @@ def transition_routine(
         connection, current, encoded, ended_at=transitioned_at
     )
     failures = current.consecutive_failures
+    check = current.check
     if state is RoutineState.ACTIVE:
         _require_effects_unblocked(connection, agent_id, routine_id=routine_id)
         due = next_slot(current.schedule, after=transitioned_at)
         # A person resumed it: the failure count starts again.
         failures = 0
+        if check is not None:
+            # They may have fixed what stopped its checks, so look now.
+            due = transitioned_at
+            check = replace(
+                check, failures=0, failure_code=None, resumed_at=transitioned_at
+            )
         state_value = RoutineState.ACTIVE if due is not None else RoutineState.COMPLETED
     else:
         state_value = state
@@ -679,6 +872,7 @@ def transition_routine(
         next_due_at=due,
         revision=current.revision + 1,
         updated_at=transitioned_at,
+        check=check,
     )
     _replace_routine_row(connection, encoded, updated)
     return updated
@@ -970,6 +1164,17 @@ def _following_slot(
 
     if occurrence.slot_kind is RoutineSlotKind.MANUAL:
         return routine.next_due_at, 0, ()
+    if isinstance(routine.schedule, EventSchedule):
+        # Its next check; one that passed during the run skipped nothing.
+        return (
+            (
+                None
+                if routine.schedule.once
+                else next_slot(routine.schedule, after=through)
+            ),
+            0,
+            (),
+        )
     following = next_slot(routine.schedule, after=occurrence.scheduled_for)
     if following is None or following > through:
         return following, 0, ()
@@ -1304,6 +1509,8 @@ def finalize_occurrence(
         if run_row is None or run_row[1] is None:
             return None
         run_input = decode_run_input(run_row[0])
+        # What the events that started it hold counts as read by the run.
+        sensitivity = run_input.history_sensitivity
         result = decode_loop_exit(run_row[1])
         if (
             run_input.origin is not RunOrigin.SCHEDULED_ROUTINE
@@ -1570,6 +1777,12 @@ def finalize_occurrence(
             retry_at.isoformat(),
         )
         return scheduled, None
+    if (
+        not successful
+        and current.slot_kind is RoutineSlotKind.EVENT
+        and (waiting or _changed_nothing(connection, current, repeatable))
+    ):
+        _events.give_back(connection, agent_id, routine.routine_id, occurrence_id)
     if overlapped:
         accounted_routine = _with_skipped_slots(
             accounted_routine,

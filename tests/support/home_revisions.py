@@ -127,6 +127,7 @@ def undo_revision_5_schema(connection: sqlite3.Connection) -> None:
     """Restore revision 4's tables; callers own record and ledger edits."""
 
     connection.execute("DROP TABLE conversation_permissions")
+    connection.execute("DROP TABLE events")
 
 
 def undo_revision_4_schema(connection: sqlite3.Connection) -> None:

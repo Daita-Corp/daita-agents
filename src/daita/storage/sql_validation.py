@@ -5,6 +5,8 @@ Runs inside one caller-owned read connection when a store opens.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from ..adapters.mcp import MCP_MAX_BINDINGS_PER_AGENT
 from ..artifacts.models import MAX_ARTIFACTS_PER_AGENT
 from ..distribution.models import (
@@ -46,6 +48,7 @@ from .sqlite_codecs import (
     decode_message,
     decode_receipt,
     decode_relational_write_scope,
+    decode_routine_event,
     decode_routine_occurrence,
     decode_run_input,
     decode_scheduled_routine,
@@ -399,6 +402,18 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         ):
             raise ValueError("stored routine occurrence projection is invalid")
         occurrences[(agent_id, occurrence_id_value)] = occurrence
+    for agent_id, owner_id, key, noticed_at_us, taken_by, data in connection.execute(
+        "SELECT agent_id, owner_id, key, noticed_at_us, taken_by, data FROM events"
+    ):
+        decode_routine_event(
+            data,
+            key=key,
+            noticed_at=datetime(1970, 1, 1, tzinfo=UTC)
+            + timedelta(microseconds=noticed_at_us),
+            occurrence_id=taken_by,
+        )
+        if (agent_id, owner_id) not in routines:
+            raise ValueError("stored event belongs to an unknown routine")
     for routine in routines.values():
         if routine.active_occurrence_id is None:
             continue
