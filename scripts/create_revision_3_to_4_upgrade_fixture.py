@@ -19,7 +19,11 @@ from decimal import Decimal
 from pathlib import Path
 
 from daita import AgentConfig
-from daita.hosting.configuration import _model_route, _write_model_configuration
+from daita.hosting.configuration import (
+    _encode_agent_config,
+    _model_route,
+    _write_model_configuration,
+)
 from daita.hosting.home_upgrade import upgrade_state_directory
 from daita.routines.models import (
     IntervalSchedule,
@@ -144,9 +148,12 @@ def _write_revision_3_config(directory: Path) -> None:
         context_window_tokens=8_192,
         max_output_tokens=1_024,
     )
-    _write_model_configuration(directory, AgentConfig(model_route=route))
+    _write_model_configuration(
+        directory, _encode_agent_config(AgentConfig(model_route=route))
+    )
     path = directory / "config.json"
     config = json.loads(path.read_text(encoding="utf-8"))
+    del config["connections"]
     for candidate in config["model_route"]["candidates"]:
         del candidate["reasoning_effort"]
     path.write_text(

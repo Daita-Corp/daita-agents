@@ -63,7 +63,7 @@ from .jobs.models import Job, JobState
 from .llm.discovery import DiscoveredModel
 from .llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from .llm.protocols import ModelProvider
-from .llm.routing import ModelRoute
+from .llm.routing import ModelRoute, ModelRouteCandidate
 from .llm.subscription_auth import CodexDevicePrompt
 from .loop.analysis import AnalysisEvidence
 from .loop.models import ConversationRun, LoopExit, LoopLimits, Transcript
@@ -415,11 +415,24 @@ class Agent:
             on_progress=on_progress,
         )
 
+    async def list_model_connections(self) -> tuple[ModelRouteCandidate, ...]:
+        """List the saved model connections, one per provider, latest used first."""
+
+        return await self._embedded.list_model_connections()
+
+    async def disconnect_model(self, *, provider: str) -> None:
+        """Forget one saved connection and delete its key from the keychain.
+
+        Refused for the model in use: switch to another one first.
+        """
+
+        await self._embedded.disconnect_model(provider=provider)
+
     async def configure_model(
         self,
         *,
         provider: str,
-        model: str,
+        model: str | None = None,
         api_key: str | None = None,
         subscription_credential: str | None = None,
         base_url: str | None = None,
@@ -430,10 +443,13 @@ class Agent:
     ) -> ModelRoute:
         """Validate and persist one model route for the next open.
 
-        Omit subscription_credential to reuse the current primary subscription
-        login for the same provider. Supply a new credential to replace it.
-        reasoning_effort pins a provider-native reasoning level for every run;
-        None keeps the provider's default. profile names a local platform
+        Omit the API key or subscription_credential to reuse the provider's saved
+        login, at the address it was saved for; supply one to replace it. Omit
+        the model to switch to the provider's saved connection as it was last
+        used, with its model, limits, address, reasoning level and login.
+        reasoning_effort pins a provider-native reasoning level for every run, and
+        "default" leaves it to the provider. When omitted, a saved connection keeps
+        its level and a newly chosen model uses the provider's default. profile names a local platform
         profile, such as an AWS profile, for providers that use one.
         """
 

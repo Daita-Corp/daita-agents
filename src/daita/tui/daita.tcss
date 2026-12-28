@@ -423,6 +423,7 @@ ModalScreen {
 }
 
 AgentCreateScreen,
+ModelConnectionsScreen,
 ModelSetupScreen,
 SourceSetupScreen,
 SourceEditScreen,
@@ -605,6 +606,7 @@ ModalScreen FooterKey > .footer-key--description,
     text-style: bold reverse;
 }
 
+ModelConnectionsScreen #model-help,
 ModelSetupScreen #model-help {
     height: auto;
     padding-bottom: 1;
@@ -733,12 +735,20 @@ ModelSetupScreen #model-help {
     color: $error;
 }
 
+#model-connections {
+    height: auto;
+    max-height: 16;
+    padding: 0;
+    border: none;
+}
+
 #picker-options {
     height: 1fr;
     padding: 0;
     border: none;
 }
 
+#model-connections > .option-list--option-highlighted,
 #picker-options > .option-list--option-highlighted {
     color: $foreground;
     text-style: bold reverse;

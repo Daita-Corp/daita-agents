@@ -1013,6 +1013,61 @@ async def test_configuring_the_model_reopens_an_idle_agent_on_the_new_route(
     assert route.candidates[0].provider_id == "openai:test-model"
 
 
+class _AnyModel:
+    """A setup check that passes for whichever model is being configured."""
+
+    provider_id = "openai:test-model"
+
+    def supports_request_policy(self, _request: ModelRequest) -> bool:
+        return True
+
+    async def generate(self, _request: ModelRequest) -> ModelResponse:
+        return ModelResponse(
+            finish_reason=FinishReason.TOOL_CALLS,
+            tool_calls=(ToolCall("check", "daita_validate_tool_support", {}),),
+            provider_id=self.provider_id,
+        )
+
+
+@pytest.mark.integration
+async def test_a_client_switches_between_saved_models_and_disconnects_one(
+    start_host: StartHost,
+) -> None:
+    check, keychain = _AnyModel(), MemoryKeychain()
+    harness = await start_host(
+        agent_options={"model_validator": check, "keychain": keychain}
+    )
+    await harness.create_agent()
+    agent = await daita.connect("sales", cwd=harness.work(), root=harness.root)
+    try:
+        assert await agent.list_model_connections() == ()
+        first = await agent.configure_model(**_OPENAI)
+        check.provider_id = "anthropic:claude-test"
+        second = await agent.configure_model(
+            **{
+                **_OPENAI,
+                "provider": "anthropic",
+                "model": "claude-test",
+                "api_key": "sk-other",
+            }
+        )
+        assert await agent.list_model_connections() == (
+            *second.candidates,
+            *first.candidates,
+        )
+
+        check.provider_id = "openai:test-model"
+        assert await agent.configure_model(provider="openai") == first
+        assert agent.model_route == first
+        with pytest.raises(ValueError):
+            await agent.disconnect_model(provider="openai")
+        await agent.disconnect_model(provider="anthropic")
+        assert await agent.list_model_connections() == first.candidates
+        assert list(keychain.values.values()) == [_OPENAI["api_key"]]
+    finally:
+        await agent.close()
+
+
 @pytest.mark.integration
 async def test_a_busy_agent_keeps_its_route_until_its_next_reopen(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch

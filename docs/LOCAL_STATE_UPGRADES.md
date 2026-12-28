@@ -145,7 +145,7 @@ simplifies routines. This revision drops or resets data:
 ### Revision 5 (1.4.0)
 
 Adds skipped-slot history and write permissions to routines, adds permissions for
-conversations and raises the model call limits. No record is dropped and no existing
+conversations, raises the model call limits and starts a list of saved models. No record is dropped and no existing
 table changes.
 
 - **Routines.** Each routine gains a count of missed and of overlapped slots and a
@@ -168,6 +168,10 @@ table changes.
   A limit you changed also caps the raised ones that may not exceed it. With
   `max_attempt_seconds` at 150, both quiet windows become 150 instead of 180. A
   value you set to exactly the old default cannot be told apart from it and moves.
+
+  The file also gains `connections`, a list of saved models with one entry per
+  provider. The model in use becomes the first entry, with its login. Keys that
+  earlier versions deleted when you switched can't be recovered.
 
 ## One compatibility authority
 

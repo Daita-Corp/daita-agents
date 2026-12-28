@@ -475,6 +475,7 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             # Records that need PostgreSQL, a model login or a finished effect.
             ModelRoute: (route,),
             ModelRoute | None: (route, agent.model_route),
+            tuple[ModelRouteCandidate, ...]: (route.candidates, ()),
             EffectReceipt: (receipt,),
             EffectReceipt | None: (receipt,),
             tuple[EffectReceipt, ...]: ((receipt,),),
