@@ -447,8 +447,9 @@ class Agent:
         login, at the address it was saved for; supply one to replace it. Omit
         the model to switch to the provider's saved connection as it was last
         used, with its model, limits, address, reasoning level and login.
-        reasoning_effort pins a provider-native reasoning level for every run;
-        None keeps the provider's default. profile names a local platform
+        reasoning_effort pins a provider-native reasoning level for every run, and
+        "default" leaves it to the provider. When omitted, a saved connection keeps
+        its level and a newly chosen model uses the provider's default. profile names a local platform
         profile, such as an AWS profile, for providers that use one.
         """
 

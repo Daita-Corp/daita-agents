@@ -300,7 +300,9 @@ class PresentationController:
             return "model not configured"
         candidate = route.candidates[0]
         _provider, _sep, model = candidate.provider_id.partition(":")
-        return model or candidate.provider_id
+        label = model or candidate.provider_id
+        level = candidate.reasoning_effort
+        return label if level is None else f"{label} · {level}"
 
     def provider_label(self) -> str:
         agent = self.require_agent()
@@ -1700,11 +1702,11 @@ class PresentationController:
             lines.append("  Model      (not configured)")
             return "\n".join(lines)
         candidate = route.candidates[0]
-        provider, _sep, model = candidate.provider_id.partition(":")
+        provider = candidate.provider_id.partition(":")[0]
         lines.extend(
             [
                 f"  Provider   {safe_display(dict(PROVIDERS).get(provider, provider), fallback='provider')}",
-                f"  Model      {safe_display(model, fallback='model')}",
+                f"  Model      {safe_display(self.model_label(), fallback='model')}",
                 "  Endpoint   "
                 + (
                     "configured"

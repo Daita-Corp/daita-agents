@@ -2629,9 +2629,11 @@ class EmbeddedAgent:
         the agent before using the replacement route.
         Omitting the credential reuses the provider's saved login, only at the
         address it was saved for. Omitting the model switches to the provider's
-        saved connection exactly as it was last used.
+        saved connection as it was last used, at another reasoning level if given.
         """
 
+        # "default" clears a saved level; None leaves it as it is.
+        effort = None if reasoning_effort == "default" else reasoning_effort
         saved: ModelRouteCandidate | None = None
         if model is None:
             if any(
@@ -2640,7 +2642,6 @@ class EmbeddedAgent:
                     base_url,
                     context_window_tokens,
                     max_output_tokens,
-                    reasoning_effort,
                 )
             ):
                 raise ValueError("choose a model to change its settings")
@@ -2741,6 +2742,8 @@ class EmbeddedAgent:
                     )
                 reference = current.secret_reference
             if saved is not None:
+                if reasoning_effort is not None:
+                    saved = replace(saved, reasoning_effort=effort)
                 route = ModelRoute((replace(saved, secret_reference=reference),))
             else:
                 route = _model_route(
@@ -2750,7 +2753,7 @@ class EmbeddedAgent:
                     secret_reference=reference,
                     context_window_tokens=context_window_tokens,
                     max_output_tokens=max_output_tokens,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=effort,
                 )
             validate_mcp_model_compatibility(
                 await self._store.list_mcp_bindings(self.identity.id),

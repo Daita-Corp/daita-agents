@@ -25,7 +25,7 @@ or privileges.
 
 An agent keeps one connection per provider: the last model used with it, its
 limits, address, reasoning level and login. `/model` lists them, marks the one in
-use and switches with one key press. A connection stays until you disconnect it.
+use and switches with one key press; `r` sets a connection's reasoning level. A connection stays until you disconnect it.
 
 ```python
 await agent.configure_model(provider="anthropic", model="claude-sonnet-5-5", api_key=key)
@@ -34,13 +34,15 @@ await agent.configure_model(provider="openai", model="gpt-6.1-terra", api_key=ot
 await agent.configure_model(provider="anthropic")  # back again, without a key
 await agent.configure_model(provider="openai", model="gpt-6-luna")  # its saved key
 await agent.configure_model(provider="openai", api_key=new)  # replace the key
+await agent.configure_model(provider="openai", reasoning_effort="high")  # same model
 
 await agent.list_model_connections()  # latest used first
 await agent.disconnect_model(provider="openai")  # deletes its key
 ```
 
-- Without a model, `configure_model` switches to the connection exactly as saved.
-  Settings such as a base URL need a model.
+- Without a model, `configure_model` switches to the connection as saved, at another
+  reasoning level if you give one. `"default"` leaves the level to the provider.
+  Other settings, such as a base URL, need a model.
 - Without a key, it uses the saved one, only at the address it was saved for. For
   another address it asks for the key again.
 - Every switch makes the usual small check first. If it fails, the current model,

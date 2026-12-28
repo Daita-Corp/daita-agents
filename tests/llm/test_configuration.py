@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1092,7 +1093,11 @@ _ANTHROPIC: dict[str, Any] = {
 
 
 async def _switch(
-    root: Path, keychain: _FakeKeychain, validator: MockModelProvider, provider: str
+    root: Path,
+    keychain: _FakeKeychain,
+    validator: MockModelProvider,
+    provider: str,
+    reasoning_effort: str | None = None,
 ) -> ModelRoute:
     """Switch to a saved connection, as picking it from the list does."""
 
@@ -1104,7 +1109,9 @@ async def _switch(
         workspace=workspace_for(root),
     )
     try:
-        return await agent.configure_model(provider=provider)
+        return await agent.configure_model(
+            provider=provider, reasoning_effort=reasoning_effort
+        )
     finally:
         await agent.close()
 
@@ -1190,6 +1197,27 @@ async def test_switching_back_to_bedrock_keeps_its_saved_profile(tmp_path):
     await _configure(tmp_path, keychain, _provider("openai:test-model"))
     back = await _switch(tmp_path, keychain, _provider(f"bedrock:{model}"), "bedrock")
     assert back == first
+
+
+async def test_a_saved_connection_changes_only_its_reasoning_level(tmp_path):
+    await _create_unconfigured(tmp_path)
+    keychain = _FakeKeychain()
+    (first,) = (
+        await _configure(tmp_path, keychain, _provider("openai:test-model"))
+    ).candidates
+
+    async def level(value: str) -> ModelRouteCandidate:
+        route = await _switch(
+            tmp_path, keychain, _provider("openai:test-model"), "openai", value
+        )
+        return route.candidates[0]
+
+    assert await level("high") == replace(first, reasoning_effort="high")
+    before = await _connections(tmp_path, keychain), dict(keychain.values)
+    with pytest.raises(ValueError):
+        await level("not-a-level")
+    assert (await _connections(tmp_path, keychain), keychain.values) == before
+    assert await level("default") == first
 
 
 async def test_a_saved_key_is_never_sent_to_another_address(tmp_path):
@@ -1312,7 +1340,7 @@ async def test_a_new_key_keeps_the_saved_model_and_replaces_only_that_key(tmp_pa
     )
     try:
         with pytest.raises(ValueError):
-            await agent.configure_model(provider="openai", reasoning_effort="high")
+            await agent.configure_model(provider="openai", max_output_tokens=512)
         route = await agent.configure_model(provider="openai", api_key="fresh-secret")
     finally:
         await agent.close()

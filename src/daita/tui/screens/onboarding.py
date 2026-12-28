@@ -98,6 +98,7 @@ class ModelConnectionsScreen(Screen[bool]):
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
+        Binding("r", "reasoning", "Reasoning level"),
         Binding("d", "disconnect", "Disconnect"),
     ]
 
@@ -109,7 +110,7 @@ class ModelConnectionsScreen(Screen[bool]):
     ) -> None:
         super().__init__()
         self._connections = connections
-        self._help = initial_help or "Press Enter to use a model, d to disconnect it."
+        self._help = initial_help or "Press Enter to use a model."
         self._busy = False
 
     def compose(self) -> ComposeResult:
@@ -127,6 +128,9 @@ class ModelConnectionsScreen(Screen[bool]):
     def action_cancel(self) -> None:
         if not self._busy:
             self.dismiss(False)
+
+    def action_reasoning(self) -> None:
+        self._start(self._change_reasoning())
 
     def action_disconnect(self) -> None:
         self._start(self._disconnect())
@@ -147,26 +151,65 @@ class ModelConnectionsScreen(Screen[bool]):
         for connection in self._connections:
             provider, model, label = _describe(connection)
             state = "in use" if provider == in_use else "ready"
+            parts = (model, connection.reasoning_effort, label, state)
             listing.add_option(
-                Option(Text(f"{model}  ·  {label}  ·  {state}"), id=provider)
+                Option(Text("  ·  ".join(part for part in parts if part)), id=provider)
             )
         listing.add_option(Option("Connect another provider", id=_CONNECT_ANOTHER))
         listing.highlighted = 0
 
-    def _connection(self, provider: str | None) -> ModelRouteCandidate | None:
-        return _saved_for(self._connections, provider)
+    def _highlighted(self) -> ModelRouteCandidate | None:
+        listing = self.query_one("#model-connections", OptionList)
+        if listing.highlighted is None:
+            return None
+        identity = listing.get_option_at_index(listing.highlighted).id
+        return _saved_for(self._connections, identity)
 
     async def _choose(self, identity: str | None) -> None:
-        connection = self._connection(identity)
+        connection = _saved_for(self._connections, identity)
         in_use = self.app.controller.provider_in_use()  # type: ignore[attr-defined]
         if connection is None or identity == in_use:
             # The one in use is already chosen: offer its other models.
             await self._open_form(connection)
             return
-        _provider, model, _label = _describe(connection)
+        await self._use(connection)
+
+    async def _change_reasoning(self) -> None:
+        connection = self._highlighted()
+        if connection is None:
+            return
+        controller = self.app.controller  # type: ignore[attr-defined]
+        error = self.query_one("#onboard-error", Label)
+        error.update("")
+        provider, model, _label = _describe(connection)
+        self._set_busy(True, f"Reading the reasoning levels of {model}…")
+        levels = await _accepted_levels(controller, connection)
+        self._set_busy(False, self._help)
+        if not levels:
+            error.update("This model has no reasoning levels to choose from in Daita.")
+            return
+        current = connection.reasoning_effort or "default"
+        chosen = await self.app._await_modal(  # type: ignore[attr-defined]
+            SelectionScreen(
+                title=f"Reasoning level for {model}",
+                options=_reasoning_options(levels, current),
+            )
+        )
+        if chosen is None or (
+            chosen[0] == current and provider == controller.provider_in_use()
+        ):
+            return
+        await self._use(connection, reasoning_effort=chosen[0])
+
+    async def _use(
+        self, connection: ModelRouteCandidate, *, reasoning_effort: str | None = None
+    ) -> None:
+        provider, model, _label = _describe(connection)
         self._set_busy(True, f"Checking {model}…")
         try:
-            await self.app.controller.configure_model(provider=identity)  # type: ignore[attr-defined]
+            await self.app.controller.configure_model(  # type: ignore[attr-defined]
+                provider=provider, reasoning_effort=reasoning_effort
+            )
         except Exception as error:
             self._set_busy(False, self._help)
             # The form is filled in, so a rejected key only needs a new one.
@@ -193,20 +236,16 @@ class ModelConnectionsScreen(Screen[bool]):
             self.dismiss(True)
 
     async def _disconnect(self) -> None:
-        listing = self.query_one("#model-connections", OptionList)
-        if listing.highlighted is None:
-            return
-        identity = listing.get_option_at_index(listing.highlighted).id
-        connection = self._connection(identity)
+        connection = self._highlighted()
         if connection is None:
             return
+        identity, _model, label = _describe(connection)
         controller = self.app.controller  # type: ignore[attr-defined]
         error = self.query_one("#onboard-error", Label)
         error.update("")
         if identity == controller.provider_in_use():
             error.update("This model is in use. Switch to another one first.")
             return
-        _provider, _model, label = _describe(connection)
         if not await self.app._await_modal(  # type: ignore[attr-defined]
             ConfirmScreen(
                 f"Disconnect {label}?\nThis deletes its saved login from your "
@@ -265,6 +304,48 @@ def _describe(connection: ModelRouteCandidate) -> tuple[str, str, str]:
         provider,
         safe_display(name, fallback="model", maximum=96),
         dict(PROVIDERS).get(provider, provider),
+    )
+
+
+async def _accepted_levels(
+    controller: Any, connection: ModelRouteCandidate
+) -> tuple[str, ...]:
+    """The levels one saved model accepts, narrowed by its provider's catalog."""
+
+    provider, _separator, model = connection.provider_id.partition(":")
+    levels = reasoning_efforts(provider, model)
+    definition = provider_definition(provider)
+    if levels and definition is not None and definition.model_discovery is not None:
+        try:
+            rows = await controller.discover_models(
+                provider=provider, base_url=connection.base_url
+            )
+        except Exception:
+            return levels  # Offer them all; the provider decides.
+        for row in rows:
+            if row.model_id == model and row.reasoning_efforts is not None:
+                return tuple(row.reasoning_efforts)
+    return levels
+
+
+def _reasoning_options(
+    levels: tuple[str, ...], current: str | None = None
+) -> tuple[PickerOption, ...]:
+    options = (("default", "Provider default"), *((level, level) for level in levels))
+    return tuple(
+        PickerOption(
+            identity,
+            label,
+            " · ".join(
+                part
+                for part in (
+                    "The provider chooses" if identity == "default" else "",
+                    "current" if identity == current else "",
+                )
+                if part
+            ),
+        )
+        for identity, label in options
     )
 
 
@@ -888,12 +969,7 @@ class ModelSetupScreen(Screen[bool]):
             effort = await self.app._await_modal(  # type: ignore[attr-defined]
                 SelectionScreen(
                     title="Select a reasoning level",
-                    options=(
-                        PickerOption(
-                            "default", "Provider default", "The provider chooses"
-                        ),
-                        *(PickerOption(level, level) for level in levels),
-                    ),
+                    options=_reasoning_options(levels),
                 )
             )
             if effort is not None and effort[0] in levels:

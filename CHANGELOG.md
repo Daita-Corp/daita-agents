@@ -8,12 +8,14 @@ upgraded home; it says the home is newer and leaves it unchanged.
 
 - **Connect a model provider once, then switch in one step.** `/model` opens on the
   models you have used, with the one in use marked: press Enter to switch, `d` to
-  disconnect. Each entry keeps its model, limits, thinking level and login, so going
+  disconnect. Each entry keeps its model, limits, reasoning level and login, so going
   back needs no key; before, switching provider deleted the previous key. Every switch
   is still checked first, and a rejected key asks for a new one while the current model
-  stays. There is one login per provider, and a new key replaces the old one. A saved
-  key goes only to the address it was entered for. In Python, `Agent.configure_model`
-  without a key uses the saved login and without a model returns to the last one used;
+  stays. The list and the status line show the reasoning level, and `r` in the list
+  changes it. There is one login per provider, and a new key replaces the old one. A
+  saved key goes only to the address it was entered for. In Python,
+  `Agent.configure_model` without a key uses the saved login and without a model
+  returns to the last one used, at another reasoning level if you give one;
   `Agent.list_model_connections` and `Agent.disconnect_model` are new. Deleting an
   agent deletes all its saved keys. After the upgrade your current model is the first
   entry; enter each other provider's key once more.

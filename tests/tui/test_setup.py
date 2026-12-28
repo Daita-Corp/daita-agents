@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +25,7 @@ from daita.security import EmptySecretProvider
 from daita.sources.models import SourceHealth
 from daita.sources.registry import SourceTestResult
 from daita.tui.screens.chat import welcome_text
+from daita.tui.screens.onboarding import _accepted_levels
 from tests.support.host import StartHost, host_workspace, remote_agent, short_root
 from tests.support.mcp import MemoryKeychain, conformance_identities, mock_transport
 from tests.tui._support import (
@@ -751,6 +753,62 @@ async def test_model_list_switches_in_one_step_and_disconnects():
         assert await asyncio.wait_for(choosing, 5) is True
         app.exit(0)
     assert agent.configured == [{"provider": "ollama"}]
+
+
+@pytest.mark.tui_driven
+async def test_model_list_shows_and_changes_the_reasoning_level():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    agent = _ConnectedAgent(
+        replace(_connection("anthropic:claude-test", "a"), reasoning_effort="high"),
+        _connection("ollama:local"),
+    )
+    app.controller.agent = agent  # type: ignore[assignment]
+    assert "high" in app.controller.model_label()
+    async with app.run_test(size=(90, 30)) as pilot:
+        choosing = asyncio.create_task(app._choose_model())
+        await settle_until(
+            pilot, lambda: isinstance(app.screen, ModelConnectionsScreen)
+        )
+        screen = app.screen
+        await pilot.pause()
+        listing = screen.query_one("#model-connections", OptionList)
+        assert "high" in str(listing.get_option_at_index(0).prompt)
+
+        # A model without levels says so and changes nothing.
+        await pilot.press("down", "r")
+        await settle_until(
+            pilot, lambda: bool(str(screen.query_one("#onboard-error", Label).render()))
+        )
+        assert app.screen is screen
+
+        await pilot.press("up", "r")
+        await settle_until(pilot, lambda: isinstance(app.screen, SelectionScreen))
+        await pilot.press(*"medium", "enter")
+        assert await asyncio.wait_for(choosing, 5) is True
+        app.exit(0)
+    assert agent.configured == [{"provider": "anthropic", "reasoning_effort": "medium"}]
+
+
+@pytest.mark.parametrize("catalog_answers", (True, False))
+async def test_a_catalog_narrows_the_offered_levels_when_it_answers(catalog_answers):
+    class Catalog:
+        async def discover_models(self, **_: Any) -> tuple[DiscoveredModel, ...]:
+            if not catalog_answers:
+                raise ValueError("the catalog is unreachable")
+            return (
+                DiscoveredModel(
+                    model_id="vendor/model",
+                    name="Model",
+                    vendor="Vendor",
+                    reasoning_efforts=("low", "high"),
+                ),
+            )
+
+    levels = await _accepted_levels(
+        Catalog(), _connection("openrouter:vendor/model", "a")
+    )
+    assert {"low", "high"} <= set(levels)
+    assert ("medium" in levels) is not catalog_answers
 
 
 @pytest.mark.tui_driven
