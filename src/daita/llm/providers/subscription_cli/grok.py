@@ -57,9 +57,7 @@ _GROK_REQUIRED_HELP_TOKENS = frozenset(
         "--max-turns",
         "--model",
         "--json-schema",
-        "--no-auto-update",
         "--no-alt-screen",
-        "--no-memory",
         "--no-plan",
         "--no-subagents",
         "--output-format",
@@ -71,6 +69,16 @@ _GROK_REQUIRED_HELP_TOKENS = frozenset(
         "--verbatim",
         "inspect",
     }
+)
+
+
+# Grok hides some options from its help but still rejects unknown ones, so its
+# parser proves these: `--help` after them exits nonzero unless all are accepted.
+_GROK_PROBED_OPTIONS = (
+    "--output-format",
+    "streaming-json",
+    "--no-memory",
+    "--no-auto-update",
 )
 
 
@@ -515,7 +523,7 @@ class GrokBuildSubscriptionProvider:
             help_result = await attempt.run_native(
                 self._runner(
                     _Command(
-                        arguments=(self._executable, "--help"),
+                        arguments=(self._executable, *_GROK_PROBED_OPTIONS, "--help"),
                         stdin=b"",
                         cwd=cwd,
                         environment=environment,
@@ -536,11 +544,9 @@ class GrokBuildSubscriptionProvider:
                     provider_id=self.provider_id,
                 )
             help_text = help_result.stdout.decode("utf-8")
-            if (
-                _has_forbidden_control(help_text)
-                or "streaming-json" not in help_text.split()
-                or not _GROK_REQUIRED_HELP_TOKENS.issubset(help_text.split())
-            ):
+            if _has_forbidden_control(
+                help_text
+            ) or not _GROK_REQUIRED_HELP_TOKENS.issubset(help_text.split()):
                 raise ModelProviderError(
                     ProviderErrorCode.CONFIGURATION_ERROR,
                     "Grok Build is incompatible; update Grok Build and run grok login",

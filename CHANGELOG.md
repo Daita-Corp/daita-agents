@@ -117,6 +117,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **The agent knows how you approved a write or action.** Its result now says whether
   you approved it at the time or in advance. Before, a job could report that it was
   unable to confirm your approval of something you had just approved on a card.
+- **Grok Build 1.0.5 is no longer refused as incompatible.** Its help stopped listing
+  two options it still accepts, and Daita read that as missing. Daita now asks the
+  client itself, and still sends nothing if an option it needs is gone. A
+  `~/.grok/config.toml` with any setting in it is still refused.
 
 ## 1.3.11 (2026-12-21)
 

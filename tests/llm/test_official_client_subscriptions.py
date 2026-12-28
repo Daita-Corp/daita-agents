@@ -247,10 +247,7 @@ async def test_grok_build_uses_prompt_file_oauth_and_no_native_capabilities(
     assert response.usage.cache_write_tokens == 2
     assert response.usage.cost_estimate.status is CostEstimateStatus.UNAVAILABLE
     assert response.usage.cost_estimate.code == "subscription_billing"
-    assert [item.arguments[1:] for item in commands[:2]] == [
-        ("--help",),
-        ("inspect", "--json"),
-    ]
+    assert [item.arguments[-1] for item in commands[:2]] == ["--help", "--json"]
     command = commands[2]
     assert command.stdin == b""
     assert prompt_mode == 0o600
@@ -352,10 +349,7 @@ async def test_grok_rejects_unsafe_configuration_before_inference(
         await provider.generate(_request())
 
     assert caught.value.code is ProviderErrorCode.CONFIGURATION_ERROR
-    assert [item.arguments[1:] for item in commands] == [
-        ("--help",),
-        ("inspect", "--json"),
-    ]
+    assert [item.arguments[-1] for item in commands] == ["--help", "--json"]
 
 
 async def test_grok_rechecks_configuration_before_every_inference():
@@ -617,6 +611,41 @@ async def test_missing_and_incompatible_clients_are_actionable():
             await client.generate(_request())
         assert caught.value.code is ProviderErrorCode.CONFIGURATION_ERROR
         assert "update" in str(caught.value).casefold()
+
+
+@pytest.mark.parametrize(
+    "missing",
+    (None, "--no-memory", "--no-auto-update", "streaming-json", "--no-subagents"),
+)
+async def test_grok_needs_every_option_even_those_its_help_hides(missing):
+    listed = subscription_grok._GROK_REQUIRED_HELP_TOKENS - {
+        "--no-memory",
+        "--no-auto-update",
+        missing,
+    }
+    prompts = 0
+
+    async def run(command):
+        nonlocal prompts
+        if missing in command.arguments:
+            return subscription_process._CompletedCommand(2, b"", b"unexpected")
+        if command.arguments[-1] == "--help":
+            help_text = " ".join((*sorted(listed), "- streaming-json: NDJSON"))
+            return subscription_process._CompletedCommand(0, help_text.encode(), b"")
+        if (setup := _grok_setup_result(command)) is not None:
+            return setup
+        prompts += 1
+        return subscription_process._CompletedCommand(0, _grok_output(), b"")
+
+    provider = GrokBuildSubscriptionProvider("grok-4.5", runner=run)
+    if missing is None:
+        await provider.generate(_request())
+        assert prompts == 1
+        return
+    with pytest.raises(ModelProviderError) as caught:
+        await provider.generate(_request())
+    assert caught.value.code is ProviderErrorCode.CONFIGURATION_ERROR
+    assert prompts == 0
 
 
 async def test_grok_subscription_total_attempt_timeout_is_normalized():

@@ -86,11 +86,12 @@ built-in Grok models it has explicitly reviewed, which may differ from the
 provider's newest model. Choose from the models Daita displays instead of
 entering a custom provider or model.
 
-Before each use, Daita checks the installed client's headless controls and the
-configuration reported by `grok inspect`. Active custom providers, API-key
-authentication, instructions, permissions, hooks, plugins, marketplaces, MCP
-servers, or other extensions cause validation to fail because Daita cannot
-guarantee its model-only boundary in their presence.
+Before sending a prompt, Daita checks that the installed client has every headless
+control it relies on, including those `grok --help` no longer lists, and reads the
+configuration reported by `grok inspect`. A missing control stops the run. Active
+custom providers, API-key authentication, instructions, permissions, hooks,
+plugins, marketplaces, MCP servers, or other extensions cause validation to fail
+because Daita cannot guarantee its model-only boundary in their presence.
 
 Daita does not copy Grok's saved credential. The Grok client continues to own
 its login and normal credential refresh. Grok Build currently has no control
@@ -173,7 +174,8 @@ Run `grok inspect` to review the configuration Grok discovers. Remove or disable
 custom providers, API keys, instructions, permissions, hooks, plugins,
 marketplaces, MCP servers, skills, and other active configuration layers, then
 run `grok login` and retry. Daita rejects these layers instead of attempting to
-reinterpret their precedence.
+reinterpret their precedence. That includes any setting in `~/.grok/config.toml`,
+even a harmless one: `grok inspect` reports that the file has settings, not which.
 
 ## Request lifetime
 
