@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from decimal import Decimal
@@ -454,6 +454,50 @@ def _owned_source_credential_references(
     return tuple(references)
 
 
+def _owned_model_credential_references(
+    agent_id: str, document: object | None
+) -> dict[str, SecretReference]:
+    """Every model key this agent created that its saved settings refer to.
+
+    Reads the raw document, so entries this release cannot use still count.
+    """
+
+    if document is None:
+        return {}
+    route = document.get("model_route") if isinstance(document, dict) else None
+    candidates = route.get("candidates") if isinstance(route, dict) else None
+    if not isinstance(document, dict) or not isinstance(candidates, list):
+        raise AgentHomeError(
+            "model configuration is invalid; the agent home was preserved"
+        )
+    references: dict[str, SecretReference] = {}
+    for candidate in (*candidates, *_saved_connections(document)):
+        if not isinstance(candidate, dict):
+            raise AgentHomeError(
+                "model configuration is invalid; the agent home was preserved"
+            )
+        provider_id = candidate.get("provider_id")
+        reference_value = candidate.get("secret_reference")
+        if not isinstance(provider_id, str) or (
+            reference_value is not None and not isinstance(reference_value, str)
+        ):
+            raise AgentHomeError(
+                "model configuration is invalid; the agent home was preserved"
+            )
+        provider, separator, _model = provider_id.partition(":")
+        if not separator or reference_value is None:
+            continue
+        try:
+            reference = SecretReference.parse(reference_value)
+        except ValueError:
+            continue
+        if _credential_reference_is_owned(
+            reference, agent_id=agent_id, provider=provider
+        ):
+            references[reference.to_uri()] = reference
+    return references
+
+
 def _owned_agent_credential_references(
     agent_id: str,
     *,
@@ -462,44 +506,7 @@ def _owned_agent_credential_references(
     source_types: SourceTypeRegistry,
     mcp_reference_values: tuple[str, ...] = (),
 ) -> tuple[SecretReference, ...]:
-    references: dict[str, SecretReference] = {}
-    if model_document is not None:
-        if not isinstance(model_document, dict):
-            raise AgentHomeError(
-                "model configuration is invalid; the agent home was preserved"
-            )
-        route = model_document.get("model_route")
-        candidates = route.get("candidates") if isinstance(route, dict) else None
-        if not isinstance(candidates, list):
-            raise AgentHomeError(
-                "model configuration is invalid; the agent home was preserved"
-            )
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
-                raise AgentHomeError(
-                    "model configuration is invalid; the agent home was preserved"
-                )
-            provider_id = candidate.get("provider_id")
-            reference_value = candidate.get("secret_reference")
-            if not isinstance(provider_id, str) or (
-                reference_value is not None and not isinstance(reference_value, str)
-            ):
-                raise AgentHomeError(
-                    "model configuration is invalid; the agent home was preserved"
-                )
-            provider, separator, _model = provider_id.partition(":")
-            if not separator or reference_value is None:
-                continue
-            try:
-                reference = SecretReference.parse(reference_value)
-            except ValueError:
-                continue
-            if _credential_reference_is_owned(
-                reference,
-                agent_id=agent_id,
-                provider=provider,
-            ):
-                references[reference.to_uri()] = reference
+    references = _owned_model_credential_references(agent_id, model_document)
     for adapter_id, configuration in source_configurations:
         for reference in _owned_source_credential_references(
             adapter_id,
@@ -656,16 +663,55 @@ async def _require_validated_model_provider(
         raise ValueError("model validation did not prove native tool-call support")
 
 
-def _keychain_references(
-    config: AgentConfig | None,
-) -> tuple[tuple[str, SecretReference], ...]:
-    if config is None or config.model_route is None:
-        return ()
-    return tuple(
-        (candidate.provider_id.partition(":")[0], reference)
-        for candidate in config.model_route.candidates
-        if (reference := candidate.secret_reference) is not None
-        and reference.scheme == "keychain"
+def _saved_connections(document: object | None) -> list[dict[str, object]]:
+    """The raw saved connections, one per provider.
+
+    They stay raw so an entry this release cannot use is kept with its key.
+    """
+
+    if document is None:
+        return []
+    # A home not upgraded yet can still be deleted, and has no list.
+    entries = document.get("connections", []) if isinstance(document, dict) else None
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("provider_id"), str)
+        for entry in entries
+    ):
+        raise AgentHomeError(
+            "model configuration is invalid; the agent home was preserved"
+        )
+    return entries
+
+
+def _connection_provider(entry: Mapping[str, object]) -> str:
+    return str(entry["provider_id"]).partition(":")[0]
+
+
+def _usable_connections(
+    entries: list[dict[str, object]], *, agent_id: str
+) -> tuple[ModelRouteCandidate, ...]:
+    """Saved connections this release and this agent can use."""
+
+    usable: list[ModelRouteCandidate] = []
+    for entry in entries:
+        try:
+            usable.append(_decode_model_candidate(entry, agent_id=agent_id))
+        except (AgentModelConfigurationError, TypeError, ValueError):
+            continue  # Not offered; the working model must not depend on it.
+    return tuple(usable)
+
+
+def _connection_for(
+    connections: tuple[ModelRouteCandidate, ...], provider: str
+) -> ModelRouteCandidate | None:
+    provider = provider.strip().lower()
+    return next(
+        (
+            item
+            for item in connections
+            if item.provider_id.partition(":")[0] == provider
+        ),
+        None,
     )
 
 
@@ -723,14 +769,12 @@ def _read_model_configuration(home: Path, agent_id: str) -> AgentConfig | None:
         ) from None
 
 
-def _write_model_configuration(home: Path, config: AgentConfig) -> None:
-    if not isinstance(config, AgentConfig) or config.model_route is None:
-        raise ValueError("persisted model configuration requires a model route")
+def _write_model_configuration(home: Path, document: Mapping[str, object]) -> None:
     path = home / _MODEL_CONFIG_NAME
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise AgentHomeError("model configuration path is invalid")
     data = json.dumps(
-        _encode_agent_config(config),
+        document,
         ensure_ascii=True,
         separators=(",", ":"),
         sort_keys=True,
@@ -775,10 +819,24 @@ def _decode_call_policy(value: object) -> ModelCallPolicy:
     return ModelCallPolicy(**cast(Mapping[str, float], values))
 
 
-def _encode_agent_config(config: AgentConfig) -> dict[str, object]:
+def _encode_agent_config(
+    config: AgentConfig, other_connections: Iterable[Mapping[str, object]] = ()
+) -> dict[str, object]:
+    """Encode the settings, saving the model in use as the latest connection."""
+
     route = config.model_route
-    assert route is not None
+    if route is None:
+        raise ValueError("persisted model configuration requires a model route")
+    current = _encode_model_candidate(route.candidates[0])
     return {
+        "connections": [
+            current,
+            *(
+                entry
+                for entry in other_connections
+                if _connection_provider(entry) != _connection_provider(current)
+            ),
+        ],
         "model_call_policy": _encode_call_policy(config.model_call_policy),
         "limits": {
             "max_estimated_cost_usd": (
@@ -792,22 +850,7 @@ def _encode_agent_config(config: AgentConfig) -> dict[str, object]:
         },
         "model_route": {
             "candidates": [
-                {
-                    "allowed_sensitivities": sorted(
-                        sensitivity.value
-                        for sensitivity in candidate.allowed_sensitivities
-                    ),
-                    "base_url": candidate.base_url,
-                    "profile_limits": _persisted_profile_limits(candidate),
-                    "provider_id": candidate.provider_id,
-                    "reasoning_effort": candidate.reasoning_effort,
-                    "secret_reference": (
-                        None
-                        if candidate.secret_reference is None
-                        else candidate.secret_reference.to_uri()
-                    ),
-                }
-                for candidate in route.candidates
+                _encode_model_candidate(candidate) for candidate in route.candidates
             ],
             "retry_policy": {
                 "max_attempts_per_candidate": route.retry_policy.max_attempts_per_candidate,
@@ -815,6 +858,23 @@ def _encode_agent_config(config: AgentConfig) -> dict[str, object]:
                 "backoff_seconds": route.retry_policy.backoff_seconds,
             },
         },
+    }
+
+
+def _encode_model_candidate(candidate: ModelRouteCandidate) -> dict[str, object]:
+    return {
+        "allowed_sensitivities": sorted(
+            sensitivity.value for sensitivity in candidate.allowed_sensitivities
+        ),
+        "base_url": candidate.base_url,
+        "profile_limits": _persisted_profile_limits(candidate),
+        "provider_id": candidate.provider_id,
+        "reasoning_effort": candidate.reasoning_effort,
+        "secret_reference": (
+            None
+            if candidate.secret_reference is None
+            else candidate.secret_reference.to_uri()
+        ),
     }
 
 
@@ -865,8 +925,125 @@ def _encode_model_profile(profile: ModelProfile) -> dict[str, object]:
     }
 
 
+def _decode_model_candidate(
+    raw_candidate: object, *, agent_id: str
+) -> ModelRouteCandidate:
+    candidate = _strict_mapping(
+        raw_candidate,
+        {
+            "allowed_sensitivities",
+            "base_url",
+            "profile_limits",
+            "provider_id",
+            "reasoning_effort",
+            "secret_reference",
+        },
+    )
+    raw_allowed = candidate["allowed_sensitivities"]
+    if not isinstance(raw_allowed, list) or not raw_allowed:
+        raise ValueError("allowed sensitivities are invalid")
+    reference_value = candidate["secret_reference"]
+    if reference_value is not None and not isinstance(reference_value, str):
+        raise TypeError("secret reference must be text or null")
+    base_url = candidate["base_url"]
+    if base_url is not None and not isinstance(base_url, str):
+        raise TypeError("base URL must be text or null")
+    provider_id = candidate["provider_id"]
+    if not isinstance(provider_id, str):
+        raise TypeError("provider ID must be text")
+    reasoning_effort = candidate["reasoning_effort"]
+    if reasoning_effort is not None and not isinstance(reasoning_effort, str):
+        raise TypeError("reasoning effort must be text or null")
+    provider_name, separator, model_name = provider_id.partition(":")
+    if not separator:
+        raise ValueError("provider ID is incomplete")
+    _, _, admitted_url, requires_credential = admit_model_selection(
+        provider_name,
+        model_name,
+        base_url,
+    )
+    reviewed_profile = reviewed_model_profile(provider_id)
+    limits_value = candidate["profile_limits"]
+    if limits_value is None:
+        if reviewed_profile is None:
+            raise AgentModelConfigurationError(
+                "saved model configuration must be replaced"
+            )
+        profile = reviewed_profile
+    else:
+        profile_limits = _strict_mapping(
+            limits_value,
+            {"context_window_tokens", "max_output_tokens"},
+        )
+        context_window_tokens = profile_limits["context_window_tokens"]
+        max_output_tokens = profile_limits["max_output_tokens"]
+        if (
+            not isinstance(context_window_tokens, int)
+            or isinstance(context_window_tokens, bool)
+            or not isinstance(max_output_tokens, int)
+            or isinstance(max_output_tokens, bool)
+        ):
+            raise ValueError("saved custom model limits are invalid")
+        profile = _model_profile(
+            provider_name,
+            model_name,
+            context_window_tokens=context_window_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+    reference = (
+        None if reference_value is None else SecretReference.parse(reference_value)
+    )
+    if requires_credential and (reference is None or reference.scheme != "keychain"):
+        raise ValueError("persisted provider credential reference is incomplete")
+    if requires_credential and (
+        reference is None
+        or not _credential_reference_is_owned(
+            reference,
+            agent_id=agent_id,
+            provider=provider_name,
+        )
+    ):
+        raise ValueError(
+            "persisted provider credential reference belongs to another agent"
+        )
+    definition = provider_definition(provider_name)
+    optional_credential = (
+        definition is not None and definition.profile_credential is not None
+    )
+    if (
+        not requires_credential
+        and reference is not None
+        and not (
+            optional_credential
+            and _credential_reference_is_owned(
+                reference, agent_id=agent_id, provider=provider_name
+            )
+        )
+    ):
+        raise ValueError(
+            "local or client-owned subscription configuration cannot contain "
+            "a credential"
+        )
+    allowed = tuple(ModelSensitivity(cast(str, item)) for item in raw_allowed)
+    if len(allowed) != len(set(allowed)):
+        raise ValueError("allowed sensitivities cannot repeat")
+    return ModelRouteCandidate(
+        provider_id=provider_id,
+        profile=profile,
+        base_url=admitted_url,
+        secret_reference=reference,
+        allowed_sensitivities=frozenset(allowed),
+        reasoning_effort=reasoning_effort,
+    )
+
+
 def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
-    document = _strict_mapping(value, {"limits", "model_route", "model_call_policy"})
+    document = _strict_mapping(
+        value, {"connections", "limits", "model_route", "model_call_policy"}
+    )
+    providers = [_connection_provider(item) for item in _saved_connections(value)]
+    if len(providers) != len(set(providers)):
+        raise ValueError("a provider has more than one saved connection")
     route_value = _strict_mapping(
         document["model_route"],
         {"candidates", "retry_policy"},
@@ -874,125 +1051,15 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
     raw_candidates = route_value["candidates"]
     if not isinstance(raw_candidates, list) or not 1 <= len(raw_candidates) <= 5:
         raise ValueError("model route candidates are invalid")
-    candidates: list[ModelRouteCandidate] = []
-    for raw_candidate in raw_candidates:
-        candidate = _strict_mapping(
-            raw_candidate,
-            {
-                "allowed_sensitivities",
-                "base_url",
-                "profile_limits",
-                "provider_id",
-                "reasoning_effort",
-                "secret_reference",
-            },
-        )
-        raw_allowed = candidate["allowed_sensitivities"]
-        if not isinstance(raw_allowed, list) or not raw_allowed:
-            raise ValueError("allowed sensitivities are invalid")
-        reference_value = candidate["secret_reference"]
-        if reference_value is not None and not isinstance(reference_value, str):
-            raise TypeError("secret reference must be text or null")
-        base_url = candidate["base_url"]
-        if base_url is not None and not isinstance(base_url, str):
-            raise TypeError("base URL must be text or null")
-        provider_id = candidate["provider_id"]
-        if not isinstance(provider_id, str):
-            raise TypeError("provider ID must be text")
-        reasoning_effort = candidate["reasoning_effort"]
-        if reasoning_effort is not None and not isinstance(reasoning_effort, str):
-            raise TypeError("reasoning effort must be text or null")
-        provider_name, separator, model_name = provider_id.partition(":")
-        if not separator:
-            raise ValueError("provider ID is incomplete")
-        _, _, admitted_url, requires_credential = admit_model_selection(
-            provider_name,
-            model_name,
-            base_url,
-        )
-        reviewed_profile = reviewed_model_profile(provider_id)
-        limits_value = candidate["profile_limits"]
-        if limits_value is None:
-            if reviewed_profile is None:
-                raise AgentModelConfigurationError(
-                    "saved model configuration must be replaced"
-                )
-            profile = reviewed_profile
-        else:
-            profile_limits = _strict_mapping(
-                limits_value,
-                {"context_window_tokens", "max_output_tokens"},
-            )
-            context_window_tokens = profile_limits["context_window_tokens"]
-            max_output_tokens = profile_limits["max_output_tokens"]
-            if (
-                not isinstance(context_window_tokens, int)
-                or isinstance(context_window_tokens, bool)
-                or not isinstance(max_output_tokens, int)
-                or isinstance(max_output_tokens, bool)
-            ):
-                raise ValueError("saved custom model limits are invalid")
-            profile = _model_profile(
-                provider_name,
-                model_name,
-                context_window_tokens=context_window_tokens,
-                max_output_tokens=max_output_tokens,
-            )
-        reference = (
-            None if reference_value is None else SecretReference.parse(reference_value)
-        )
-        if requires_credential and (
-            reference is None or reference.scheme != "keychain"
-        ):
-            raise ValueError("persisted provider credential reference is incomplete")
-        if requires_credential and (
-            reference is None
-            or not _credential_reference_is_owned(
-                reference,
-                agent_id=agent_id,
-                provider=provider_name,
-            )
-        ):
-            raise ValueError(
-                "persisted provider credential reference belongs to another agent"
-            )
-        definition = provider_definition(provider_name)
-        optional_credential = (
-            definition is not None and definition.profile_credential is not None
-        )
-        if (
-            not requires_credential
-            and reference is not None
-            and not (
-                optional_credential
-                and _credential_reference_is_owned(
-                    reference, agent_id=agent_id, provider=provider_name
-                )
-            )
-        ):
-            raise ValueError(
-                "local or client-owned subscription configuration cannot contain "
-                "a credential"
-            )
-        allowed = tuple(ModelSensitivity(cast(str, item)) for item in raw_allowed)
-        if len(allowed) != len(set(allowed)):
-            raise ValueError("allowed sensitivities cannot repeat")
-        candidates.append(
-            ModelRouteCandidate(
-                provider_id=provider_id,
-                profile=profile,
-                base_url=admitted_url,
-                secret_reference=reference,
-                allowed_sensitivities=frozenset(allowed),
-                reasoning_effort=reasoning_effort,
-            )
-        )
+    candidates = tuple(
+        _decode_model_candidate(item, agent_id=agent_id) for item in raw_candidates
+    )
     raw_retry = _strict_mapping(
         route_value["retry_policy"],
         {"max_attempts_per_candidate", "max_total_attempts", "backoff_seconds"},
     )
     route = ModelRoute(
-        tuple(candidates),
+        candidates,
         RetryPolicy(
             max_attempts_per_candidate=cast(
                 int, raw_retry["max_attempts_per_candidate"]

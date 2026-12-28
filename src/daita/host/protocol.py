@@ -81,6 +81,8 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "revoke_conversation_permission",
         # Model
         "configure_model",
+        "list_model_connections",
+        "disconnect_model",
         "authenticate_model_subscription",
         "discover_models",
         "model_access_warning",

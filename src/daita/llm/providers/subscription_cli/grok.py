@@ -57,9 +57,7 @@ _GROK_REQUIRED_HELP_TOKENS = frozenset(
         "--max-turns",
         "--model",
         "--json-schema",
-        "--no-auto-update",
         "--no-alt-screen",
-        "--no-memory",
         "--no-plan",
         "--no-subagents",
         "--output-format",
@@ -71,6 +69,16 @@ _GROK_REQUIRED_HELP_TOKENS = frozenset(
         "--verbatim",
         "inspect",
     }
+)
+
+
+# Grok hides some options from its help but still rejects unknown ones, so its
+# parser proves these: `--help` after them exits nonzero unless all are accepted.
+_GROK_PROBED_OPTIONS = (
+    "--output-format",
+    "streaming-json",
+    "--no-memory",
+    "--no-auto-update",
 )
 
 
@@ -98,15 +106,20 @@ _GROK_DENIED_TOOLS = ",".join(
 )
 
 
+_GROK_SANDBOX_PROFILE = "daita"
+
+
 def _grok_subscription_environment(
     *,
     grok_home: Path,
+    login_home: Path,
     process_home: Path,
 ) -> dict[str, str]:
     environment = _subscription_environment()
     environment.pop("CLAUDE_CODE_GIT_BASH_PATH", None)
     environment.pop("CLAUDE_CONFIG_DIR", None)
     environment["GROK_HOME"] = str(grok_home)
+    environment["GROK_AUTH_PATH"] = str(login_home / "auth.json")
     environment["HOME"] = str(process_home)
     environment["USERPROFILE"] = str(process_home)
     environment["XDG_CACHE_HOME"] = str(process_home / ".cache")
@@ -132,7 +145,7 @@ def _grok_prompt_bytes(request: ModelRequest, max_output_tokens: int) -> bytes:
     ).encode("utf-8")
 
 
-def _grok_home() -> Path:
+def _grok_login_home() -> Path:
     configured = os.environ.get("GROK_HOME")
     if configured is not None:
         if (
@@ -168,6 +181,26 @@ def _grok_home() -> Path:
                 "Grok Build login location must be absolute",
             )
         grok_home = user_home / ".grok"
+    return grok_home
+
+
+def _prepare_grok_home(cwd: Path, login_home: Path) -> Path:
+    """Create an empty settings folder: Grok writes its own settings into any it uses."""
+
+    grok_home = cwd / "grok-home"
+    grok_home.mkdir(mode=0o700)
+    _owner_only_directory(grok_home)
+    # `strict` alone cannot read a login outside GROK_HOME. This adds back that
+    # folder, and the write protection `strict` gives the hooks of its own home.
+    denied = [str(login_home / name) for name in ("hooks", "hooks-paths")]
+    profile = (
+        f"[profiles.{_GROK_SANDBOX_PROFILE}]\n"
+        'extends = "strict"\n'
+        "restrict_network = true\n"
+        f"read_write = {json.dumps([str(login_home)], ensure_ascii=False)}\n"
+        f"deny = {json.dumps(denied, ensure_ascii=False)}\n"
+    )
+    _write_owner_only(grok_home / "sandbox.toml", profile.encode("utf-8"))
     return grok_home
 
 
@@ -409,13 +442,16 @@ class GrokBuildSubscriptionProvider:
         prompt = _grok_prompt_bytes(request, self.max_output_tokens)
         schema = canonical_json(_response_envelope_schema(request))
         with tempfile.TemporaryDirectory(prefix="daita-grok-") as temporary:
-            cwd = Path(temporary)
+            # Grok refuses to start its sandbox on a settings path with a symlink.
+            cwd = Path(temporary).resolve()
             _owner_only_directory(cwd)
             prompt_path = cwd / "request.txt"
             _write_owner_only(prompt_path, prompt)
             process_home = _prepare_grok_process_home(cwd)
+            login_home = _grok_login_home().resolve()
             environment = _grok_subscription_environment(
-                grok_home=_grok_home(),
+                grok_home=_prepare_grok_home(cwd, login_home),
+                login_home=login_home,
                 process_home=process_home,
             )
             try:
@@ -475,7 +511,7 @@ class GrokBuildSubscriptionProvider:
                                 "--deny",
                                 "MCPTool",
                                 "--sandbox",
-                                "strict",
+                                _GROK_SANDBOX_PROFILE,
                                 "--no-plan",
                                 "--no-subagents",
                                 "--no-memory",
@@ -522,7 +558,7 @@ class GrokBuildSubscriptionProvider:
             help_result = await attempt.run_native(
                 self._runner(
                     _Command(
-                        arguments=(self._executable, "--help"),
+                        arguments=(self._executable, *_GROK_PROBED_OPTIONS, "--help"),
                         stdin=b"",
                         cwd=cwd,
                         environment=environment,
@@ -546,10 +582,8 @@ class GrokBuildSubscriptionProvider:
             required = _GROK_REQUIRED_HELP_TOKENS
             if self._reasoning_effort is not None:
                 required = required | {"--reasoning-effort"}
-            if (
-                _has_forbidden_control(help_text)
-                or "streaming-json" not in help_text.split()
-                or not required.issubset(help_text.split())
+            if _has_forbidden_control(help_text) or not required.issubset(
+                help_text.split()
             ):
                 raise ModelProviderError(
                     ProviderErrorCode.CONFIGURATION_ERROR,

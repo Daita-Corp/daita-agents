@@ -32,22 +32,25 @@ The agent configuration stores only a reference to that keychain entry. Daita
 does not read or modify `~/.codex`, and it refreshes its own saved connection
 when necessary.
 
-To change models on the same Codex subscription, open model setup, choose the
-new model, and select **Validate and save**. Daita reuses the saved login and
-refreshes its token if needed; you do not need another browser sign-in.
+The login stays saved when you switch to another provider. To come back, open
+`/model` and choose it from the list. To use another model on the same
+subscription, press Enter on it while it is in use, or choose **Connect another
+provider** and then **Codex subscription**; pick the model and select **Validate and
+save**. Daita reuses the saved login and refreshes its token if needed; you do not
+need another browser sign-in. Press `d` in `/model` to disconnect it, which deletes
+the login from your keychain.
 Use **Reconnect / change account** to sign in again explicitly. The replacement
 is saved only after validation succeeds. A failed model change keeps the previous
 configuration and saved login; a token refreshed during validation remains saved.
 Model changes also check the schemas of attached MCP tools before saving. If the
 selected provider cannot represent those tools, choose a compatible model or
 review their access in `/mcp`. An incompatible saved route opens model setup for
-recovery without discarding the agent's data or MCP bindings.
+recovery without discarding the agent's data, saved logins or MCP bindings.
 
 Typed callers can likewise omit `subscription_credential` from
-`Agent.configure_model` when the current primary route already uses the same
-subscription provider and endpoint. A new credential explicitly replaces that
-connection. This does not reuse credentials across providers or add saved-account
-discovery.
+`Agent.configure_model` whenever the agent has a saved login for that subscription,
+and omit `model` too to return to the model last used with it. A new credential
+replaces the saved one. Logins are never shared across providers or agents.
 
 ## Configure Claude Code
 
@@ -86,17 +89,22 @@ built-in Grok models it has explicitly reviewed, which may differ from the
 provider's newest model. Choose from the models Daita displays instead of
 entering a custom provider or model.
 
-Before each use, Daita checks the installed client's headless controls and the
-configuration reported by `grok inspect`. Active custom providers, API-key
-authentication, instructions, permissions, hooks, plugins, marketplaces, MCP
-servers, or other extensions cause validation to fail because Daita cannot
-guarantee its model-only boundary in their presence.
+Daita uses only the login from your Grok folder (`~/.grok`, or `GROK_HOME`). Each
+request gets its own empty settings folder, so your Grok settings neither affect
+Daita nor get changed by it.
+
+Before sending a prompt, Daita checks that the installed client has every headless
+control it relies on, including those `grok --help` no longer lists, and reads the
+configuration reported by `grok inspect`. A missing control stops the run. Active
+custom providers, API-key authentication, instructions, permissions, hooks,
+plugins, marketplaces, MCP servers, or other extensions, such as those set for the
+whole computer, cause validation to fail because Daita cannot guarantee its
+model-only boundary in their presence.
 
 Daita does not copy Grok's saved credential. The Grok client continues to own
-its login and normal credential refresh. Grok Build currently has no control
-that guarantees headless sessions are not persisted, so the client may retain
-the bounded request and response in its own session or log files. Daita does
-not import those records into the agent home.
+its login and normal credential refresh. The client may write the bounded request
+and response to its own session or log files. Those are in the request's own
+folder, which Daita deletes when the request ends.
 
 ## Reasoning level
 
@@ -183,11 +191,10 @@ subscription or API-backed provider.
 
 ### Grok configuration could not be isolated
 
-Run `grok inspect` to review the configuration Grok discovers. Remove or disable
-custom providers, API keys, instructions, permissions, hooks, plugins,
-marketplaces, MCP servers, skills, and other active configuration layers, then
-run `grok login` and retry. Daita rejects these layers instead of attempting to
-reinterpret their precedence.
+Your own `~/.grok/config.toml` is not the cause; Daita does not use it. Look for
+settings that apply to the whole computer, such as `/etc/grok` or settings your
+organization manages; `grok inspect` lists what Grok discovers. Daita rejects these
+layers instead of attempting to reinterpret their precedence.
 
 ## Request lifetime
 

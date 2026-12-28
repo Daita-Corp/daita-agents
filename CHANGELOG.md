@@ -6,6 +6,19 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **Connect a model provider once, then switch in one step.** `/model` opens on the
+  models you have used, with the one in use marked: press Enter to switch, `d` to
+  disconnect. Each entry keeps its model, limits, reasoning level and login, so going
+  back needs no key; before, switching provider deleted the previous key. Every switch
+  is still checked first, and a rejected key asks for a new one while the current model
+  stays. The list and the status line show the reasoning level, and `r` in the list
+  changes it. There is one login per provider, and a new key replaces the old one. A
+  saved key goes only to the address it was entered for. In Python,
+  `Agent.configure_model` without a key uses the saved login and without a model
+  returns to the last one used, at another reasoning level if you give one;
+  `Agent.list_model_connections` and `Agent.disconnect_model` are new. Deleting an
+  agent deletes all its saved keys. After the upgrade your current model is the first
+  entry; enter each other provider's key once more.
 - **A routine can write to tables you name without asking each time.** Say so when
   you create or change it, or pass `allow_writes`; the confirm card lists each
   table, operation and row limit. Or press `a`, **always allow**, on the routine's
@@ -121,6 +134,13 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **The agent knows how you approved a write or action.** Its result now says whether
   you approved it at the time or in advance. Before, a job could report that it was
   unable to confirm your approval of something you had just approved on a card.
+- **Grok Build 1.0.5 is no longer refused as incompatible.** Its help stopped listing
+  two options it still accepts, and Daita read that as missing. Daita now asks the
+  client itself, and still sends nothing if an option it needs is gone.
+- **Your own Grok settings no longer stop the Grok Build subscription.** Any setting in
+  `~/.grok/config.toml` was refused, even those Grok writes itself. Daita now takes only
+  your login from that folder and gives each request an empty settings folder, deleted
+  afterwards.
 
 ## 1.3.11 (2026-12-21)
 

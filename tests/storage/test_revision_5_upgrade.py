@@ -1,4 +1,4 @@
-"""Revision 5: routine skip history and the longer model call limits."""
+"""Revision 5: routine skip history, longer model call limits and saved models."""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 
 from daita.errors import StateCompatibilityError
+from daita.hosting.configuration import _credential_account
 from daita.hosting.home_upgrade import upgrade_state_directory
 from daita.llm.models import ModelCallPolicy
+from daita.security import SecretReference
 from daita.storage.home_migrations.revision_0005 import (
     _NEW_CALL_POLICY,
     _OLD_CALL_POLICY,
@@ -153,3 +155,42 @@ def test_a_damaged_saved_policy_stops_the_upgrade_without_changes(
 
     assert _contents(directory) == before
     assert not (directory / ".home-rollbacks").exists()
+
+
+def test_the_saved_route_becomes_the_first_connections(tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    _materialize(directory)
+    config = json.loads((directory / "config.json").read_text())
+    (local,) = config["model_route"]["candidates"]
+    with closing(sqlite3.connect(directory / "state.db")) as connection:
+        ((agent_id,),) = connection.execute(
+            "SELECT DISTINCT agent_id FROM scheduled_routines"
+        ).fetchall()
+    keyed = local | {
+        "provider_id": "openai:test-model",
+        "secret_reference": SecretReference.keychain(
+            _credential_account(agent_id, "openai", "saved")
+        ).to_uri(),
+    }
+    config["model_route"]["candidates"] = [
+        keyed,
+        keyed | {"provider_id": "openai:fallback"},
+        local,
+    ]
+    (directory / "config.json").write_text(json.dumps(config))
+
+    upgrade_state_directory(directory)
+
+    upgraded = json.loads((directory / "config.json").read_text())
+    # The model in use comes first, with one connection per provider.
+    assert upgraded["connections"] == [keyed, local]
+    assert upgraded["model_route"] == config["model_route"]
+
+
+def test_a_home_without_model_settings_still_upgrades(tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    _materialize(directory)
+    (directory / "config.json").unlink()
+
+    assert upgrade_state_directory(directory).target_revision == 5
+    assert not (directory / "config.json").exists()

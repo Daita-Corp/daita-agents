@@ -63,7 +63,7 @@ from ..hosting.home_upgrade import AgentHomeStatus
 from ..jobs.models import Job, JobState
 from ..llm.discovery import DiscoveredModel
 from ..llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
-from ..llm.routing import ModelRoute
+from ..llm.routing import ModelRoute, ModelRouteCandidate
 from ..llm.subscription_auth import CodexDevicePrompt
 from ..loop.models import ConversationRun, LoopExit, Transcript
 from ..observation import AgentObserver
@@ -564,11 +564,20 @@ class RemoteAgent:
         claim = _Claim(InteractionKind.MODEL_LOGIN, show, on_progress)
         return typing.cast(str, decode(await self._claimed(claim, login), str))
 
+    async def list_model_connections(self) -> tuple[ModelRouteCandidate, ...]:
+        return typing.cast(
+            "tuple[ModelRouteCandidate, ...]",
+            await self._call("list_model_connections", locals()),
+        )
+
+    async def disconnect_model(self, *, provider: str) -> None:
+        await self._call("disconnect_model", locals())
+
     async def configure_model(
         self,
         *,
         provider: str,
-        model: str,
+        model: str | None = None,
         api_key: str | None = None,
         subscription_credential: str | None = None,
         base_url: str | None = None,
