@@ -104,6 +104,7 @@ class ClaudeCodeSubscriptionProvider:
         model: str,
         *,
         max_output_tokens: int = 1_024,
+        reasoning_effort: str | None = None,
         executable: str = "claude",
         runner: _CommandRunner = _run_command,
         id_factory: Callable[[str], str] = _new_id,
@@ -117,6 +118,7 @@ class ClaudeCodeSubscriptionProvider:
         )
         self.model = model.strip()
         self.max_output_tokens = max_output_tokens
+        self._reasoning_effort = reasoning_effort
         self._executable = executable
         self._runner = runner
         self._id_factory = id_factory
@@ -197,6 +199,11 @@ class ClaudeCodeSubscriptionProvider:
             _CONTROL_PROMPT + _NO_NATIVE_TOOLS,
             "--model",
             self.model,
+            *(
+                ()
+                if self._reasoning_effort is None
+                else ("--effort", self._reasoning_effort)
+            ),
         )
         try:
             attempt.dispatch()

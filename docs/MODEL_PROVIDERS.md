@@ -114,7 +114,8 @@ both is in [Ollama](OLLAMA.md).
 A provider that accepts a reasoning level lists its native values in
 `ProviderDefinition.reasoning_efforts`. A reviewed model that accepts fewer gets
 its own list in `model_reasoning_efforts`; check each against the live API before
-listing it. The provider's constructor takes
+listing it. Claude Code ignores a level its model cannot take, so for that client use
+its documentation: a successful call proves nothing. The provider's constructor takes
 `reasoning_effort: str | None`. The adapter keeps that value for its lifetime and
 adds it to every generation and input-count request; with `None` it sends nothing.
 Do not read the level from `ModelRequest`, which would let it change in the

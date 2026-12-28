@@ -114,6 +114,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A chat ends its answer once it has started a job.** It could keep checking on the
   job until its step limit, which kept the chat busy and gave you the result twice.
   The agent is now told to leave the job running; the result arrives by itself.
+- **Codex, Claude Code and Grok Build subscriptions take a reasoning level.** `/model`
+  now asks for one after the model, as it does with an API key, and
+  `Agent.configure_model(..., reasoning_effort="high")` accepts it. Saved models keep
+  the provider's default until you choose a level.
 - **The agent knows how you approved a write or action.** Its result now says whether
   you approved it at the time or in advance. Before, a job could report that it was
   unable to confirm your approval of something you had just approved on a card.
