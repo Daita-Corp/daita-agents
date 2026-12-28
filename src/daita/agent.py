@@ -364,6 +364,12 @@ class Agent:
     def model_route(self) -> ModelRoute | None:
         return self._embedded.model_route
 
+    @property
+    def model_reopen_required(self) -> bool:
+        """Whether a model change waits until this agent is closed and reopened."""
+
+        return self._embedded.model_reopen_required
+
     def model_requires_explicit_limits(self, *, provider: str, model: str) -> bool:
         """Return whether onboarding must collect hard token limits."""
 
@@ -441,7 +447,11 @@ class Agent:
         reasoning_effort: str | None = None,
         profile: str | None = None,
     ) -> ModelRoute:
-        """Validate and persist one model route for the next open.
+        """Validate and persist one model route, and use it from the next run on.
+
+        Runs in progress finish on the model they started with. An agent opened
+        without a model, or with its own ``AgentConfig`` or model, uses the new
+        route only after it is closed and reopened.
 
         Omit the API key or subscription_credential to reuse the provider's saved
         login, at the address it was saved for; supply one to replace it. Omit

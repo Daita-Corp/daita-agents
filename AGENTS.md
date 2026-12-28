@@ -629,6 +629,7 @@ what protects the user in its place.
 | `src/daita/hosting/embedded.py` | composition and agent-home admission |
 | `src/daita/hosting/agent_home.py` | agent-home directories and the writer lock |
 | `src/daita/hosting/execution_governor.py` | execution admission and resource permits |
+| `src/daita/hosting/session_models.py` | the agent's model and the model each run started with |
 | `src/daita/host/server.py` | the host process: singleton lock, socket, app, graceful shutdown |
 | `src/daita/host/registry.py` | opens and closes agents inside the host, idle policy |
 | `src/daita/host/runs.py` | run submission, cancellation and completion |

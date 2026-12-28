@@ -27,6 +27,7 @@ from daita.capabilities import (
 )
 from daita.capability_runtime import CapabilityRuntime, SideEffectPlan
 from daita.distribution import DistributionOwner, OutcomeState
+from daita.hosting.session_models import SessionModel, SessionModels
 from daita.identity import AgentIdentity
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.models import (
@@ -446,7 +447,7 @@ async def _assignment(
         machine_scope=machine_scope_builder(
             agent_id="agent-effect", registry=registry, contracts=read_contracts
         ),
-        model_routes=(model.provider_id,),
+        models=SessionModels(SessionModel(route_ids=(model.provider_id,))),
         per_run_max_tokens=limits.max_total_tokens,
         per_run_max_cost_usd=limits.max_estimated_cost_usd,
         clock=clock,

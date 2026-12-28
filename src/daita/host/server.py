@@ -197,7 +197,7 @@ class Host:
 
     async def maintain(self) -> None:
         """Every sweep: reopen agents whose background work stopped or whose saved
-        changes waited, close idle ones, notify new work, exit when idle (§10.7)."""
+        model waited, close idle ones, notify new work, exit when idle (§10.7)."""
 
         empty_since: float | None = None
         while True:

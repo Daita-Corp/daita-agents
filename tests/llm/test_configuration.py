@@ -16,7 +16,11 @@ from google import genai
 import daita.hosting.embedded as embedded
 from daita import Agent, AgentConfig, LoopLimits, MCPToolSelection
 from daita.adapters.mcp import MCPAdmissionError, SDKMCPClientFactory
-from daita.agent import AgentModelConfigurationError, HostActiveError
+from daita.agent import (
+    AgentModelConfigurationError,
+    AgentNotConfiguredError,
+    HostActiveError,
+)
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
 from daita.llm.factory import create_model_route_provider
 from daita.llm.models import (
@@ -1391,7 +1395,7 @@ async def test_disconnect_removes_one_connection_and_its_key(tmp_path):
         await agent.close()
 
 
-async def test_the_route_an_open_agent_still_runs_on_cannot_be_disconnected(tmp_path):
+async def test_only_the_model_in_use_cannot_be_disconnected(tmp_path):
     await _create_unconfigured(tmp_path)
     keychain = _FakeKeychain()
     await _configure(tmp_path, keychain, _provider("openai:test-model"))
@@ -1410,12 +1414,12 @@ async def test_the_route_an_open_agent_still_runs_on_cannot_be_disconnected(tmp_
             context_window_tokens=8_192,
             max_output_tokens=1_024,
         )
-        for provider in ("openai", "anthropic"):
-            with pytest.raises(ValueError):
-                await agent.disconnect_model(provider=provider)
+        with pytest.raises(ValueError):
+            await agent.disconnect_model(provider="anthropic")
+        await agent.disconnect_model(provider="openai")
     finally:
         await agent.close()
-    assert len(keychain.values) == 2
+    assert list(keychain.values.values()) == ["anthropic-secret"]
 
 
 async def test_an_unusable_saved_connection_is_kept_without_blocking_the_agent(
@@ -1481,7 +1485,9 @@ async def test_replacing_an_unreadable_current_model_keeps_the_other_logins(tmp_
     assert len(await _connections(tmp_path, keychain)) == 2
 
 
-async def test_same_instance_run_after_configuration_requires_reopen(tmp_path):
+async def test_an_agent_with_its_own_configuration_reopens_to_use_a_saved_model(
+    tmp_path,
+):
     await _create_unconfigured(tmp_path)
     keychain = _FakeKeychain()
     await _configure(
@@ -1493,6 +1499,7 @@ async def test_same_instance_run_after_configuration_requires_reopen(tmp_path):
     agent = await Agent.open(
         "atlas",
         root=tmp_path,
+        config=AgentConfig(),
         keychain=keychain,
         model_validator=_provider("anthropic:new-model"),
         workspace=workspace_for(tmp_path),
@@ -1505,7 +1512,8 @@ async def test_same_instance_run_after_configuration_requires_reopen(tmp_path):
             context_window_tokens=32_000,
             max_output_tokens=2_000,
         )
-        with pytest.raises(Exception, match="close and reopen required"):
+        assert agent.model_reopen_required
+        with pytest.raises(AgentNotConfiguredError):
             await agent.run("Do not use the stale provider")
     finally:
         await agent.close()

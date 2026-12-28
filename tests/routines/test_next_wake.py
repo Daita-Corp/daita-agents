@@ -11,6 +11,7 @@ from daita import Agent, IntervalSchedule, RoutineIntent, SQLiteSource
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capability_runtime import CapabilityRuntime
 from daita.distribution import DistributionOwner
+from daita.hosting.session_models import SessionModel, SessionModels
 from daita.loop.models import LoopExit, RunInput
 from daita.routines.models import RoutineOccurrence, RoutineState
 from daita.routines.owner import RoutineOwner
@@ -49,7 +50,7 @@ async def _supervisor(tmp_path, store, clock, execute=None) -> RoutineSupervisor
         ),
         execute_run=execute or _never,
         machine_scope=_SCOPE,
-        model_routes=("mock",),
+        models=SessionModels(SessionModel(route_ids=("mock",))),
         per_run_max_tokens=1_000,
         per_run_max_cost_usd=Decimal("0.10"),
         clock=clock,

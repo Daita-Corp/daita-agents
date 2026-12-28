@@ -136,7 +136,8 @@ filesystem, shell, browser, or database.
 ## Credentials, allowance, and cost limits
 
 - **Codex subscription:** Daita owns a ChatGPT OAuth credential in the OS
-  keychain and stores only its reference in agent configuration.
+  keychain and stores only its reference in agent configuration. Runs on two Codex
+  models of one agent share the login and refresh it once.
 - **Claude Code and Grok Build:** the official client owns its saved login;
   Daita invokes that client without copying the credential.
 - **Allowance:** setup validation and normal requests consume a small amount of

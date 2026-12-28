@@ -68,8 +68,8 @@ class Route:
     member: str
     # Publish work_changed after success: the work board may have changed.
     work: bool = False
-    # Reopen the agent after success when idle, so saved changes take effect.
-    reopen: bool = False
+    # Tell clients after success, and reopen an agent the change cannot reach.
+    changes_model: bool = False
     # Supplies confirmation_handler when the client sends it as true.
     callback: Callable[[Host, str], object] | None = None
 
@@ -214,8 +214,8 @@ def _endpoint(route: Route) -> Handler:
             result = await result
         if route.work:
             host.bus.publish(name, EventType.WORK_CHANGED, {"member": route.member})
-        if route.reopen:
-            await host.registry.reopen(name)
+        if route.changes_model:
+            await host.registry.model_changed(name)
         return respond(result)
 
     return guarded(handle)

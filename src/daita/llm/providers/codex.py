@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from typing import cast
+from weakref import WeakValueDictionary
 
 from ..._installation import repair_guidance
 from .._lifecycle import (
@@ -29,6 +30,23 @@ from ..subscription_auth import (
 from .openai.adapter import OpenAIResponsesProvider, _OpenAIClient
 
 _CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
+
+
+class _Login:
+    """One ChatGPT login, shared by the providers of every model that uses it.
+
+    Its refresh token works once, so the providers refresh it together.
+    """
+
+    __slots__ = ("__weakref__", "credential", "lock")
+
+    def __init__(self, credential: CodexOAuthCredential) -> None:
+        self.credential = credential
+        self.lock = asyncio.Lock()
+
+
+# By saved credential, in memory only, while a provider uses the login.
+_LOGINS: WeakValueDictionary[CodexOAuthCredential, _Login] = WeakValueDictionary()
 
 
 class CodexSubscriptionProvider(OpenAIResponsesProvider):
@@ -61,9 +79,8 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
             reasoning_effort=reasoning_effort,
             client=client,
         )
-        self._credential = oauth
+        self._login = _LOGINS.setdefault(oauth, _Login(oauth))
         self._credential_updater = credential_updater
-        self._refresh_lock = asyncio.Lock()
 
     @property
     def provider_id(self) -> str:
@@ -89,10 +106,10 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
             self._client = cast(
                 _OpenAIClient,
                 AsyncOpenAI(
-                    api_key=self._credential.access_token,
+                    api_key=self._login.credential.access_token,
                     base_url=_CODEX_BASE_URL,
                     default_headers={
-                        "ChatGPT-Account-ID": self._credential.account_id,
+                        "ChatGPT-Account-ID": self._login.credential.account_id,
                         "OpenAI-Beta": "responses=experimental",
                         "User-Agent": "daita",
                         "originator": "daita",
@@ -122,41 +139,46 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
         return completed
 
     async def _ensure_current_credential(self, attempt: AttemptLifecycle) -> None:
-        if not self._credential.needs_refresh:
+        login = self._login
+        if (
+            not login.credential.needs_refresh
+            and self._api_key == login.credential.access_token
+        ):
             return
         try:
             async with asyncio.timeout_at(attempt.request.attempt_deadline):
-                await self._refresh_lock.acquire()
+                await login.lock.acquire()
         except TimeoutError:
             attempt.check_execution()
             raise
         try:
-            if not self._credential.needs_refresh:
-                return
-            refreshed = await attempt.run_native(
-                refresh_codex_subscription(self._credential)
-            )
-            attempt.check_execution()
-            updater = self._credential_updater
-            if updater is not None:
-                try:
-                    # Credential persistence is caller-task work; it never enters a
-                    # potentially unresolved native-task owner.
-                    async with asyncio.timeout_at(attempt.request.attempt_deadline):
-                        await updater(refreshed.to_secret())
-                    attempt.check_execution()
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    raise ModelProviderError(
-                        ProviderErrorCode.CONFIGURATION_ERROR,
-                        "Daita could not persist the refreshed Codex login",
-                    ) from error
-            self._credential = refreshed
-            self._api_key = refreshed.access_token
-            if self._owns_client:
+            if login.credential.needs_refresh:
+                refreshed = await attempt.run_native(
+                    refresh_codex_subscription(login.credential)
+                )
+                attempt.check_execution()
+                updater = self._credential_updater
+                if updater is not None:
+                    try:
+                        # Credential persistence is caller-task work; it never enters
+                        # a potentially unresolved native-task owner.
+                        async with asyncio.timeout_at(attempt.request.attempt_deadline):
+                            await updater(refreshed.to_secret())
+                        attempt.check_execution()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        raise ModelProviderError(
+                            ProviderErrorCode.CONFIGURATION_ERROR,
+                            "Daita could not persist the refreshed Codex login",
+                        ) from error
+                login.credential = refreshed
+                _LOGINS[refreshed] = login
+            # This provider or another model's may have refreshed the login.
+            if self._api_key != login.credential.access_token:
+                self._api_key = login.credential.access_token
                 previous_client = self._client
-                if previous_client is not None:
+                if self._owns_client and previous_client is not None:
                     await await_cleanup(
                         asyncio.create_task(previous_client.close()),
                         deadline=min(
@@ -167,9 +189,9 @@ class CodexSubscriptionProvider(OpenAIResponsesProvider):
                         ),
                         owner=self._native_owner,
                     )
-                self._client = None
+                    self._client = None
         finally:
-            self._refresh_lock.release()
+            login.lock.release()
 
     def _request_arguments(self, request: ModelRequest) -> dict[str, object]:
         arguments = super()._request_arguments(request)

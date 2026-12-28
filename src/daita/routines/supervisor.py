@@ -25,6 +25,7 @@ from ..distribution import DistributionOwner, OutcomeArtifactReference
 from ..distribution.owner import conversation_inbox_plan
 from ..grants import actions_to_tell
 from ..hosting.execution_governor import AdmissionClosedError
+from ..hosting.session_models import SessionModels
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import ModelSensitivity
 from ..loop.models import (
@@ -92,7 +93,7 @@ class RoutineSupervisor:
         artifacts: AgentHomeArtifactStore,
         execute_run: RoutineRunExecutor | None,
         machine_scope: MachineScopeBuilder,
-        model_routes: tuple[str, ...],
+        models: SessionModels,
         per_run_max_tokens: int,
         per_run_max_cost_usd: Decimal | None,
         clock: Callable[[], datetime],
@@ -100,7 +101,7 @@ class RoutineSupervisor:
         poll_seconds: float = _DEFAULT_POLL_SECONDS,
         repeatable: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
-        """The routes and per-run limits are the agent's own: every occurrence
+        """The model and per-run limits are the agent's own: every occurrence
         runs with the current model and the normal run limits. ``repeatable``
         names the capabilities a run may use and still be tried again, with
         their current contract digests."""
@@ -123,7 +124,7 @@ class RoutineSupervisor:
         self._artifacts = artifacts
         self._execute_run = execute_run
         self._machine_scope = machine_scope
-        self._model_routes = tuple(model_routes)
+        self._models = models
         self._per_run_max_tokens = per_run_max_tokens
         self._per_run_max_cost_usd = per_run_max_cost_usd
         self._clock = clock
@@ -239,7 +240,11 @@ class RoutineSupervisor:
             return None
         deadline, lease_end = await self._store.routine_wake_times(self._agent_id)
         now = self._clock()
-        held = [h[0] for r in self._model_routes if (h := self._quota_holds.get(r))]
+        held = [
+            hold[0]
+            for route in self._models.latest.route_ids
+            if (hold := self._quota_holds.get(route))
+        ]
         if deadline is not None and any(end > now for end in held):
             # A hold delays claiming until it ends, even for a slot due earlier.
             deadline = max(deadline, *held)
@@ -248,6 +253,12 @@ class RoutineSupervisor:
     def wake(self) -> None:
         if not self._closing:
             self._wake.set()
+
+    def model_changed(self) -> None:
+        """Claim occurrences held by the old model's quota on the new one now."""
+
+        self._quota_holds.clear()
+        self.wake()
 
     async def close(self) -> None:
         if self._closing:
@@ -470,7 +481,7 @@ class RoutineSupervisor:
         if not self._can_launch() or occurrence.routine_id in self._running():
             return
         task = asyncio.create_task(
-            self._run_claimed(occurrence),
+            self._run_held(occurrence),
             name=f"daita-routine:{occurrence.occurrence_id}",
         )
         self._workers[occurrence.routine_id] = task
@@ -489,6 +500,11 @@ class RoutineSupervisor:
             self._wake.set()
 
         task.add_done_callback(done)
+
+    async def _run_held(self, occurrence: RoutineOccurrence) -> None:
+        # The run and its sub-runs keep this model until the run ends.
+        async with self._models.hold():
+            await self._run_claimed(occurrence)
 
     async def _run_claimed(self, occurrence: RoutineOccurrence) -> None:
         try:
@@ -555,21 +571,23 @@ class RoutineSupervisor:
         """Leave due slots unclaimed while any of the agent's routes is over quota."""
         return any(
             hold[0] > now
-            for route in self._model_routes
+            for route in self._models.latest.route_ids
             if (hold := self._quota_holds.get(route)) is not None
         )
 
     def _quota_hold_end(self, now: datetime) -> float:
         return max(
             (hold[0] - now).total_seconds()
-            for route in self._model_routes
+            for route in self._models.latest.route_ids
             if (hold := self._quota_holds.get(route)) is not None and hold[0] > now
         )
 
     def _observe_quota(self, result: LoopExit) -> None:
+        if self._models.replaced:
+            return  # It says nothing about the model the next run uses.
         if result.kind is LoopExitKind.COMPLETED:
             # Completed exits carry no provider identity; any route served.
-            for route in self._model_routes:
+            for route in self._models.current.route_ids:
                 self._quota_holds.pop(route, None)
             return
         provider = result.provider_id
@@ -692,7 +710,7 @@ class RoutineSupervisor:
         fixed = await self._machine_scope(
             RunOrigin.SCHEDULED_ROUTINE,
             routine.source_ids,
-            self._model_routes,
+            self._models.current.route_ids,
         )
         return ExecutionScope(
             contract_bindings=fixed.contract_bindings,
@@ -714,7 +732,7 @@ class RoutineSupervisor:
             allowed_access_modes=frozenset(AccessMode),
             allowed_operational_effects=frozenset(OperationalEffect),
             sensitivity_ceiling=ModelSensitivity.RESTRICTED,
-            eligible_model_routes=self._model_routes,
+            eligible_model_routes=self._models.current.route_ids,
             per_run_max_cost_usd=self._per_run_max_cost_usd,
             per_run_max_tokens=self._per_run_max_tokens,
             distribution_plan_digest=conversation_inbox_plan(

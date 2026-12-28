@@ -435,6 +435,38 @@ async def test_codex_refresh_is_persisted_before_using_rotated_token(monkeypatch
     assert persisted == [refreshed.to_secret()]
 
 
+async def test_two_models_on_one_codex_login_refresh_it_once(monkeypatch):
+    original, refreshed = _credential(expired=True), _credential()
+    used: list[CodexOAuthCredential] = []
+    persisted: list[str] = []
+
+    async def refresh(value: CodexOAuthCredential) -> CodexOAuthCredential:
+        # A refresh token works once: a second use would end the login.
+        assert not used
+        used.append(value)
+        await asyncio.sleep(0)
+        return refreshed
+
+    async def persist(value: str) -> None:
+        persisted.append(value)
+
+    monkeypatch.setattr(codex_provider, "refresh_codex_subscription", refresh)
+    first, second, later = (
+        CodexSubscriptionProvider(
+            model,
+            credential=original.to_secret(),
+            credential_updater=persist,
+            client=_Client(),
+        )
+        for model in ("gpt-first", "gpt-second", "gpt-later")
+    )
+
+    await asyncio.gather(first.generate(_request()), second.generate(_request()))
+    await later.generate(_request())
+
+    assert persisted == [refreshed.to_secret()]
+
+
 async def test_claude_subscription_remains_an_official_client_transport(monkeypatch):
     monkeypatch.setenv("HOME", "/safe/home")
     monkeypatch.setenv("HTTPS_PROXY", "https://proxy.invalid")
