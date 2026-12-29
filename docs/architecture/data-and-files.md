@@ -505,8 +505,8 @@ PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 the shared `READABLE_*` SQL in `sources/types/postgresql/postgresql.py`. A name the role cannot use only
 misleads the model; the role remains the boundary either way.
 
-Data capabilities are reads except for `data_write`, backed by PostgreSQL and MySQL: one
-`INSERT`, `UPDATE` or `DELETE` on one table with a write scope. Four rules hold for every
+Data capabilities are reads except for `data_write`, backed by PostgreSQL, MySQL and
+SQLite: one `INSERT`, `UPDATE` or `DELETE` on one table with a write scope. Four rules hold for every
 source type: run what was checked, ask the source, verify the effect, and refuse by
 principle. The refusals are the fixed list in `docs/RELATIONAL_WRITES.md`; when a
 statement misbehaves, ask which rule failed instead of adding a refusal.
@@ -586,6 +586,21 @@ foreign key, the card warns without names (`triggers_not_previewed`,
 stay as they are: the admission shape `preview_bound_postgresql_write` and the
 remediation `attach_active_postgresql_source` are stored values, not engine
 claims.
+
+SQLite's backend (`sources/types/sqlite/sqlite_write.py`, language in
+`sqlite_write_sql.py`) keeps the four rules without a derived `SELECT`. Preview runs the
+exact statement under `BEGIN IMMEDIATE` and rolls back; apply runs it again, compares
+the fingerprint and commits. Temporary triggers log each target row before and after,
+and the `RETURNING` Daita adds says which of them the statement touched itself. An
+authorizer that denies by default admits the described operation, table and `SET`
+columns, records triggers and cascades, and refuses the rest. Verification is always
+`rows`. A refused `COMMIT` that then rolls back is `not_applied`; otherwise it is
+uncertain. POSIX drops all of a process's locks on a file when any descriptor to it
+closes, so a write holds `SOURCE_FILE_LOCKS` for its transaction and a read takes it to
+close its own descriptor (`close_source_descriptor`): never `os.close` a source file
+directly.
+
+The permission recheck before every write is shared (`sources/write_permission.py`).
 A native write in a routine's sub-run is refused at once (`approval_unavailable`).
 A job, its sub-runs and a routine's run ask, as a chat does. Full request
 sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
@@ -656,9 +671,11 @@ run) lets later calls to that host, such as further pages, through without one.
 only for `CHANGE_INFRASTRUCTURE` and `START_JOB` (`job_start`), and every other
 effect stays on demand. The
 data domain admits the route only in runs a person started, wherever the HTTP
-source type is registered. Nothing is attached or saved; a long response is
-computed on with `python_execute` through the call's `result_ref`. An HTTP 401
-or 403 points the model at `source_connect`.
+source type is registered. Nothing is attached or saved. A response can be
+computed on with `python_execute`, which takes the call's `result_ref` as an input
+(`analysis_input_capability_ids`). Code in a cell cannot call this route, so a new
+host is never reached without its card. An HTTP 401 or 403 points the model at
+`source_connect`.
 
 Every type declares one `SourceConnectForm` on its `SourceType.connect`
 (`sources/registry.py`), and every surface connects, tests and edits through

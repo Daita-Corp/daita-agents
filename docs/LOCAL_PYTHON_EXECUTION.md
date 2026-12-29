@@ -128,7 +128,8 @@ owner's exact contracts. Creation, conversion and delivery remain outer calls.
 
 `inputs` maps logical names to exact earlier successful same-run references:
 `{"sales":{"kind":"tool_result","result_ref":"r3"}}` (a child result uses its
-visible `evidence_id` instead) or
+visible `evidence_id` instead; a page `api_fetch` read without a source works too,
+though code in a cell cannot fetch one) or
 `{"saved":{"kind":"artifact","artifact_id":"..."}}`. `inputs.get("sales")`
 reads the captured JSON result envelope; `inputs.path("saved")` supplies a private
 relative file for an installed reader. Inputs support structured JSON, UTF-8 text,

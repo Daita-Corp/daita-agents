@@ -48,7 +48,7 @@ from ...protocols import (
     SourceReadScopeStore,
     column_summary,
 )
-from .sqlite import SQLiteSourceError
+from .sqlite import SQLiteSourceError, close_source_descriptor
 
 _T = TypeVar("_T")
 _LOOKUP_SECONDS = 5.0
@@ -340,7 +340,7 @@ def _lookup_sync(
         ) from None
     finally:
         connection.close()
-        os.close(descriptor)
+        close_source_descriptor(descriptor)
 
 
 def _schema_version(admitted: _AdmittedSQLiteFile) -> int:
@@ -350,7 +350,7 @@ def _schema_version(admitted: _AdmittedSQLiteFile) -> int:
         return int(connection.execute("PRAGMA schema_version").fetchone()[0])
     finally:
         connection.close()
-        os.close(descriptor)
+        close_source_descriptor(descriptor)
 
 
 def _table_columns(
@@ -483,21 +483,17 @@ def _regular_unaliased_path(value: str) -> _AdmittedSQLiteFile:
     lexical = Path(os.path.abspath(value))
     try:
         resolved = lexical.resolve(strict=True)
-        descriptor = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        identity = os.lstat(resolved)
     except OSError as error:
         raise SQLiteQueryError(
             "source_path_invalid",
             "SQLite source path is unavailable or unsafe.",
         ) from error
-    try:
-        identity = os.fstat(descriptor)
-        if lexical != resolved or not stat.S_ISREG(identity.st_mode):
-            raise SQLiteQueryError(
-                "source_path_invalid",
-                "SQLite source path is unavailable or unsafe.",
-            )
-    finally:
-        os.close(descriptor)
+    if lexical != resolved or not stat.S_ISREG(identity.st_mode):
+        raise SQLiteQueryError(
+            "source_path_invalid",
+            "SQLite source path is unavailable or unsafe.",
+        )
     return _AdmittedSQLiteFile(resolved, identity.st_dev, identity.st_ino)
 
 
@@ -699,7 +695,7 @@ def _run_exact_tabular_sync(
                 connection.execute("ROLLBACK")
             connection.close()
         if admitted_descriptor is not None:
-            os.close(admitted_descriptor)
+            close_source_descriptor(admitted_descriptor)
 
 
 def _run_query_sync(
@@ -761,7 +757,7 @@ def _run_query_sync(
                 connection.execute("ROLLBACK")
             connection.close()
         if admitted_descriptor is not None:
-            os.close(admitted_descriptor)
+            close_source_descriptor(admitted_descriptor)
 
 
 def _classified_failure(error: sqlite3.Error) -> SQLiteQueryError:
@@ -855,7 +851,7 @@ def _connect_admitted_read_only(
         if connection is not None:
             connection.close()
         if descriptor is not None:
-            os.close(descriptor)
+            close_source_descriptor(descriptor)
         raise
 
 
@@ -881,26 +877,13 @@ def _reject_wal_format(descriptor: int) -> None:
 
 
 def _require_admitted_identity(admitted: _AdmittedSQLiteFile) -> None:
-    descriptor: int | None = None
     try:
-        if stat.S_ISLNK(os.lstat(admitted.path).st_mode):
-            raise SQLiteQueryError(
-                "source_path_changed",
-                "SQLite source path changed after admission.",
-            )
-        descriptor = os.open(
-            admitted.path,
-            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
-        )
-        identity = os.fstat(descriptor)
+        identity = os.lstat(admitted.path)
     except OSError as error:
         raise SQLiteQueryError(
             "source_path_changed",
             "SQLite source path changed after admission.",
         ) from error
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
     if (
         not stat.S_ISREG(identity.st_mode)
         or identity.st_dev != admitted.device

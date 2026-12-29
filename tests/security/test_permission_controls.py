@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from daita import Agent, SQLiteSource
+from daita import Agent, FolderSource
 from daita.catalog.models import (
     CatalogFacet,
     CatalogResource,
@@ -445,20 +445,20 @@ async def test_unknown_or_wrong_confirmation_never_changes_state(tmp_path):
 async def test_hosting_rejects_write_scopes_for_a_type_without_native_writes(
     tmp_path,
 ):
-    database = tmp_path / "customers.sqlite"
-    with sqlite3.connect(database) as connection:
-        connection.execute("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT)")
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "customers.csv").write_text("id,name\n1,Ada\n", encoding="utf-8")
     root = tmp_path / "state"
     agent = await Agent.create(
-        "sqlite-write-scope",
+        "folder-write-scope",
         root=root,
         clock=lambda: NOW,
         workspace=workspace_for(tmp_path),
     )
     try:
         home = agent.home
-        source = await agent.attach(SQLiteSource(database))
-        (table,) = await agent.list_catalog_resources(source_id=source.id)
+        source = await agent.attach(FolderSource(folder))
+        table = (await agent.list_catalog_resources(source_id=source.id))[0]
         with pytest.raises(ValueError, match="supports native writes"):
             await agent.preview_source_permissions(
                 source_id=source.id,
@@ -497,7 +497,7 @@ async def test_hosting_rejects_write_scopes_for_a_type_without_native_writes(
 
     with pytest.raises(AgentHomeError, match="foreign to its source type"):
         await Agent.open(
-            "sqlite-write-scope",
+            "folder-write-scope",
             root=root,
             clock=lambda: NOW,
             workspace=workspace_for(tmp_path),

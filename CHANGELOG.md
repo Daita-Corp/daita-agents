@@ -167,6 +167,19 @@ upgraded home; it says the home is newer and leaves it unchanged.
   That folder holds Daita's own state, such as `state.db`. Connecting one is now
   refused, as a folder source already was. A source connected this way before stays
   listed, and its next refresh fails with the same reason; detach it.
+- **The agent can write to SQLite tables you allow.** It inserts, updates, upserts and
+  deletes rows through the same approval card, "always allow", routine permission and
+  receipt as PostgreSQL and MySQL. Enable each table in `/source permissions`; nothing
+  is writable until you do. Before showing the card Daita runs the statement and rolls
+  it back, so the card shows the exact rows. Creating or changing tables is still
+  refused. See [Relational writes](docs/RELATIONAL_WRITES.md#sqlite).
+- **The agent works out totals with a tool, not in its head.** Totals, averages,
+  percentages and differences now come from SQL or Python, even for a few numbers.
+  A model could read the right figures from an API and still add them up wrong.
+- **Python can compute on a page `api_fetch` read without a source.** The tool told the
+  model to pass the page to `python_execute`, but that always failed and closed the
+  Python session. Code in a cell still cannot fetch a URL itself, so every new host
+  keeps its approval card.
 
 ## 1.3.11 (2026-12-21)
 
