@@ -616,7 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     routines = commands.add_parser(
         "routines",
         help=(
-            "scheduled routines: a title, a prompt and a schedule; each run asks "
+            "routines: a title, a prompt and a schedule or event; each run asks "
             "before each write or action not allowed in advance (execution requires "
             "an open host)"
         ),
@@ -664,7 +664,10 @@ def build_parser() -> argparse.ArgumentParser:
                 'JSON schedule, e.g. \'{"kind": "once", "after_seconds": 480}\', '
                 '\'{"kind": "interval", "interval_seconds": 3600, '
                 '"anchor_after_seconds": 60}\' or \'{"kind": "calendar", '
-                '"timezone": "America/Chicago", "hour": 9, "minute": 0}\''
+                '"timezone": "America/Chicago", "hour": 9, "minute": 0}\', or an '
+                'event: \'{"kind": "event", "tool": "data_query", "arguments": '
+                '{"source": "Shop", "sql": "SELECT id FROM orders ORDER BY id DESC '
+                'LIMIT 100"}, "items": "/rows", "id_fields": ["id"]}\''
             ),
         )
         action.add_argument(
@@ -1754,6 +1757,7 @@ async def _execute(args: argparse.Namespace) -> object:
                         "revision": item.revision,
                         "occurrence_count": item.occurrence_count,
                         "consecutive_failures": item.consecutive_failures,
+                        "check_failure_code": item.check_failure_code,
                     }
                     for item in await agent.list_routines(states=states)
                 ]

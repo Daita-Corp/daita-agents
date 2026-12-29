@@ -46,6 +46,7 @@ from .sqlite_codecs import (
     decode_message,
     decode_receipt,
     decode_relational_write_scope,
+    decode_routine_event,
     decode_routine_occurrence,
     decode_run_input,
     decode_scheduled_routine,
@@ -55,6 +56,7 @@ from .sqlite_codecs import (
 )
 from .sqlite_codecs.analysis import decode_analysis_evidence
 from .sqlite_codecs.jobs import decode_job
+from .sqlite_graph import datetime_from_us
 from .sqlite_records import SourceReadScope
 
 
@@ -399,6 +401,17 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         ):
             raise ValueError("stored routine occurrence projection is invalid")
         occurrences[(agent_id, occurrence_id_value)] = occurrence
+    for agent_id, owner_id, key, noticed_at_us, taken_by, data in connection.execute(
+        "SELECT agent_id, owner_id, key, noticed_at_us, taken_by, data FROM events"
+    ):
+        decode_routine_event(
+            data,
+            key=key,
+            noticed_at=datetime_from_us(noticed_at_us, "event"),
+            occurrence_id=taken_by,
+        )
+        if (agent_id, owner_id) not in routines:
+            raise ValueError("stored event belongs to an unknown routine")
     for routine in routines.values():
         if routine.active_occurrence_id is None:
             continue

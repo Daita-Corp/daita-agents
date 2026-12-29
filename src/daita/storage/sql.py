@@ -69,6 +69,8 @@ from ..loop.models import (
 from ..routines.models import (
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
     MAX_ROUTINE_LIST_PAGE_SIZE,
+    CheckResult,
+    RoutineEvent,
     RoutineOccurrence,
     RoutineState,
     ScheduledRoutine,
@@ -86,6 +88,7 @@ from . import (
     sql_artifacts as _artifact_store,
     sql_conversations as _conversation_store,
     sql_effects as _effect_store,
+    sql_events as _event_store,
     sql_jobs as _job_store,
     sql_mcp as _mcp_store,
     sql_routines as _routine_store,
@@ -499,9 +502,13 @@ class SQLStateStore:
         routine: ScheduledRoutine,
         *,
         run_immediately: bool = False,
+        found: CheckResult | None = None,
     ) -> ScheduledRoutine:
         """Atomically admit one pristine routine, its first due slot and, when
-        asked, one immediate occurrence."""
+        asked, one immediate occurrence.
+
+        ``found`` is what an event trigger's check returned as it was saved.
+        """
 
         if not isinstance(routine, ScheduledRoutine):
             raise TypeError("routine must be ScheduledRoutine")
@@ -536,6 +543,7 @@ class SQLStateStore:
                 encoded,
                 clock=self._clock,
                 run_immediately=run_immediately,
+                found=found,
             ),
         )
 
@@ -644,8 +652,12 @@ class SQLStateStore:
         routine: ScheduledRoutine,
         *,
         expected_revision: int,
+        found: CheckResult | None = None,
     ) -> ScheduledRoutine | None:
-        """Conditionally persist one complete material routine revision."""
+        """Conditionally persist one complete material routine revision.
+
+        ``found`` is what a new event trigger's check returned as it was saved.
+        """
 
         if not isinstance(routine, ScheduledRoutine):
             raise TypeError("routine must be ScheduledRoutine")
@@ -653,9 +665,87 @@ class SQLStateStore:
         return await run_sql_transaction(
             self._database,
             lambda connection: _routine_store.revise_routine(
-                connection, routine, expected_revision=expected_revision
+                connection,
+                routine,
+                expected_revision=expected_revision,
+                found=found,
             ),
         )
+
+    async def record_routine_check(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        expected_due_at: datetime,
+        checked_at: datetime,
+        found: CheckResult,
+        claim_token: str | None,
+    ) -> RoutineOccurrence | None:
+        """Save a check's events and claim their run, in one transaction."""
+
+        return await run_sql_transaction(
+            self._database,
+            lambda connection: _routine_store.record_check(
+                connection,
+                agent_id,
+                routine_id,
+                expected_revision=expected_revision,
+                expected_due_at=expected_due_at,
+                checked_at=checked_at,
+                found=found,
+                claim_token=claim_token,
+            ),
+        )
+
+    async def record_routine_check_failure(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        expected_due_at: datetime,
+        failed_at: datetime,
+        failure_code: str,
+    ) -> None:
+        await run_sql_transaction(
+            self._database,
+            lambda connection: _routine_store.record_check_failure(
+                connection,
+                agent_id,
+                routine_id,
+                expected_revision=expected_revision,
+                expected_due_at=expected_due_at,
+                failed_at=failed_at,
+                failure_code=failure_code,
+            ),
+        )
+
+    async def list_routine_events(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        occurrence_id: str | None = None,
+        limit: int = MAX_ROUTINE_HISTORY_PAGE_SIZE,
+    ) -> tuple[RoutineEvent, ...]:
+        """The routine's events newest first, or those one occurrence took."""
+
+        if not 1 <= limit <= MAX_ROUTINE_HISTORY_PAGE_SIZE:
+            raise ValueError("routine event limit is outside its bound")
+
+        def read() -> tuple[RoutineEvent, ...]:
+            with _connect_read_only(self._database) as connection:
+                return _event_store.list_events(
+                    connection,
+                    agent_id,
+                    routine_id,
+                    occurrence_id=occurrence_id,
+                    limit=limit,
+                )
+
+        return await settled_thread(read)
 
     async def allow_routine_write(
         self,

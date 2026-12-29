@@ -6,6 +6,16 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **A routine can run when something happens, not only at a time.** Ask for "when a new
+  order comes in" or "tell me when the CI run finishes". Daita repeats one fixed read,
+  a database query or a read-only MCP tool, every 5 minutes or as often as each minute,
+  and starts a run only for what is new; waiting uses no model. Events found together
+  share a run, each is given to one run across restarts, and a one-time trigger ends
+  after its run. The confirm card shows the exact read and says that whoever can change
+  what it reads can start a run. A check that keeps failing, or events that start more
+  than 20 runs in an hour, stop the routine for you to look at. `/routines` shows which
+  event started each run. In Python the schedule is an `EventSchedule`. HTTP APIs,
+  folder contents and Daita's own events cannot start a routine yet.
 - **Connect a model provider once, then switch in one step.** `/model` opens on the
   models you have used, with the one in use marked: press Enter to switch, `d` to
   disconnect. Each entry keeps its model, limits, reasoning level and login, so going

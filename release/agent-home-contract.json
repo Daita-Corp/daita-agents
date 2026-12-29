@@ -145,8 +145,8 @@
           "state.db",
           "config.json"
         ],
-        "checksum": "4087230f450e8fbf69892d8d9960e74e76ba43849819296f43737a2386152c62",
-        "definition": "Each routine gains a count of missed and of overlapped scheduled times and its latest skipped times, all starting empty: earlier skips were only logged. Each routine gains an empty list of writes it may make without asking, so existing routines keep asking. A new, empty table holds what a person allows in one conversation. Each saved model call limit still at its old default moves to the new one; a changed limit is kept and caps the raised limits that must not exceed it. The model configuration gains a list of saved connections, one per provider, that starts with the models of the saved route.",
+        "checksum": "f0c2e64f58ccdf2f7517104c78fd241216e14c5c92258021be84cdf61aa66527",
+        "definition": "Each routine gains a count of missed and of overlapped scheduled times and its latest skipped times, all starting empty: earlier skips were only logged. Each routine gains an empty list of writes it may make without asking, so existing routines keep asking. A new, empty table holds what a person allows in one conversation. Each routine gains an empty check state, and a new, empty table holds the events that start routines: no earlier routine starts on an event. Each saved model call limit still at its old default moves to the new one; a changed limit is kept and caps the raised limits that must not exceed it. The model configuration gains a list of saved connections, one per provider, that starts with the models of the saved route.",
         "migration_id": "0005_routine_skips_and_call_window",
         "revision": 5
       }
@@ -268,6 +268,11 @@
         "bytes_removed",
         "bytes_added",
         "description"
+      ],
+      "Becomes": [
+        "value",
+        "operator",
+        "target"
       ],
       "BudgetAmount": [
         "dimension",
@@ -512,6 +517,13 @@
         "resolved_at",
         "note",
         "evidence_references"
+      ],
+      "EventSchedule": [
+        "tool",
+        "arguments",
+        "rule",
+        "interval_seconds",
+        "once"
       ],
       "ExecutionContractBindings": [
         "capability_contracts",
@@ -798,6 +810,10 @@
         "cache_write_tokens",
         "cost_estimate"
       ],
+      "NewItems": [
+        "items",
+        "id_fields"
+      ],
       "OnceSchedule": [
         "exact_at"
       ],
@@ -873,6 +889,17 @@
         "resource_id",
         "revision",
         "field_types"
+      ],
+      "RoutineCheckState": [
+        "checked_at",
+        "failures",
+        "failure_code",
+        "resumed_at"
+      ],
+      "RoutineEvent": [
+        "facts",
+        "sensitivity",
+        "may_be_more"
       ],
       "RoutineOccurrence": [
         "routine_id",
@@ -952,6 +979,7 @@
         "overlapped_slots",
         "recent_skips",
         "grants",
+        "check",
         "created_at",
         "updated_at"
       ],
@@ -1361,6 +1389,14 @@
             "run_id"
           ]
         ],
+        "events_by_time": [
+          "events",
+          false,
+          [
+            "agent_id",
+            "noticed_at_us"
+          ]
+        ],
         "jobs_by_state": [
           "jobs",
           false,
@@ -1419,6 +1455,10 @@
           "CHECK (json_valid(data))"
         ],
         "deliveries": [
+          "CHECK (json_valid(data))"
+        ],
+        "events": [
+          "CHECK (present IN (0, 1))",
           "CHECK (json_valid(data))"
         ],
         "jobs": [
@@ -2056,6 +2096,64 @@
             0
           ]
         ],
+        "events": [
+          [
+            "agent_id",
+            "TEXT",
+            1,
+            null,
+            1
+          ],
+          [
+            "owner_id",
+            "TEXT",
+            1,
+            null,
+            2
+          ],
+          [
+            "key",
+            "TEXT",
+            1,
+            null,
+            3
+          ],
+          [
+            "noticed_at_us",
+            "INTEGER",
+            1,
+            null,
+            0
+          ],
+          [
+            "taken_at_us",
+            "INTEGER",
+            0,
+            null,
+            0
+          ],
+          [
+            "taken_by",
+            "TEXT",
+            0,
+            null,
+            0
+          ],
+          [
+            "present",
+            "INTEGER",
+            1,
+            null,
+            0
+          ],
+          [
+            "data",
+            "TEXT",
+            1,
+            null,
+            0
+          ]
+        ],
         "jobs": [
           [
             "agent_id",
@@ -2510,7 +2608,7 @@
       }
     }
   },
-  "contract_sha256": "f60a26cdc708fd1431fcebe1233ec3f82a463bb518d09eaa2fd2919c65bd228e",
+  "contract_sha256": "68383e703688d023979e7e1afe4b04b91ed02711be58e3db1d709e25e5ce9998",
   "home_revision": 5,
   "minimum_supported_home_revision": 1,
   "snapshot_format": 1

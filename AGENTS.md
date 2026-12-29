@@ -150,8 +150,8 @@ These protect users. Each comes with the reason it exists.
    write or action a chat, job or routine asks for, and names what it allows: for a
    table the source, table and kinds of operation (never "any SQL"); for an MCP
    action the tool, the arguments that stay fixed and those that may change. It
-   belongs to one routine, and is void when that routine's prompt or sources
-   change; or to one conversation, where it also covers the jobs started there and
+   belongs to one routine, and is void when that routine's prompt, sources or
+   event trigger change; or to one conversation, where it also covers the jobs started there and
    their sub-runs, and ends when the conversation is cleared. It is void when the
    table's or action's own permission changes, and can be revoked. The agent can
    neither give itself one nor ask for one: only the person can, on a card.
@@ -249,6 +249,10 @@ invariants: change one when a task needs it, and update this section.
   *new* main run from its saved record after a restart, a full context or an
   answer; no run is resumed. Code owns its state, run-count and token limits
   and the job lane's concurrency; the model owns the plan.
+- **An event trigger is one more kind of schedule.** It is a fixed read that code
+  repeats without a model, limited to queries and MCP tools without an effect. One
+  transaction saves what is new and claims the run that takes it, so an event is
+  given to one run; a run that provably changed nothing gives its events back.
 - **A routine is a title, a prompt and a schedule**, optionally limited to named
   sources, with one `RoutineIntent` shape for the tool, CLI, Python API and
   host. Creating or changing one shows one confirm card. Everything else is a
@@ -667,7 +671,7 @@ what protects the user in its place.
 | `src/daita/domains/analysis/` | local Python analysis |
 | `src/daita/domains/mcp.py` | MCP projection and call-time rechecks |
 | `src/daita/jobs/` | checklist job records (`models.py`), owner, supervisor and the job tools |
-| `src/daita/routines/` | scheduled routine records and supervision |
+| `src/daita/routines/` | routine records, supervision and event checks (`checks.py`) |
 | `src/daita/distribution/` | outcomes, destinations, and deliveries |
 | `src/daita/work_board.py` | work board projection over jobs, routines and deliveries |
 | `src/daita/artifacts/store.py` | committed artifact storage boundary |

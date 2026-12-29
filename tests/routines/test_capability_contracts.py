@@ -57,6 +57,14 @@ def test_run_immediately_is_a_creation_choice_only():
             "anchor_at": "2026-09-07T14:00:00+00:00",
         },
         {
+            "kind": "event",
+            "tool": "data_query",
+            "arguments": {"source": "Shop", "sql": "SELECT id FROM orders"},
+            "items": "/rows",
+            "id_fields": ["id"],
+        },
+        {"kind": "event", "tool": "ci_get", "value": "/text/0/state", "equals": True},
+        {
             "kind": "calendar",
             "timezone": "America/Chicago",
             "hour": 9,
@@ -230,7 +238,7 @@ def test_shared_calendar_constraints_reject_invalid_values_in_every_selector(
         _parse(schedule)
 
 
-def test_routine_save_is_at_most_2500_characters_as_sent():
+def test_routine_save_stays_small_as_sent():
     declarations = routine_capability_declarations(
         RoutineOwner.__new__(RoutineOwner)  # schemas only; no store is touched
     )
@@ -251,7 +259,7 @@ def test_routine_save_is_at_most_2500_characters_as_sent():
             "input_schema": merged,
         }
     )
-    assert len(sent) <= 2_500
+    assert len(sent) <= 3_200
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from decimal import Decimal
@@ -21,6 +21,7 @@ from ..capabilities import (
     RecoveryKind,
     ToolRecovery,
     looks_secret_shaped,
+    map_argument_paths,
     recovery_details,
 )
 from ..distribution import Delivery, OutcomeArtifactReference
@@ -41,17 +42,24 @@ from ..scope import SOURCE_REF_PREFIX, ScopeRefs, scope_refs
 from ..sources.models import SourceRegistration
 from ..storage.sqlite_records import RelationalWriteScope
 from .models import (
+    DEFAULT_CHECK_SECONDS,
+    EVENT_OPERATORS,
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
     MAX_ROUTINE_IDENTITY_ITEMS,
     MAX_ROUTINE_LIST_PAGE_SIZE,
     SCHEDULE_INTERPRETER_REVISION,
     AmbiguousTimePolicy,
+    Becomes,
     CalendarDaySelector,
     CalendarSchedule,
+    CheckResult,
+    EventSchedule,
     IntervalSchedule,
+    NewItems,
     NonexistentTimePolicy,
     OnceSchedule,
     RoutineControlAction,
+    RoutineEvent,
     RoutineIntent,
     RoutineOccurrence,
     RoutineSchedule,
@@ -81,6 +89,18 @@ SCHEDULE_KEYS = {
             "ambiguous_time_policy",
         }
     ),
+    "event": frozenset(
+        {
+            "tool",
+            "arguments",
+            "interval_seconds",
+            "items",
+            "id_fields",
+            "value",
+            *EVENT_OPERATORS,
+            "once",
+        }
+    ),
 }
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -98,14 +118,38 @@ class RoutineError(DaitaError):
         )
 
 
+class RoutineCheckError(RoutineError):
+    """A check could not be made; ``cause`` is the code a routine keeps of it."""
+
+    def __init__(
+        self, cause: str, message: str, details: Mapping[str, object] | None = None
+    ) -> None:
+        super().__init__("routine_check_failed", f"The check failed. {message}"[:2_000])
+        self.cause = cause
+        self.details = {} if details is None else dict(details)
+
+
 class RoutineStore(Protocol):
     async def require_effects_unblocked(
         self, agent_id: str, *, run_id: str | None = None, routine_id: str | None = None
     ) -> None: ...
 
     async def admit_scheduled_routine(
-        self, routine: ScheduledRoutine, *, run_immediately: bool = False
+        self,
+        routine: ScheduledRoutine,
+        *,
+        run_immediately: bool = False,
+        found: CheckResult | None = None,
     ) -> ScheduledRoutine: ...
+
+    async def list_routine_events(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        occurrence_id: str | None = None,
+        limit: int = ...,
+    ) -> tuple[RoutineEvent, ...]: ...
 
     async def load_scheduled_routine(
         self, agent_id: str, routine_id: str
@@ -143,6 +187,7 @@ class RoutineStore(Protocol):
         routine: ScheduledRoutine,
         *,
         expected_revision: int,
+        found: CheckResult | None = None,
     ) -> ScheduledRoutine | None: ...
 
     async def transition_scheduled_routine(
@@ -181,6 +226,38 @@ class RoutineStore(Protocol):
 
 class RoutineSupervisorStore(Protocol):
     """Durable operations required by the routines supervisor."""
+
+    async def record_routine_check(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        expected_due_at: datetime,
+        checked_at: datetime,
+        found: CheckResult,
+        claim_token: str | None,
+    ) -> RoutineOccurrence | None: ...
+
+    async def record_routine_check_failure(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        expected_revision: int,
+        expected_due_at: datetime,
+        failed_at: datetime,
+        failure_code: str,
+    ) -> None: ...
+
+    async def list_routine_events(
+        self,
+        agent_id: str,
+        routine_id: str,
+        *,
+        occurrence_id: str | None = None,
+        limit: int = ...,
+    ) -> tuple[RoutineEvent, ...]: ...
 
     async def claim_routine_retry(
         self,
@@ -257,6 +334,8 @@ class PreparedRoutine:
     expected_revision: int | None
     run_immediately: bool
     card: FrozenJsonObject
+    # What a new event trigger's check returned just now.
+    found: CheckResult | None = None
 
 
 class RoutineOwner:
@@ -277,6 +356,34 @@ class RoutineOwner:
         self._store = store
         self._clock = clock
         self._wake: Callable[[], None] | None = None
+        self._check: Callable[[ScheduledRoutine], Awaitable[CheckResult]] | None = None
+        self._source_arguments: Callable[[str], tuple[str, ...]] = lambda _: ()
+
+    def bind_check(
+        self,
+        check: Callable[[ScheduledRoutine], Awaitable[CheckResult]],
+        source_arguments: Callable[[str], tuple[str, ...]],
+    ) -> None:
+        """Try each new event trigger with ``check`` before it is saved.
+
+        ``source_arguments`` names a tool's arguments that hold a source.
+        """
+
+        self._check = check
+        self._source_arguments = source_arguments
+
+    def _rename_sources(
+        self, schedule: EventSchedule, rename: Callable[[str], str]
+    ) -> FrozenJsonObject:
+        def leaf(value: object, _: str) -> object:
+            return rename(value) if isinstance(value, str) else value
+
+        return FrozenJsonObject.from_mapping(
+            map_argument_paths(
+                schedule.arguments,
+                ((path, leaf) for path in self._source_arguments(schedule.tool)),
+            )
+        )
 
     def bind_wake(self, wake: Callable[[], None]) -> None:
         if self._wake is not None:
@@ -366,7 +473,9 @@ class RoutineOwner:
             validate_schedule(schedule)
         except ValueError as error:
             raise RoutineError("routine_schedule_invalid", str(error)) from error
-        if intent.run_immediately and isinstance(schedule, OnceSchedule):
+        if intent.run_immediately and isinstance(
+            schedule, (OnceSchedule, EventSchedule)
+        ):
             raise RoutineError(
                 "routine_schedule_invalid",
                 "run_immediately needs an interval or calendar schedule.",
@@ -385,6 +494,16 @@ class RoutineOwner:
             for item in await self._store.list_sources(self.agent_id)
             if item.active
         )
+        if intent.schedule is not None and isinstance(schedule, EventSchedule):
+            _refuse_unsafe_check(schedule)
+            # Stored by ID, so a name cannot come to mean another source.
+            schedule = replace(
+                schedule,
+                arguments=self._rename_sources(
+                    schedule,
+                    lambda name: _resolve_sources((name,), registrations, refs)[0],
+                ),
+            )
         source_ids = (
             _resolve_sources(intent.sources, registrations, refs)
             if intent.sources is not None
@@ -402,12 +521,17 @@ class RoutineOwner:
             source_ids if intent.allow_writes or current and current.grants else (),
         )
         held = () if current is None else current.grants
-        # A person approved the held grants for the current prompt and sources.
+        # A person approved the held grants for the current prompt and sources, and
+        # for who can start its runs, which an event trigger decides.
         kept = (
             held
             if current is not None
-            and (prompt, source_ids)
-            == (current.authorized_instruction, current.source_ids)
+            and (prompt, source_ids, _trigger(schedule))
+            == (
+                current.authorized_instruction,
+                current.source_ids,
+                _trigger(current.schedule),
+            )
             else ()
         )
         actions = (
@@ -489,7 +613,20 @@ class RoutineOwner:
                 revision=current.revision + 1,
                 updated_at=max(now, current.updated_at),
                 grants=grants,
+                # The store keeps an unchanged trigger's own.
+                check=None,
             )
+        found: CheckResult | None = None
+        if isinstance(schedule, EventSchedule) and (
+            current is None
+            or (schedule, source_ids) != (current.schedule, current.source_ids)
+        ):
+            if self._check is None:
+                raise RoutineError(
+                    "routine_event_unavailable",
+                    "This agent has no model yet, so it cannot run on events.",
+                )
+            found = await self._check(routine)
         allowed: dict[str, object] = {}
         for field, kind, asked, text in (
             (
@@ -517,7 +654,7 @@ class RoutineOwner:
                 )
             elif any(isinstance(item, kind) for item in held):
                 allowed[field] = text + (
-                    " The prompt or sources changed." if asked is None else ""
+                    " The prompt, sources or trigger changed." if asked is None else ""
                 )
         if grants:
             allowed["anything_else"] = "Asks each time"
@@ -528,6 +665,19 @@ class RoutineOwner:
                     schedule,
                     run_immediately=intent.run_immediately,
                     from_approval=relative,
+                ),
+                **(
+                    {
+                        "check": {
+                            "tool": schedule.tool,
+                            "arguments": self._rename_sources(
+                                schedule, lambda item: names.get(item, item)
+                            ),
+                        },
+                        "started_by": "Anyone who can change what this check reads",
+                    }
+                    if isinstance(schedule, EventSchedule)
+                    else {}
                 ),
                 "prompt": routine.authorized_instruction,
                 "sources": (
@@ -543,6 +693,7 @@ class RoutineOwner:
             expected_revision=None if current is None else current.revision,
             run_immediately=intent.run_immediately,
             card=card,
+            found=found,
         )
 
     async def save(self, prepared: PreparedRoutine) -> ScheduledRoutine:
@@ -551,11 +702,15 @@ class RoutineOwner:
         try:
             if prepared.expected_revision is None:
                 stored = await self._store.admit_scheduled_routine(
-                    prepared.routine, run_immediately=prepared.run_immediately
+                    prepared.routine,
+                    run_immediately=prepared.run_immediately,
+                    found=prepared.found,
                 )
             else:
                 revised = await self._store.revise_scheduled_routine(
-                    prepared.routine, expected_revision=prepared.expected_revision
+                    prepared.routine,
+                    expected_revision=prepared.expected_revision,
+                    found=prepared.found,
                 )
                 if revised is None:
                     raise RoutineError(
@@ -595,6 +750,11 @@ class RoutineOwner:
             routine,
             tuple(occurrences),
             tuple(dict.fromkeys(item.label for item in asks_again)),
+            (
+                await self._store.list_routine_events(self.agent_id, routine_id)
+                if isinstance(routine.schedule, EventSchedule)
+                else ()
+            ),
         )
 
     async def list_active_occurrences(
@@ -740,7 +900,8 @@ def parse_schedule(
     if not isinstance(kind, str) or kind not in SCHEDULE_KEYS:
         raise RoutineError(
             "routine_schedule_invalid",
-            "Schedule kind must be once, interval, once_next_weekday, or calendar.",
+            "Schedule kind must be once, interval, once_next_weekday, calendar, "
+            "or event.",
         )
     unexpected = set(value) - {"kind"} - SCHEDULE_KEYS[kind]
     if unexpected:
@@ -761,6 +922,8 @@ def parse_schedule(
             "An interval schedule needs anchor_at or anchor_after_seconds.",
         )
     try:
+        if kind == "event":
+            return _parse_event(value)
         if kind == "once":
             return OnceSchedule(
                 _relative(value, "after_seconds", relative_at)
@@ -823,6 +986,85 @@ def parse_schedule(
         raise RoutineError("routine_schedule_invalid", message) from error
 
 
+def _parse_event(value: Mapping[str, object]) -> EventSchedule:
+    arguments = value.get("arguments", {})
+    if not isinstance(arguments, Mapping):
+        raise RoutineError("routine_schedule_invalid", "arguments must be an object.")
+    rule: NewItems | Becomes
+    if "items" in value and "value" not in value:
+        fields = value.get("id_fields")
+        if not isinstance(fields, (list, tuple)):
+            raise RoutineError(
+                "routine_schedule_invalid", "items needs id_fields, a list of names."
+            )
+        rule = NewItems(_string(value, "items"), tuple(fields))
+        unused = set(EVENT_OPERATORS) & set(value)
+    else:
+        given = [name for name in EVENT_OPERATORS if name in value]
+        if "value" not in value or "items" in value or len(given) != 1:
+            raise RoutineError(
+                "routine_schedule_invalid",
+                "An event needs items with id_fields, or value with one of "
+                f"{', '.join(EVENT_OPERATORS)}.",
+            )
+        rule = Becomes(
+            _string(value, "value"), given[0], cast(str | None, value[given[0]])
+        )
+        unused = {"id_fields"} & set(value)
+    if unused:
+        raise RoutineError(
+            "routine_schedule_invalid",
+            f"This event does not take {', '.join(sorted(unused))}.",
+        )
+    return EventSchedule(
+        tool=_string(value, "tool"),
+        arguments=FrozenJsonObject.from_mapping(arguments),
+        rule=rule,
+        interval_seconds=(
+            _integer(value, "interval_seconds")
+            if "interval_seconds" in value
+            else DEFAULT_CHECK_SECONDS
+        ),
+        once=cast(bool, value.get("once", False)),
+    )
+
+
+def _trigger(schedule: RoutineSchedule) -> EventSchedule | None:
+    return schedule if isinstance(schedule, EventSchedule) else None
+
+
+def _refuse_unsafe_check(schedule: EventSchedule) -> None:
+    if looks_secret_shaped(canonical_json(schedule.arguments)):
+        raise RoutineError(
+            "routine_event_secret",
+            "A check's arguments are saved, so they cannot hold a password, key "
+            "or token.",
+        )
+    if "save_as" in schedule.arguments:
+        raise RoutineError(
+            "routine_schedule_invalid", "A check only reads; leave out save_as."
+        )
+
+
+def _event_text(schedule: EventSchedule) -> str:
+    rule = schedule.rule
+    if isinstance(rule, NewItems):
+        noticed = (
+            f"{schedule.tool} returns new {rule.items[1:]} "
+            f"(by {', '.join(rule.id_fields)})"
+        )
+    else:
+        verb = "is" if rule.operator == "equals" else f"is {rule.operator}"
+        noticed = (
+            f"{rule.value[1:]} of {schedule.tool} {verb} {canonical_json(rule.target)}"
+        )
+    text = (
+        f"{'Once, when' if schedule.once else 'When'} {noticed}, "
+        f"checked every {_duration(schedule.interval_seconds)}"
+    )
+    return text if len(text) <= 500 else text[:499] + "…"
+
+
 def schedule_text(
     schedule: RoutineSchedule,
     *,
@@ -831,6 +1073,8 @@ def schedule_text(
 ) -> str:
     """Describe a schedule in the person's local time."""
 
+    if isinstance(schedule, EventSchedule):
+        return _event_text(schedule)
     zone_name = system_user_timezone()
     zone: tzinfo = UTC if zone_name is None else ZoneInfo(zone_name)
     if isinstance(schedule, OnceSchedule):
@@ -862,7 +1106,20 @@ def schedule_text(
 
 def schedule_payload(schedule: RoutineSchedule) -> dict[str, object]:
     payload: dict[str, object] = {"kind": schedule.kind.value}
-    if isinstance(schedule, OnceSchedule):
+    if isinstance(schedule, EventSchedule):
+        rule = schedule.rule
+        payload.update(
+            tool=schedule.tool,
+            arguments=schedule.arguments,
+            interval_seconds=schedule.interval_seconds,
+            once=schedule.once,
+            **(
+                {"items": rule.items, "id_fields": rule.id_fields}
+                if isinstance(rule, NewItems)
+                else {"value": rule.value, rule.operator: rule.target}
+            ),
+        )
+    elif isinstance(schedule, OnceSchedule):
         payload["exact_at"] = schedule.exact_at.isoformat()
     elif isinstance(schedule, IntervalSchedule):
         payload.update(
@@ -903,6 +1160,9 @@ def _summary(routine: ScheduledRoutine) -> ScheduledRoutineSummary:
         overlapped_slots=routine.overlapped_slots,
         last_skip_recorded_at=(
             routine.recent_skips[0].recorded_at if routine.recent_skips else None
+        ),
+        check_failure_code=(
+            None if routine.check is None else routine.check.failure_code
         ),
     )
 

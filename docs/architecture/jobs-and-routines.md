@@ -233,6 +233,20 @@ time slot is due. Fixed code defaults, with no options:
   nothing runs again, up to `MAX_ROUTINE_ATTEMPTS` (3) attempts, if the retry
   can start before the next slot.
 
+An event routine's schedule is an `EventSchedule`: a fixed read, a rule and an
+interval. `next_due_at` is then its next check. The supervisor makes due checks in
+tasks of their own, up to 4 at once, so a slow server delays no other routine.
+`RoutineChecker` (`routines/checks.py`) runs the read through `CapabilityRuntime`, not
+the loop and without a model, in a scope that holds only the query capabilities and
+the MCP tools without an effect (`reads_for_check` in `hosting/embedded.py`), and
+turns the result into item identities. `RoutineOwner.prepare` makes the same check
+before a save, which is also its baseline. `sql_routines.record_check` saves new
+events, moves the routine on and claims the run that takes up to 100 of them in one
+transaction; `sql_events.py` owns the `events` table. When no run can start, the
+events wait and the routine stays due. A finished run that provably changed nothing
+gives its events back. Event content reaches a run only inside its untrusted payload,
+and its sensitivity counts as read by the run.
+
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every
 capability except the machine-run exclusions in `hosting/embedded.py` (local
@@ -263,7 +277,7 @@ its fingerprint (`mcp_action_fingerprint`) covers the address, sign-in, input
 schema and access of the action but no revision or label, so re-inspecting the
 server keeps it. A run is told its allowed actions in its payload, which grants
 nothing by itself.
-`RoutineOwner.prepare` drops them when an edit changes the prompt or sources
+`RoutineOwner.prepare` drops them when an edit changes the prompt, sources or event trigger
 without listing `allow_writes` or `allow_actions` again. At the approval step the runtime compares
 the plan's `grant_facts` with the grants the routine holds; the transaction that
 reserves the receipt checks the digest against the routine again, so revoking,
