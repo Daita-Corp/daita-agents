@@ -30,6 +30,7 @@ from .models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
     RoutineControlAction,
+    RoutineEvent,
     RoutineIntent,
     RoutineOccurrence,
     RoutineState,
@@ -59,8 +60,8 @@ ROUTINE_UPDATE_CAPABILITY_ID = "routines.update"
 ROUTINE_UPDATE_EXECUTOR_ID = "routines.update.executor"
 ROUTINE_SAVE_TOOL_NAME = "routine_save"
 ROUTINE_SAVE_DESCRIPTION = (
-    "Save a routine: a self-contained prompt run on a schedule, optionally with "
-    "only named sources. Omit routine_id to create; with it, omitted fields keep "
+    "Save a routine: a self-contained prompt run on a schedule or when an event "
+    "happens, optionally with only named sources. Omit routine_id to create; with it, omitted fields keep "
     "their values. Runs ask before each write or action not in allow_writes or "
     "allow_actions."
 )
@@ -84,13 +85,17 @@ class _RoutineExecutor:
 
 
 def _output(
-    kind: str, request: ToolExecution, data: Mapping[str, object]
+    kind: str,
+    request: ToolExecution,
+    data: Mapping[str, object],
+    events: tuple[RoutineEvent, ...] = (),
 ) -> ToolOutput:
     return ToolOutput(
         kind=kind,
         sensitivity=max(
             request.request_sensitivity,
             _ROUTINE_SENSITIVITY_FLOOR,
+            *(item.sensitivity for item in events),
             key=lambda item: item.routing_rank,
         ),
         sensitivity_provenance={"authority": "agent_owned_routines"},
@@ -130,7 +135,10 @@ class RoutineInspectExecutor(_RoutineExecutor):
                 "The requested routine is not owned by this agent.",
             )
         return _output(
-            "routine.inspection", request, routine_inspection_projection(inspection)
+            "routine.inspection",
+            request,
+            routine_inspection_projection(inspection),
+            inspection.recent_events,
         )
 
 
@@ -388,7 +396,7 @@ def routine_capability_declarations(
         input_schema=_routine_id_schema(),
         output_kind="routine.inspection",
         output_schema=_object_output_schema(
-            ("routine", "recent_occurrences", "lapsed_grants")
+            ("routine", "recent_occurrences", "lapsed_grants", "recent_events")
         ),
         executor_id=ROUTINE_INSPECT_EXECUTOR_ID,
         access_mode=AccessMode.NONE,
@@ -495,13 +503,20 @@ def routine_capability_declarations(
             capability_id=create_capability.id,
             description=ROUTINE_SAVE_DESCRIPTION,
             presentation=presentation(
-                "Create or change a scheduled routine.",
-                "Use to run a prompt later or repeatedly; relative timing needs no clock query.",
+                "Create or change a routine, run on a schedule or by an event.",
+                "Use to run a prompt later, repeatedly, or when something happens, "
+                "such as new rows, an email or a finished CI run; relative timing "
+                "needs no clock query.",
                 (
                     "routine",
                     "schedule",
                     "recurring",
                     "report",
+                    "event",
+                    "trigger",
+                    "when",
+                    "wait",
+                    "watch",
                     "create",
                     "update",
                     "revise",
@@ -538,12 +553,24 @@ def _schedule_schema() -> dict[str, object]:
             "once: exact_at|after_seconds. interval: interval_seconds, "
             "anchor_at|anchor_after_seconds. once_next_weekday: timezone, weekday "
             "(Mon=1), hour, minute. calendar: timezone, hour, minute, optional "
-            "weekdays/month_days/months. ISO 8601 with offset; IANA zones."
+            "weekdays/month_days/months. ISO 8601 with offset; IANA zones. "
+            "event: code repeats a read, no model: tool (data_query or an "
+            "MCP read), arguments, interval_seconds (default 300), and either items "
+            "(JSON pointer to the list, newest first) with id_fields (field names; "
+            "unseen ones are events; updated_at catches changes) or value "
+            "(pointer) with equals|above|below. once=true ends after one run. "
+            "Pointers: /rows, /rows/0/status, /text/0/items."
         ),
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": ["once", "interval", "once_next_weekday", "calendar"],
+                "enum": [
+                    "once",
+                    "interval",
+                    "once_next_weekday",
+                    "calendar",
+                    "event",
+                ],
             },
             "exact_at": {"type": "string"},
             "after_seconds": {"type": "integer"},
@@ -557,6 +584,15 @@ def _schedule_schema() -> dict[str, object]:
             "weekdays": days,
             "month_days": days,
             "months": days,
+            "tool": {"type": "string"},
+            "arguments": {"type": "object"},
+            "items": {"type": "string"},
+            "id_fields": {"type": "array", "items": {"type": "string"}},
+            "value": {"type": "string"},
+            "equals": {"type": ["string", "number", "boolean"]},
+            "above": {"type": "number"},
+            "below": {"type": "number"},
+            "once": {"type": "boolean"},
         },
         "required": ["kind"],
         "additionalProperties": False,
@@ -663,6 +699,11 @@ def _summary_payload(item: ScheduledRoutineSummary) -> dict[str, object]:
         "revision": item.revision,
         "occurrence_count": item.occurrence_count,
         "consecutive_failures": item.consecutive_failures,
+        **(
+            {}
+            if item.check_failure_code is None
+            else {"check_failure_code": item.check_failure_code}
+        ),
     }
 
 
@@ -754,6 +795,21 @@ def routine_projection(item: ScheduledRoutine) -> dict[str, object]:
             if isinstance(grant, TableWriteGrant)
         ),
         "actions_without_asking": actions_projection(item.grants),
+        **(
+            {}
+            if item.check is None
+            else {
+                "last_check": {
+                    "at": (
+                        None
+                        if item.check.checked_at is None
+                        else item.check.checked_at.isoformat()
+                    ),
+                    "failures": item.check.failures,
+                    "failure_code": item.check.failure_code,
+                }
+            }
+        ),
     }
 
 
@@ -783,6 +839,14 @@ def routine_inspection_projection(
             _occurrence_payload(occurrence) for occurrence in item.recent_occurrences
         ),
         "lapsed_grants": item.lapsed_grants,
+        "recent_events": tuple(
+            {
+                "id": event.key,
+                "noticed_at": event.noticed_at.isoformat(),
+                "occurrence_id": event.occurrence_id,
+            }
+            for event in item.recent_events
+        ),
     }
 
 

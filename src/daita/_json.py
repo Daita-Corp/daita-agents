@@ -110,6 +110,26 @@ def thaw_json(value: FrozenJsonValue) -> JsonScalar | list[object] | dict[str, o
     return value
 
 
+def json_pointer(value: str) -> tuple[str, ...]:
+    """Return the steps of a JSON pointer such as ``/results/0/id`` (RFC 6901)."""
+
+    if not isinstance(value, str) or len(value) > 512 or value[:1] not in ("", "/"):
+        raise ValueError("a JSON pointer looks like /results")
+    return tuple(
+        part.replace("~1", "/").replace("~0", "~") for part in value.split("/")[1:]
+    )
+
+
+def json_child(value: object, step: str) -> object:
+    """Take one pointer step; ``IndexError`` means past the end of a list."""
+
+    if isinstance(value, Mapping):
+        return value[step]
+    if isinstance(value, (list, tuple)) and step.isdecimal():
+        return value[int(step)]
+    raise KeyError(step)
+
+
 def canonical_json(value: object) -> str:
     """Encode a value using the one deterministic runtime JSON representation."""
 

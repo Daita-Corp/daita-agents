@@ -39,7 +39,7 @@ from urllib.parse import (
 )
 from uuid import uuid4
 
-from ...._json import FrozenJsonObject, canonical_json
+from ...._json import FrozenJsonObject, canonical_json, json_child, json_pointer
 from ....adapters.local_workspace import SOURCE_DATA_DIRECTORY
 from ....errors import DaitaError
 from ....llm.models import ModelSensitivity
@@ -1579,29 +1579,22 @@ def _read_all(descriptor: int, size: int) -> bytes:
 
 
 def _records_at(value: object, pointer: str) -> list[object]:
-    if (
-        not isinstance(pointer, str)
-        or len(pointer) > 512
-        or (pointer and not pointer.startswith("/"))
-    ):
+    try:
+        steps = json_pointer(pointer)
+    except ValueError as error:
         raise HttpFetchError(
             "records_path_invalid",
             "records_path must be a JSON pointer such as /results.",
-        )
+        ) from error
     current = value
-    for raw in pointer.split("/")[1:] if pointer else ():
-        token = raw.replace("~1", "/").replace("~0", "~")
-        if isinstance(current, dict) and token in current:
-            current = current[token]
-        elif (
-            isinstance(current, list) and token.isdigit() and int(token) < len(current)
-        ):
-            current = current[int(token)]
-        else:
-            raise HttpFetchError(
-                "records_path_not_found",
-                "records_path does not name a value in the response.",
-            )
+    try:
+        for step in steps:
+            current = json_child(current, step)
+    except LookupError as error:
+        raise HttpFetchError(
+            "records_path_not_found",
+            "records_path does not name a value in the response.",
+        ) from error
     if not isinstance(current, list):
         raise HttpFetchError(
             "records_path_not_array", "records_path must name an array of records."

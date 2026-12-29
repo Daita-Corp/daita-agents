@@ -172,6 +172,18 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_CONTRACT_QUALIFICATION": "1"},
     ),
     SmokeCase(
+        "routines/events",
+        "tests/live/routines/test_events.py::"
+        "test_live_plain_words_become_a_trigger_that_starts_a_run[each-new-row]",
+        {"DAITA_RUN_CONTRACT_QUALIFICATION": "1"},
+    ),
+    SmokeCase(
+        "routines/one_time_wait",
+        "tests/live/routines/test_events.py::"
+        "test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]",
+        {"DAITA_RUN_CONTRACT_QUALIFICATION": "1"},
+    ),
+    SmokeCase(
         "routines/scheduled_write",
         "tests/live/routines/test_scheduled_write.py::"
         "test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval",

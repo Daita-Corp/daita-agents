@@ -1,4 +1,4 @@
-"""Add routine skips and grants, conversation permissions, saved models and longer limits."""
+"""Add routine skips, grants and events, conversation permissions, saved models and longer limits."""
 
 from __future__ import annotations
 
@@ -6,7 +6,11 @@ import json
 import sqlite3
 from pathlib import Path
 
-from ..sqlite_schema import CONVERSATION_PERMISSIONS_SQL, SCHEMA_REVISION_5
+from ..sqlite_schema import (
+    CONVERSATION_PERMISSIONS_SQL,
+    EVENTS_SQL,
+    SCHEMA_REVISION_5,
+)
 from .models import HomeMigration
 
 # Literal copies: a released migration must not follow later defaults.
@@ -104,6 +108,7 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
     with sqlite3.connect(home / "state.db") as connection:
         # Empty: no conversation could be allowed anything before.
         connection.executescript(CONVERSATION_PERMISSIONS_SQL)
+        connection.executescript(EVENTS_SQL)
         for agent_id, routine_id, encoded in connection.execute(
             "SELECT agent_id, routine_id, data FROM scheduled_routines"
         ).fetchall():
@@ -111,9 +116,14 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
             if record["__record__"] != "ScheduledRoutine":
                 raise ValueError("Historical routine record is invalid")
             # Slots skipped before this revision were only logged.
-            # No routine could be granted a write before, so each still asks.
+            # No routine could be granted a write before, so each still asks, and
+            # every one starts on a schedule, so none has a check.
             record["fields"].update(
-                missed_slots=0, overlapped_slots=0, recent_skips=[], grants=[]
+                missed_slots=0,
+                overlapped_slots=0,
+                recent_skips=[],
+                grants=[],
+                check=None,
             )
             connection.execute(
                 "UPDATE scheduled_routines SET data = ? "
@@ -133,6 +143,8 @@ REVISION_5 = HomeMigration(
         "Each routine gains an empty list of writes it may make without asking, so existing "
         "routines keep asking. "
         "A new, empty table holds what a person allows in one conversation. "
+        "Each routine gains an empty check state, and a new, empty table holds the events "
+        "that start routines: no earlier routine starts on an event. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it. "
         "The model configuration gains a list of saved connections, one per provider, that "

@@ -15,7 +15,7 @@ from daita import Agent, SQLiteSource
 from daita._json import FrozenJsonObject
 from daita.capabilities import OperationalEffect
 from daita.catalog.models import ResourceKind, catalog_resource_id
-from daita.llm.models import FinishReason, ModelResponse
+from daita.llm.models import FinishReason, ModelResponse, ModelSensitivity
 from daita.llm.providers.mock import MockModelProvider
 from daita.routines.capabilities import (
     ROUTINE_CREATE_CAPABILITY_ID,
@@ -23,14 +23,16 @@ from daita.routines.capabilities import (
     routine_capability_declarations,
 )
 from daita.routines.models import (
+    CheckResult,
     IntervalSchedule,
     OnceSchedule,
     RoutineControlAction,
     RoutineIntent,
     RoutineState,
+    ScheduledRoutine,
     TableWriteGrant,
 )
-from daita.routines.owner import RoutineError, RoutineOwner
+from daita.routines.owner import RoutineError, RoutineOwner, parse_schedule
 from daita.scope import scope_refs
 from daita.sources.models import SourceRegistration
 from daita.storage.sqlite import SQLiteStateStore
@@ -544,3 +546,24 @@ async def test_allowed_writes_last_until_the_prompt_or_sources_change(
         assert "Every write asks again" in str(ended.card["writes_without_asking"])
     again = await edited(prompt="Write something else.", allow_writes=(daily,))
     assert again.routine.grants == saved.grants
+
+    # An event trigger decides who can start a run, so it ends them too.
+    async def nothing(_: ScheduledRoutine) -> CheckResult:
+        return CheckResult((), ModelSensitivity.INTERNAL)
+
+    owner.bind_check(nothing, lambda _: ("source",))
+    event = parse_schedule(
+        FrozenJsonObject.from_mapping(
+            {
+                "kind": "event",
+                "tool": "data_query",
+                "arguments": {"source": "sales", "sql": "SELECT id FROM daily"},
+                "items": "/rows",
+                "id_fields": ["id"],
+            }
+        ),
+        reference_at=NOW,
+    )
+    ended = await edited(schedule=event)
+    assert ended.routine.grants == ()
+    assert (await edited(schedule=event, allow_writes=(daily,))).routine.grants

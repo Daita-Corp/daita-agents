@@ -8,7 +8,7 @@ INSERT INTO "agent_home_migrations" VALUES(1,'agent_home_revision_1','a08bdc56e3
 INSERT INTO "agent_home_migrations" VALUES(2,'0002_durable_adaptive_task_graph','cb98e978fcb6db71cc1cb3ee5532d92ce99117db7359a008a98a4651df1c20e2');
 INSERT INTO "agent_home_migrations" VALUES(3,'0003_framework_caller_authority','3357ee7ad8153e5160d06133082be89dca1e868f1529029f5b63988fae5dca42');
 INSERT INTO "agent_home_migrations" VALUES(4,'0004_foreground_analysis_evidence','462d5ad981152f9c7fb5f8d7253a7e692b87ffc33eb84ae67c079e8091a6957b');
-INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','4087230f450e8fbf69892d8d9960e74e76ba43849819296f43737a2386152c62');
+INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','f0c2e64f58ccdf2f7517104c78fd241216e14c5c92258021be84cdf61aa66527');
 CREATE TABLE analysis_evidence (
     agent_id TEXT NOT NULL,
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -141,6 +141,17 @@ CREATE TABLE effect_receipts (
     FOREIGN KEY(agent_id, job_id) REFERENCES jobs(agent_id, job_id)
         ON DELETE RESTRICT
 );
+CREATE TABLE events (
+    agent_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    noticed_at_us INTEGER NOT NULL,
+    taken_at_us INTEGER,
+    taken_by TEXT,
+    present INTEGER NOT NULL CHECK (present IN (0, 1)),
+    data TEXT NOT NULL CHECK (json_valid(data)),
+    PRIMARY KEY(agent_id, owner_id, key)
+);
 CREATE TABLE jobs (
     agent_id TEXT NOT NULL,
     job_id TEXT NOT NULL,
@@ -230,7 +241,7 @@ CREATE TABLE scheduled_routines (
     data TEXT NOT NULL CHECK (json_valid(data)),
     PRIMARY KEY (agent_id, routine_id)
 );
-INSERT INTO "scheduled_routines" VALUES('agent-golden-revision-1','routine-daily','conversation-routine','active',1793525400000000,'{"__record__":"ScheduledRoutine","fields":{"active_occurrence_id":null,"attempt_count":0,"authorized_instruction":"Summarize yesterday''s orders.","charged_cost_usd":{"__decimal__":"0"},"charged_tokens":0,"consecutive_failures":0,"conversation_id":"conversation-routine","created_at":{"__datetime__":"2026-11-01T09:30:00Z"},"grants":[],"instruction_digest":"sha256:748284909c4cc0eccafed7c84585fb8880fdeb66897d3d5453095d00a24c62ab","last_delivery_ids":[],"last_occurrence_id":null,"missed_slots":0,"next_due_at":{"__datetime__":"2026-11-01T09:30:00Z"},"occurrence_count":0,"overlapped_slots":0,"owner_principal_id":"agent:agent-golden-revision-1","recent_skips":[],"revision":1,"schedule":{"__record__":"IntervalSchedule","fields":{"anchor_at":{"__datetime__":"2026-11-01T09:30:00Z"},"interval_seconds":86400}},"schedule_interpreter_revision":1,"source_ids":["source:sha256:3b1347ae31c8d9053145b2eb505ddc3466a8cc7ab65cc3ee700581cf29a36a67"],"state":"active","title":"Daily orders","updated_at":{"__datetime__":"2026-11-01T09:30:00Z"}}}');
+INSERT INTO "scheduled_routines" VALUES('agent-golden-revision-1','routine-daily','conversation-routine','active',1793525400000000,'{"__record__":"ScheduledRoutine","fields":{"active_occurrence_id":null,"attempt_count":0,"authorized_instruction":"Summarize yesterday''s orders.","charged_cost_usd":{"__decimal__":"0"},"charged_tokens":0,"check":null,"consecutive_failures":0,"conversation_id":"conversation-routine","created_at":{"__datetime__":"2026-11-01T09:30:00Z"},"grants":[],"instruction_digest":"sha256:748284909c4cc0eccafed7c84585fb8880fdeb66897d3d5453095d00a24c62ab","last_delivery_ids":[],"last_occurrence_id":null,"missed_slots":0,"next_due_at":{"__datetime__":"2026-11-01T09:30:00Z"},"occurrence_count":0,"overlapped_slots":0,"owner_principal_id":"agent:agent-golden-revision-1","recent_skips":[],"revision":1,"schedule":{"__record__":"IntervalSchedule","fields":{"anchor_at":{"__datetime__":"2026-11-01T09:30:00Z"},"interval_seconds":86400}},"schedule_interpreter_revision":1,"source_ids":["source:sha256:3b1347ae31c8d9053145b2eb505ddc3466a8cc7ab65cc3ee700581cf29a36a67"],"state":"active","title":"Daily orders","updated_at":{"__datetime__":"2026-11-01T09:30:00Z"}}}');
 CREATE TABLE semantic_annotations (
     agent_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -294,4 +305,5 @@ CREATE INDEX catalog_relationships_to
 CREATE INDEX catalog_search_by_source ON catalog_search(agent_id, source_id);
 CREATE INDEX catalog_search_by_name ON catalog_search(agent_id, name_key);
 CREATE INDEX catalog_search_by_identity ON catalog_search(agent_id, identity_key);
+CREATE INDEX events_by_time ON events(agent_id, noticed_at_us);
 COMMIT;

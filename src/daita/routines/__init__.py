@@ -2,12 +2,16 @@
 
 from .models import (
     AmbiguousTimePolicy,
+    Becomes,
     CalendarDaySelector,
     CalendarSchedule,
+    EventSchedule,
     IntervalSchedule,
+    NewItems,
     NonexistentTimePolicy,
     OnceSchedule,
     RoutineControlAction,
+    RoutineEvent,
     RoutineIntent,
     RoutineOccurrence,
     RoutineOccurrenceDisposition,
@@ -20,12 +24,16 @@ from .models import (
 
 __all__ = [
     "AmbiguousTimePolicy",
+    "Becomes",
     "CalendarDaySelector",
     "CalendarSchedule",
+    "EventSchedule",
     "IntervalSchedule",
+    "NewItems",
     "NonexistentTimePolicy",
     "OnceSchedule",
     "RoutineControlAction",
+    "RoutineEvent",
     "RoutineIntent",
     "RoutineOccurrenceDisposition",
     "RoutineOccurrence",
