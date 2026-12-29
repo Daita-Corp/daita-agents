@@ -204,7 +204,12 @@ class _Shop:
     async def check(self, routine_id: str) -> ScheduledRoutine:
         """Go to the next check, and wait until it and any run it starts end."""
 
-        before = (await self.look(routine_id)).routine
+        async def idle() -> ScheduledRoutine | None:
+            routine = (await self.look(routine_id)).routine
+            return routine if routine.active_occurrence_id is None else None
+
+        # A run still going would end at the new time and move the check past it.
+        before: ScheduledRoutine = await bounded(idle, timeout=30)
         assert before.next_due_at is not None and before.check is not None
         self.clock.now = max(self.clock.now, before.next_due_at)
         moment = self.clock.now
