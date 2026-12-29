@@ -2586,6 +2586,13 @@ def _tool_guidance(
         re.search(r"\btools\.(?:call|batch)\b", query) is not None
     )
     capture_requested = re.search(r"\btools\.capture\b", query) is not None
+    if "analysis.execute" in candidates:
+        instructions.append(
+            "Every total, average, percentage or difference you report comes from a tool, "
+            "never from your head, even for a few numbers. Aggregate stored rows with "
+            "data_query, which refuses typed-in values; for other numbers, load "
+            "python_execute with toolbox_load and write them in the code."
+        )
     if "analysis.execute" in candidates and (
         programmatic_reads_requested or (capture_requested and arrow_export_candidate)
     ):

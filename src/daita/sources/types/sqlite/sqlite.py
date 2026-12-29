@@ -39,6 +39,17 @@ from ...models import (
 )
 from ...protocols import ResourceAdapterError
 
+# Closing any descriptor of a file drops every POSIX lock this process holds on it,
+# including those of a write in progress. A write holds this lock for its whole
+# transaction, and a read takes it to close the descriptor it opened itself.
+# shortcut: one lock for all files, split it per file if writes ever delay reads.
+SOURCE_FILE_LOCKS = threading.Lock()
+
+
+def close_source_descriptor(descriptor: int) -> None:
+    with SOURCE_FILE_LOCKS:
+        os.close(descriptor)
+
 
 def _native_identity(name: str) -> str:
     """SQLite treats names case-insensitively, so one table has one identity."""
@@ -191,20 +202,17 @@ def _safe_source_path(
     lexical = Path(os.path.abspath(os.fspath(value)))
     try:
         resolved = lexical.resolve(strict=True)
-        descriptor = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        mode = os.lstat(resolved).st_mode
     except OSError as error:
         raise SQLiteSourceError(
             "sqlite_path_invalid",
             "SQLite source must be an existing unaliased regular file.",
         ) from error
-    try:
-        if lexical != resolved or not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise SQLiteSourceError(
-                "sqlite_path_invalid",
-                "SQLite source must be an existing unaliased regular file.",
-            )
-    finally:
-        os.close(descriptor)
+    if lexical != resolved or not stat.S_ISREG(mode):
+        raise SQLiteSourceError(
+            "sqlite_path_invalid",
+            "SQLite source must be an existing unaliased regular file.",
+        )
     return resolved
 
 

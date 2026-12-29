@@ -953,6 +953,7 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
         "storage/home_migrations/revision_0004.py",
         "sources/types/sqlite/sqlite.py",  # SQLite adapter owns its adapter id
         "sources/types/sqlite/sqlite_query.py",  # SQLite read/export backend checks its own type
+        "sources/types/sqlite/sqlite_write.py",  # SQLite write backend checks its own type
         "sources/types/postgresql/postgresql.py",  # PostgreSQL adapter owns its adapter id
         "sources/types/postgresql/postgresql_query.py",  # PostgreSQL read backend checks its own type
         "sources/types/postgresql/postgresql_write.py",  # PostgreSQL write backend checks its own type

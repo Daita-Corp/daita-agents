@@ -136,9 +136,9 @@ _T = TypeVar("_T")
 
 
 class _SourceSnapshot:
-    """One agent's sources and read scopes, read once for one request build."""
+    """One agent's sources and permissions, read once for one request build."""
 
-    __slots__ = ("agent_id", "open", "read_scopes", "sources", "store")
+    __slots__ = ("agent_id", "open", "read_scopes", "sources", "store", "write_scopes")
 
     def __init__(self, store: SQLStateStore, agent_id: str) -> None:
         self.store = store
@@ -147,6 +147,7 @@ class _SourceSnapshot:
         self.sources: tuple[SourceRegistration, ...] | None = None
         # A scope that failed to decode keeps its error for the caller that asks.
         self.read_scopes: dict[str, SourceReadScope | None | Exception] = {}
+        self.write_scopes: dict[str, tuple[RelationalWriteScope, ...] | Exception] = {}
 
 
 _SOURCE_SNAPSHOT: ContextVar[_SourceSnapshot | None] = ContextVar(
@@ -1093,7 +1094,7 @@ class SQLStateStore:
 
     @asynccontextmanager
     async def source_snapshot(self, agent_id: str) -> AsyncIterator[None]:
-        """Serve this agent's source and read-scope reads from one read until exit.
+        """Serve this agent's source and permission reads from one read until exit.
 
         Only for building a model request: tool execution and every write path
         run outside it and read permissions live, and a source write made inside
@@ -1134,9 +1135,11 @@ class SQLStateStore:
             ) -> tuple[
                 tuple[SourceRegistration, ...],
                 dict[str, SourceReadScope | None | Exception],
+                dict[str, tuple[RelationalWriteScope, ...] | Exception],
             ]:
                 sources = _source_store.list_sources(connection, agent_id)
                 scopes: dict[str, SourceReadScope | None | Exception] = {}
+                writes: dict[str, tuple[RelationalWriteScope, ...] | Exception] = {}
                 for source in sources:
                     try:
                         scopes[source.id] = _source_store.load_read_scope(
@@ -1144,10 +1147,18 @@ class SQLStateStore:
                         )
                     except Exception as error:
                         scopes[source.id] = error
-                return sources, scopes
+                    try:
+                        writes[source.id] = _source_store.list_write_scopes(
+                            connection, agent_id, source.id
+                        )
+                    except Exception as error:
+                        writes[source.id] = error
+                return sources, scopes, writes
 
-            sources, scopes = await _run_read_transaction(self._database, read)
-            snapshot.sources, snapshot.read_scopes = sources, scopes
+            sources, scopes, writes = await _run_read_transaction(self._database, read)
+            snapshot.sources = sources
+            snapshot.read_scopes = scopes
+            snapshot.write_scopes = writes
         return snapshot
 
     async def list_sources(self, agent_id: str) -> tuple[SourceRegistration, ...]:
@@ -1184,6 +1195,12 @@ class SQLStateStore:
         agent_id: str,
         source_id: str,
     ) -> tuple[RelationalWriteScope, ...]:
+        if (snapshot := await self._source_snapshot(agent_id)) is not None:
+            scopes = snapshot.write_scopes.get(source_id, ())
+            if isinstance(scopes, Exception):
+                raise scopes
+            return scopes
+
         def read() -> tuple[RelationalWriteScope, ...]:
             with _connect_read_only(self._database) as connection:
                 return _source_store.list_write_scopes(connection, agent_id, source_id)

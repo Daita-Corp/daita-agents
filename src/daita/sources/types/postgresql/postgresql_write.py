@@ -31,19 +31,17 @@ from ....domains.data.sql import (
     SqlValidationIssue,
     WriteFacts,
     WritePreview,
-    denied_relations,
     shown_row_key,
-    write_permission_issue,
 )
 from ....security import SecretProvider, default_secret_provider
 from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
-    relational_write_authorization_fingerprint,
 )
 from ...errors import RelationalWriteCancelled, RelationalWriteError
 from ...models import SourceRegistration
 from ...protocols import SourcePermissionStore
+from ...write_permission import current_write_scope, writable_source
 from ...write_readiness import (
     RelationalWriteReadiness,
     unwritable_source_readiness,
@@ -364,63 +362,18 @@ class PostgreSQLWriteBackend:
         )
 
     async def _registration(self, agent_id: str, source_id: str) -> SourceRegistration:
-        registration = await self._sources.load_source(agent_id, source_id)
-        if (
-            registration is None
-            or registration.agent_id != agent_id
-            or registration.id != source_id
-            or not registration.active
-            or registration.adapter_id != "postgresql"
-        ):
-            raise RelationalWriteError(
-                "write_source_not_available",
-                "The selected source is not an active PostgreSQL source owned by "
-                "this agent.",
-            )
-        return registration
+        return await writable_source(
+            self._sources,
+            agent_id,
+            source_id,
+            adapter_id="postgresql",
+            label="PostgreSQL",
+        )
 
     async def _current_scope(
         self, registration: SourceRegistration, facts: WriteFacts
     ) -> RelationalWriteScope:
-        """Recheck stored permission: it can change while a write waits."""
-
-        try:
-            scopes = await self._sources.list_relational_write_scopes(
-                registration.agent_id, registration.id
-            )
-            read_scope = await self._sources.load_source_read_scope(
-                registration.agent_id, registration.id
-            )
-        except SourcePermissionStateError:
-            raise RelationalWriteError(
-                "source_permission_state_invalid",
-                "Stored source permission state is missing or invalid.",
-            ) from None
-        scope = next(
-            (item for item in scopes if item.resource_id == facts.resource_id), None
-        )
-        denied = denied_relations(facts, read_scope)  # type: ignore[arg-type]
-        if scope is None or denied is None or denied:
-            raise RelationalWriteError(
-                "resource_write_not_allowed",
-                f"{facts.table} no longer has the permission this write needs.",
-            )
-        if (
-            scope.authorization_fingerprint
-            != relational_write_authorization_fingerprint(
-                source=registration, scope=scope
-            )
-        ):
-            raise RelationalWriteError(
-                "source_permission_state_invalid",
-                "Stored source permission state is missing or invalid.",
-            )
-        if write_permission_issue(scope, facts) is not None:
-            raise RelationalWriteError(
-                "resource_write_not_allowed",
-                f"{facts.table} no longer has the permission this write needs.",
-            )
-        return scope
+        return await current_write_scope(self._sources, registration, facts)
 
     async def _prepare_transaction(
         self,

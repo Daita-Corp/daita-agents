@@ -1,12 +1,12 @@
 # Relational writes
 
 Daita starts with read access. You can separately allow it to insert, update or
-delete rows in named PostgreSQL or MySQL tables. The agent writes one SQL
+delete rows in named PostgreSQL, MySQL or SQLite tables. The agent writes one SQL
 statement with `data_write`; Daita previews it, a person approves it, and Daita
-applies it once with a receipt. PostgreSQL and MySQL (including MariaDB) are the
-source types that can be written: SQLite, files and folders cannot. Most of this
-page describes PostgreSQL; [MySQL and MariaDB](#mysql-and-mariadb) lists how
-they differ.
+applies it once with a receipt. PostgreSQL, MySQL (including MariaDB) and SQLite are
+the source types that can be written: files and folders cannot. Most of this page
+describes PostgreSQL; [MySQL and MariaDB](#mysql-and-mariadb) and [SQLite](#sqlite)
+list how they differ.
 
 For release evaluation with real model generation and a disposable PostgreSQL
 database, see the [live model acceptance suite](../tests/live/data/test_model_write_acceptance.py).
@@ -253,6 +253,28 @@ was applied; a connection lost during commit leaves the outcome unknown.
 
 Count verification cannot see a trigger that moves a row to a different key
 while keeping the count, which PostgreSQL's row comparison catches.
+
+## SQLite
+
+The same rules, approval and receipts apply to a SQLite file you attach. Its tables are
+named `main.<table>`, and parameters are `?`. Attaching a file still grants no write:
+enable each table in `/source permissions`.
+
+| Difference | How Daita handles it |
+| --- | --- |
+| No server and no login | The file's own permissions are the limit. The table's write permission is what a person controls |
+| Preview | Daita runs the exact statement in a transaction and rolls it back, so the card shows what SQLite did. This takes the file's write lock for a moment |
+| Verification | Always `rows`: apply runs the statement again and commits only if it touched the same rows with the same values. Values that use the time or randomness are shown as computed when written, and only the rows are compared |
+| Triggers and cascades | They run in the preview too. The card names each trigger and the table it writes, and each table a foreign key cascades into, but not how many of their rows change |
+| Foreign keys | Enforced during a write, even if other programs using the file leave them off |
+| Another program using the file | Daita waits up to 5 seconds, then refuses with `write_lock_timeout` and writes nothing |
+| A commit SQLite refuses | Rolled back and reported as not applied. If the rollback fails too, the outcome is unknown |
+
+`WITH`, `UNION`, `UPDATE ... FROM` and an upsert from a `SELECT` all work. Refused:
+schema changes, `REPLACE` and `INSERT OR ...` (use `ON CONFLICT`), a table declared
+`ON CONFLICT REPLACE`, views, virtual tables, a file in WAL mode
+(`source_wal_not_supported`), a file inside an agent's own folder, and a write that
+touches the same row twice.
 
 ## Disable write access
 

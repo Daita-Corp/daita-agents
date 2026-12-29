@@ -33,6 +33,7 @@ from .sqlite import (
 
 def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceBackend]:
     from .sqlite_query import SQLiteQueryBackend
+    from .sqlite_write import SQLiteWriteBackend
 
     backend = SQLiteQueryBackend(context.store)
     return {
@@ -40,6 +41,9 @@ def _backends(context: SourceBackendContext) -> Mapping[SourceOperation, SourceB
         SourceOperation.TABULAR_EXPORT: backend,
         SourceOperation.LIVE_LOOKUP: backend,
         SourceOperation.CHANGE_PROBE: backend,
+        SourceOperation.RELATIONAL_WRITE: SQLiteWriteBackend(
+            context.store, agent_home=context.home, clock=context.clock
+        ),
     }
 
 
@@ -85,7 +89,7 @@ CONNECT_FORM = SourceConnectForm(
         "path": SourceFormField(
             "Database file",
             SourceFieldKind.PATH,
-            help="An existing SQLite file; Daita opens it read-only.",
+            help="An existing SQLite file. Writes stay off until you enable a table.",
             placeholder="~/data/orders.sqlite",
         )
     },
@@ -105,6 +109,7 @@ SOURCE_TYPE = SourceType(
             SourceOperation.TABULAR_EXPORT,
             SourceOperation.LIVE_LOOKUP,
             SourceOperation.CHANGE_PROBE,
+            SourceOperation.RELATIONAL_WRITE,
         }
     ),
     create_backends=_backends,
