@@ -69,6 +69,7 @@ from .sqlite_query import (
     SQLiteQueryError,
     _AdmittedSQLiteFile,
     _json_value,
+    _quoted,
     _regular_unaliased_path,
     _reject_wal_format,
     _require_admitted_identity,
@@ -1160,10 +1161,6 @@ def _write_failure(error: Exception, timeout_seconds: float) -> RelationalWriteE
         f"SQLite could not run this write: {text}",
         {"sqlite_error": name} if name else {},
     )
-
-
-def _quoted(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def _intent(facts: WriteFacts) -> str:

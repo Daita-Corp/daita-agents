@@ -54,7 +54,10 @@ column types, enum values, keys, comments, a partitioned table as one table with
 child count, and row estimates. A schema or folder name lists what it holds, capped
 at 100. A cached description answers only when the source cannot be reached, and says
 so; a table the live source no longer has is unknown even if the catalog remembers
-it. The query `*` lists every name in scope, up to 200, without columns: backends take
+it. SQLite lets text sit in a number column, so a live SQLite description adds a `note`
+to each such column, and a search hit to its table, with the count and one value. Each
+lookup checks the first 100,000 rows per table for at most half a second in all; a view,
+or a check that fails or runs out of time, gets no note. The query `*` lists every name in scope, up to 200, without columns: backends take
 `search_names` with no words as "all of them". A search asks the source for one hit more
 than its limit, so `truncated` is true whenever something was left out. A failing catalog leaves both tools answering from the source.
 

@@ -25,6 +25,12 @@ unit/integration directory hierarchy.
   pages in folder sources; `tests/live/data/test_model_documents.py`, gated by
   `DAITA_RUN_LIVE_DOCUMENTS=1`, checks that a real model joins two sheets of a
   workbook and finds a figure on a PDF page.
+  `tests/data/sqlite` covers SQLite writes and table changes;
+  `tests/live/data/test_model_sqlite_tables.py`, gated by
+  `DAITA_RUN_LIVE_SQLITE_TABLES=1`, checks that plain requests lead a real model to
+  create, fill, widen and drop a table, to stop at a refused card, to say when a table
+  needs permission, to design a table from files it finds, and to notice text in a number
+  column. The smoke does not run it.
 - `tests/artifacts`, `jobs`, `routines`, and `distribution` cover durable work
   and outputs.
 - `tests/memory`, `skills`, `semantics`, `learning`, `storage`, `security`, and

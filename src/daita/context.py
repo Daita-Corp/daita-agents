@@ -2438,8 +2438,9 @@ def _system_prompt(
             "out."
         ),
         (
-            "Check categorical values with a quick DISTINCT query when they matter. "
-            "Never silently substitute a mapping."
+            "Before you total, filter, join or copy unseen values, query once for "
+            "text in number columns, variant spellings and gaps. Handle clear cases "
+            "and say so; never map silently."
         ),
     ]
     if explicit_learning:
@@ -2703,6 +2704,14 @@ def _tool_guidance(
         and RELATIONAL_WRITE_CAPABILITY_ID not in capability_ids
         else []
     )
+    if RELATIONAL_WRITE_CAPABILITY_ID in candidates:
+        # Its own rule, not tool text: a run picks its lookups before that loads.
+        instructions.append(
+            "A new table should fit the person's own data. Unless they gave its "
+            "columns, search every source and the Working folder's files for related "
+            "data before the first CREATE TABLE. Build the columns from what you find, "
+            "and say what you used or that you found none."
+        )
     if discoverable_native:
         instructions.append(
             "Native write tool discoverable in this run: "
