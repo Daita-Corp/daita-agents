@@ -250,7 +250,8 @@ invariants: change one when a task needs it, and update this section.
   answer; no run is resumed. Code owns its state, run-count and token limits
   and the job lane's concurrency; the model owns the plan.
 - **An event trigger is one more kind of schedule.** It is a fixed read that code
-  repeats without a model, limited to queries and MCP tools without an effect. One
+  repeats without a model, limited to queries, MCP tools without an effect and the
+  reads made for checks (`routines/check_reads.py`), which no run is offered. One
   transaction saves what is new and claims the run that takes it, so an event is
   given to one run; a run that provably changed nothing gives its events back.
 - **A routine is a title, a prompt and a schedule**, optionally limited to named

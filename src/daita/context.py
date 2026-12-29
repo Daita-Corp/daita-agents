@@ -2808,9 +2808,10 @@ def _tool_guidance(
             reference(
                 "routines.create",
                 "routine_save",
-                "work at a later time, or when something happens that a query or a "
-                "read-only MCP tool can show, such as a new row or a closed ticket "
-                "(find that read first; the person is told when it happens)",
+                "work at a later time, or when something happens: a new row, a "
+                "closed ticket, a new file, a changed table, an API's answer, a "
+                "finished job (try a query, MCP or API read first; the person is "
+                "told when it happens)",
             )
         )
     if capability_ids & {"routines.create", "routines.update"}:

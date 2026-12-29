@@ -66,6 +66,7 @@ from ..capabilities import (
     ApprovalRequest,
     Capability,
     CapabilityDeclarations,
+    CapabilityInputError,
     CapabilityRegistry,
     EffectOutcome,
     ExecutionContractBindings,
@@ -255,6 +256,15 @@ from ..routines.capabilities import (
     RoutineCapabilityDomain,
     routine_capability_declarations,
 )
+from ..routines.check_reads import (
+    API_READ_TOOL_NAME,
+    CHECK_READS_DOMAIN_OWNER_ID,
+    ApiReadExecutor,
+    CheckReadsDomain,
+    FinishedWorkExecutor,
+    SourceChangesExecutor,
+    check_read_declarations,
+)
 from ..routines.checks import RoutineChecker
 from ..routines.models import (
     MAX_ROUTINE_LIST_PAGE_SIZE,
@@ -268,7 +278,6 @@ from ..routines.models import (
 )
 from ..routines.owner import (
     PreparedRoutine,
-    RoutineCheckError,
     RoutineOwner,
     save_reason,
 )
@@ -324,7 +333,11 @@ from ..sources.registry import (
     SourceType,
     SourceTypeRegistry,
 )
-from ..sources.types.folder.folder import FOLDER_ADAPTER_ID, SessionFolderSource
+from ..sources.types.folder.folder import (
+    FOLDER_ADAPTER_ID,
+    SessionFolderSource,
+    folder_source_from_registration,
+)
 from ..sources.types.postgresql.postgresql_query import (
     PostgreSQLReadDiagnostics,
     read_diagnostics,
@@ -470,7 +483,8 @@ def _backends_with(backends: SourceBackends, method: str) -> tuple[Any, ...]:
 
 _CONVERSATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _MAX_DISCOVERED_AGENTS = 100
-# What an event routine's check may read with, besides MCP tools without effects.
+# What an event routine's check may read with, besides its own reads and MCP tools
+# without effects.
 # Other data tools without an effect may still save a file, such as an export.
 CHECK_CAPABILITY_IDS = frozenset(
     {
@@ -481,10 +495,15 @@ CHECK_CAPABILITY_IDS = frozenset(
 )
 # Scheduled and job runs may use every capability except these owners'
 # (invariant 6): creating, changing or running routines and jobs, and connecting
-# sources, stays with a person. Local computer files are excluded by scope: no
-# session folder.
+# sources, stays with a person. Check reads belong to a check alone. Local computer
+# files are excluded by scope: no session folder.
 MACHINE_RUN_EXCLUDED_OWNERS = frozenset(
-    {ROUTINE_DOMAIN_OWNER_ID, JOB_DOMAIN_OWNER_ID, SOURCE_CONNECT_DOMAIN_OWNER_ID}
+    {
+        ROUTINE_DOMAIN_OWNER_ID,
+        JOB_DOMAIN_OWNER_ID,
+        SOURCE_CONNECT_DOMAIN_OWNER_ID,
+        CHECK_READS_DOMAIN_OWNER_ID,
+    }
 )
 # A run's sources are fixed when it starts (invariant 6); after source_connect
 # the person's request runs again with the new source, at most this many times.
@@ -501,6 +520,8 @@ def machine_run_excluded_owners(origin: RunOrigin) -> frozenset[str]:
 
 
 _CREDENTIAL_CLEANUP_TIMEOUT_SECONDS = 1.0
+# An event check waits this long for a source's changes; the next one sees the rest.
+SOURCE_LOOK_SECONDS = 30.0
 _RUN_ADMISSION_DRAIN_SECONDS = 30.0
 LINK_CHECK_MAX_KEYS = 50_000
 LINK_CHECK_MAX_BYTES = 16 * 1_024 * 1_024
@@ -1958,11 +1979,66 @@ class EmbeddedAgent:
             routine_declaration_bundle,
             routine_owner,
         )
-        domains = (*base_domains, distribution_domain, routine_domain)
+
+        async def look_at_source(registration: SourceRegistration) -> Path | None:
+            """Bring the change log up to date, or say why it cannot be."""
+
+            if registry.supports(registration.adapter_id, SourceOperation.FETCH):
+                raise CapabilityInputError(
+                    "source_operation_unsupported",
+                    "Daita fills an API source's folder itself; read the API with "
+                    f"{API_READ_TOOL_NAME}.",
+                )
+            state = await store.load_source_state(identity.id, registration.id)
+            if state is not None and not state.keep_current:
+                raise CapabilityInputError(
+                    "source_updates_off",
+                    "Keeping this source's catalog current is switched off.",
+                )
+            await embedded.keeper.check(registration.id, wait=SOURCE_LOOK_SECONDS)
+            facts = embedded.keeper.facts(registration.id)
+            if facts.failures:
+                raise CapabilityInputError(
+                    "source_unavailable",
+                    "The source could not be read.",
+                    {"reason": facts.error_code},
+                )
+            if registration.adapter_id != FOLDER_ADAPTER_ID:
+                return None
+            return Path(folder_source_from_registration(registration).root)
+
+        check_read_executors = (
+            SourceChangesExecutor(
+                identity.id,
+                store,
+                look=look_at_source,
+                list_artifacts=lambda limit: artifact_store.list_refs(
+                    limit=limit, newest_first=True
+                ),
+                clock=clock,
+            ),
+            ApiReadExecutor(identity.id, source_backends[SourceOperation.FETCH]),
+            FinishedWorkExecutor(
+                identity.id,
+                store,
+                lambda: distribution_owner.list(include_acknowledged=True),
+            ),
+        )
+        check_reads_domain = CheckReadsDomain(
+            check_read_declarations(check_read_executors),
+            data_view.source_outbound_sensitivity,
+        )
+        domains = (
+            *base_domains,
+            distribution_domain,
+            routine_domain,
+            check_reads_domain,
+        )
         registered_executors = (
             *base_executors,
             *distribution_lifecycle.executors,
             *routine_lifecycle.executors,
+            *check_read_executors,
         )
         if hosted:
             declared_capability_ids = {
@@ -2192,9 +2268,10 @@ class EmbeddedAgent:
                 else ()
             )
             resource_tuple = tuple(sorted(sources.resource_ids))
-            capability_ids = machine_run_capability_ids(
-                capabilities, machine_run_excluded_owners(origin)
-            )
+            excluded = machine_run_excluded_owners(origin)
+            if reads_for_check:
+                excluded -= {CHECK_READS_DOMAIN_OWNER_ID}
+            capability_ids = machine_run_capability_ids(capabilities, excluded)
             if reads_for_check:
                 capability_ids = tuple(
                     capability_id
@@ -2202,7 +2279,7 @@ class EmbeddedAgent:
                     if (
                         capability_id in CHECK_CAPABILITY_IDS
                         or capabilities.resolve_domain_owner(capability_id)
-                        == MCP_DOMAIN_OWNER_ID
+                        in {MCP_DOMAIN_OWNER_ID, CHECK_READS_DOMAIN_OWNER_ID}
                     )
                     and capabilities.capability(capability_id).operational_effect
                     is OperationalEffect.NONE
@@ -2495,11 +2572,6 @@ class EmbeddedAgent:
                 routes,
                 reads_for_check=True,
             )
-            if not fixed.capability_ids:
-                raise RoutineCheckError(
-                    "check_tool_unavailable",
-                    "This agent has no data source or MCP read to check.",
-                )
             return replace(
                 routine_execution_scope(
                     routine,

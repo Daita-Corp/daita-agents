@@ -547,6 +547,7 @@ async def test_registry_assigns_every_native_tool_to_one_static_owner(
         expected_owners = {
             "analysis",
             "artifacts",
+            "check_reads",
             "data",
             "distribution",
             "jobs",

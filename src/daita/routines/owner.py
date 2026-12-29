@@ -37,6 +37,7 @@ from ..grants import (
     text_digest,
     write_text,
 )
+from ..llm.models import ModelSensitivity
 from ..loop.models import LoopExit, Transcript
 from ..scope import SOURCE_REF_PREFIX, ScopeRefs, scope_refs
 from ..sources.models import SourceRegistration
@@ -127,6 +128,12 @@ class RoutineCheckError(RoutineError):
         super().__init__("routine_check_failed", f"The check failed. {message}"[:2_000])
         self.cause = cause
         self.details = {} if details is None else dict(details)
+
+
+# The routine to check, and how sensitive what its author has read is.
+_SavingCheck = Callable[
+    ["ScheduledRoutine", ModelSensitivity], Awaitable["CheckResult"]
+]
 
 
 class RoutineStore(Protocol):
@@ -356,12 +363,12 @@ class RoutineOwner:
         self._store = store
         self._clock = clock
         self._wake: Callable[[], None] | None = None
-        self._check: Callable[[ScheduledRoutine], Awaitable[CheckResult]] | None = None
+        self._check: _SavingCheck | None = None
         self._source_arguments: Callable[[str], tuple[str, ...]] = lambda _: ()
 
     def bind_check(
         self,
-        check: Callable[[ScheduledRoutine], Awaitable[CheckResult]],
+        check: _SavingCheck,
         source_arguments: Callable[[str], tuple[str, ...]],
     ) -> None:
         """Try each new event trigger with ``check`` before it is saved.
@@ -408,13 +415,16 @@ class RoutineOwner:
         origin_run_id: str | None = None,
         reference_at: datetime | None = None,
         relative_at: datetime | None = None,
+        request_sensitivity: ModelSensitivity = ModelSensitivity.PUBLIC,
     ) -> PreparedRoutine:
         """Validate one create (no ``routine_id``) or update and build its card.
 
         A named local instant resolves at ``reference_at`` (default: now), when
         the card was shown, so approval never moves it to a later week.
         Relative delays count from ``relative_at`` (default: ``reference_at``):
-        the save after approval passes the moment it commits.
+        the save after approval passes the moment it commits. A new trigger's
+        check runs before the card, so ``request_sensitivity`` limits what its
+        arguments may send, as it does for the same read in a run.
         """
 
         if not isinstance(intent, RoutineIntent):
@@ -626,7 +636,7 @@ class RoutineOwner:
                     "routine_event_unavailable",
                     "This agent has no model yet, so it cannot run on events.",
                 )
-            found = await self._check(routine)
+            found = await self._check(routine, request_sensitivity)
         allowed: dict[str, object] = {}
         for field, kind, asked, text in (
             (
