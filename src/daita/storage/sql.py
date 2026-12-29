@@ -1319,6 +1319,24 @@ class SQLStateStore:
             ),
         )
 
+    async def end_table_writes(
+        self, agent_id: str, source_id: str, resource_id: str
+    ) -> None:
+        """End one table's write permission and every grant to write it unasked."""
+
+        def write(connection: SQLConnection) -> None:
+            _source_store.delete_write_scope(
+                connection, agent_id, source_id, resource_id
+            )
+            _conversation_store.end_table_grants(
+                connection, agent_id, source_id, resource_id
+            )
+            _routine_store.end_table_grants(
+                connection, agent_id, source_id, resource_id
+            )
+
+        await run_sql_transaction(self._database, write)
+
     async def load_effect_receipt(
         self,
         agent_id: str,

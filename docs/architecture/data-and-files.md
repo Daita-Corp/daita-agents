@@ -271,6 +271,8 @@ Each type owns its settings, and shared code reads them without naming a type:
 - `local_files`: the type reads the computer's files. A registry built with
   `local_files=False` (hosted compositions) skips such types, built-in or passed
   in `AgentConfig.source_types`, so their stored sources stay unavailable.
+- `creates_tables`: the write backend also takes schema statements, so `data_write` is
+  offered on a fully readable source before any table has a write scope.
 
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
@@ -600,10 +602,25 @@ closes, so a write holds `SOURCE_FILE_LOCKS` for its transaction and a read take
 close its own descriptor (`close_source_descriptor`): never `os.close` a source file
 directly.
 
+It also takes the `SCHEMA_OPERATIONS` (`domains/data/sql/contracts.py`): `create_table`,
+`add_column`, `create_index` and `drop_table`. They run and are fingerprinted the same
+way without the row log, as the original text because the parser respells types, under an
+authorizer that admits that change to that table plus SQLite's own `sqlite_*` steps.
+`grant_facts` is always `None` for them, so no grant skips the card. `create_table` has
+no scope to check: the card is the permission, so a name already in the file is refused
+inside the transaction. Creating or dropping a table first ends the name's write scope
+and its `TableWriteGrant`s in conversations and routines, in one state transaction
+(`end_table_writes`) between the statement and its `COMMIT`: an interruption loses a
+permission rather than leaving one behind. That transaction is `BEGIN EXCLUSIVE`, so no
+reader can hold up the `COMMIT`. After the commit, `DataCapabilityDomain` calls the
+host's `schema_changed`, which fits the table's stored scope to the change
+(`_keep_permission_with_schema` in `hosting/sources.py`) and refreshes the catalog. A
+failure there is reported in the output's `note`, never as a failed write.
+
 The permission recheck before every write is shared (`sources/write_permission.py`).
 A native write in a routine's sub-run is refused at once (`approval_unavailable`).
 A job, its sub-runs and a routine's run ask, as a chat does. Full request
-sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
+sensitivity must fit the source's classification. Other DDL, `TRUNCATE`, `COPY`, `MERGE`,
 a statement's own `RETURNING`, chunking, automatic retry and replay are not supported.
 
 ## HTTP API sources

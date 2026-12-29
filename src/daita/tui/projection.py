@@ -1048,6 +1048,25 @@ def _delivery_targets(plan: object) -> str:
     )
 
 
+def _changed_rows(preview: dict[str, object]) -> list[str]:
+    return [
+        "Columns changed: "
+        + json.dumps(preview.get("columns_changed"), ensure_ascii=True),
+        f"Preview: {preview.get('affected_rows')} row(s) change: "
+        f"{preview.get('inserted_rows')} insert, "
+        f"{preview.get('updated_rows')} update, "
+        f"{preview.get('deleted_rows')} delete; "
+        f"{preview.get('skipped_rows')} left as they are.",
+        "Bounded sample: " + json.dumps(preview.get("samples"), ensure_ascii=True),
+        "Before committing, Daita compares "
+        + (
+            "the rows the statement touched with these rows."
+            if preview.get("verification") == "rows"
+            else "only the number of rows the statement touched, not which rows."
+        ),
+    ]
+
+
 def approval_summary(arguments_text: str, capability_id: str) -> str:
     """Summarize only the frozen document handed to the approval handler."""
     try:
@@ -1063,27 +1082,25 @@ def approval_summary(arguments_text: str, capability_id: str) -> str:
         assert isinstance(target, dict)
         assert isinstance(preview, dict)
         warnings = preview.get("warnings") or ()
+        columns = json.dumps(preview.get("columns_changed"), ensure_ascii=True)
+        change = {
+            "create_table": f"Creates a new table with these columns: {columns}",
+            "add_column": f"Adds this column to the table: {columns}",
+            "create_index": "Adds an index to the table. No rows change.",
+            "drop_table": (
+                "WARNING: deletes the table, its indexes and triggers, and its "
+                f"{preview.get('deleted_rows')} row(s)."
+            ),
+        }.get(str(preview.get("operation")))
         lines = [
             f"Connection: {target.get('source_name')}",
             f"Table: {target.get('name')}",
             f"SQL: {preview.get('sql')}",
-            "Columns changed: "
-            + json.dumps(preview.get("columns_changed"), ensure_ascii=True),
-            f"Preview: {preview.get('affected_rows')} row(s) change: "
-            f"{preview.get('inserted_rows')} insert, "
-            f"{preview.get('updated_rows')} update, "
-            f"{preview.get('deleted_rows')} delete; "
-            f"{preview.get('skipped_rows')} left as they are.",
-            "Bounded sample: " + json.dumps(preview.get("samples"), ensure_ascii=True),
         ]
-        lines.append(
-            "Before committing, Daita compares "
-            + (
-                "the rows the statement touched with these rows."
-                if preview.get("verification") == "rows"
-                else "only the number of rows the statement touched, not which rows."
-            )
-        )
+        if change is not None:
+            lines.append(change)
+        else:
+            lines += _changed_rows(preview)
         if "updated_rows_not_identified" in warnings:
             lines.append(
                 "WARNING: this table has no key Daita can show, so the sample cannot "
@@ -1124,7 +1141,10 @@ def approval_summary(arguments_text: str, capability_id: str) -> str:
                 "from this change and are not previewed."
             )
         lines.append(
-            "Check that these are the intended entities and values. Samples are not a complete inventory or proof of business meaning. Approval permits this exact operation once; changed state is rechecked before execution."
+            "Approval permits this exact statement once; Daita runs it only if the "
+            "table is still as shown."
+            if change is not None
+            else "Check that these are the intended entities and values. Samples are not a complete inventory or proof of business meaning. Approval permits this exact operation once; changed state is rechecked before execution."
         )
         return (
             sanitize_terminal_text(

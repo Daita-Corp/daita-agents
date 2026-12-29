@@ -203,6 +203,10 @@ class SourcePermissionStore(SourceReadScopeStore, Protocol):
         source_id: str,
     ) -> tuple[RelationalWriteScope, ...]: ...
 
+    async def end_table_writes(
+        self, agent_id: str, source_id: str, resource_id: str
+    ) -> None: ...
+
 
 @runtime_checkable
 class ChangeProbeBackend(Protocol):

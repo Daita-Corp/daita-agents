@@ -36,12 +36,19 @@ async def writable_source(
     return registration
 
 
-async def current_write_scope(
+def _not_allowed(facts: WriteFacts) -> RelationalWriteError:
+    return RelationalWriteError(
+        "resource_write_not_allowed",
+        f"{facts.table} no longer has the permission this write needs.",
+    )
+
+
+async def readable_write_scopes(
     sources: SourcePermissionStore,
     registration: SourceRegistration,
     facts: WriteFacts,
-) -> RelationalWriteScope:
-    """Recheck stored permission: it can change while a write waits."""
+) -> tuple[RelationalWriteScope, ...]:
+    """The source's write scopes, once every table this write names is readable."""
 
     try:
         scopes = await sources.list_relational_write_scopes(
@@ -55,15 +62,29 @@ async def current_write_scope(
             "source_permission_state_invalid",
             "Stored source permission state is missing or invalid.",
         ) from None
-    scope = next(
-        (item for item in scopes if item.resource_id == facts.resource_id), None
-    )
     denied = denied_relations(facts, read_scope)  # type: ignore[arg-type]
-    if scope is None or denied is None or denied:
-        raise RelationalWriteError(
-            "resource_write_not_allowed",
-            f"{facts.table} no longer has the permission this write needs.",
-        )
+    if denied is None or denied:
+        raise _not_allowed(facts)
+    return scopes
+
+
+async def current_write_scope(
+    sources: SourcePermissionStore,
+    registration: SourceRegistration,
+    facts: WriteFacts,
+) -> RelationalWriteScope:
+    """Recheck stored permission: it can change while a write waits."""
+
+    scope = next(
+        (
+            item
+            for item in await readable_write_scopes(sources, registration, facts)
+            if item.resource_id == facts.resource_id
+        ),
+        None,
+    )
+    if scope is None:
+        raise _not_allowed(facts)
     if scope.authorization_fingerprint != relational_write_authorization_fingerprint(
         source=registration, scope=scope
     ):
@@ -72,11 +93,8 @@ async def current_write_scope(
             "Stored source permission state is missing or invalid.",
         )
     if write_permission_issue(scope, facts) is not None:
-        raise RelationalWriteError(
-            "resource_write_not_allowed",
-            f"{facts.table} no longer has the permission this write needs.",
-        )
+        raise _not_allowed(facts)
     return scope
 
 
-__all__ = ["current_write_scope", "writable_source"]
+__all__ = ["current_write_scope", "readable_write_scopes", "writable_source"]

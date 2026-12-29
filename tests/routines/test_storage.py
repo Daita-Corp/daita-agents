@@ -118,6 +118,32 @@ async def test_store_admits_lists_reopens_and_hides_cross_agent_routines(
         await reopened.close()
 
 
+async def test_ending_a_tables_writes_ends_only_that_grant(tmp_path: Path) -> None:
+    grants = tuple(
+        TableWriteGrant(
+            source_id="source-1",
+            resource_id=f"resource-{name}",
+            table=f"main.{name}",
+            operations=("insert",),
+            permission_fingerprint="sha256:" + "1" * 64,
+        )
+        for name in ("dropped", "kept")
+    )
+    store = await SQLiteStateStore.open(tmp_path / "state.db")
+    try:
+        saved = await store.admit_scheduled_routine(
+            replace(routine_record(), grants=grants)
+        )
+        await store.end_table_writes("agent-1", "source-1", "resource-dropped")
+
+        # The rest of the routine, its revision included, is as it was.
+        assert await store.load_scheduled_routine("agent-1", "routine-1") == replace(
+            saved, grants=grants[1:]
+        )
+    finally:
+        await store.close()
+
+
 async def test_pre_run_escalation_finalization_rolls_back_as_one_transaction(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

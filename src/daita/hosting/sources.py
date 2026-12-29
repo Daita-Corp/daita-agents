@@ -18,6 +18,7 @@ from ..catalog.models import (
 )
 from ..catalog.protocols import CatalogStoreError
 from ..domains.data import CatalogDataView
+from ..domains.data.sql import NEW_TABLE_MAX_ROWS, WriteFacts
 from ..sources.errors import RelationalWriteError
 from ..sources.models import SourceRegistration
 from ..sources.registry import SourceOperation, SourceTypeRegistry
@@ -368,6 +369,74 @@ def _within(scope: RelationalWriteScope, stored: RelationalWriteScope | None) ->
         and set(scope.allowed_update_columns) <= set(stored.allowed_update_columns)
         and scope.max_rows <= stored.max_rows
     )
+
+
+async def _keep_permission_with_schema(
+    store: StateStore,
+    inspect_write_table: Callable[..., Awaitable[Mapping[str, tuple[str, ...]]]],
+    agent_id: str,
+    source_id: str,
+    facts: WriteFacts,
+) -> None:
+    """Store the write permission a person approved with one schema statement.
+
+    A new table gets every operation and column, and an added column joins the
+    columns its table already allows. A dropped table's permission ended before the
+    drop; ending it again catches one a person gave while the drop ran.
+    """
+
+    if facts.operation == "create_index":
+        return
+    if facts.operation == "drop_table":
+        await store.end_table_writes(agent_id, source_id, facts.resource_id)
+        return
+    registration = await store.load_source(agent_id, source_id)
+    read_scope = await store.load_source_read_scope(agent_id, source_id)
+    if registration is None or not registration.active or read_scope is None:
+        raise ValueError("the source is no longer active")
+    stored = {
+        scope.resource_id: scope
+        for scope in await store.list_relational_write_scopes(agent_id, source_id)
+    }
+    scope = stored.pop(facts.resource_id, None)
+    live = await inspect_write_table(
+        agent_id=agent_id, source_id=source_id, table=facts.table
+    )
+    if facts.operation == "create_table":
+        scope = RelationalWriteScope(
+            agent_id=agent_id,
+            source_id=source_id,
+            resource_id=facts.resource_id,
+            table=facts.table,
+            allowed_operations=live["operations"],
+            allowed_insert_columns=live["insert_columns"],
+            allowed_update_columns=live["update_columns"],
+            max_rows=NEW_TABLE_MAX_ROWS,
+            authorization_fingerprint="sha256:" + "0" * 64,
+        )
+    elif scope is not None:
+        added = set(facts.insert_columns) & set(live["columns"])
+        scope = replace(
+            scope,
+            allowed_insert_columns=(
+                tuple({*scope.allowed_insert_columns, *added})
+                if "insert" in scope.allowed_operations
+                else ()
+            ),
+            allowed_update_columns=(
+                tuple({*scope.allowed_update_columns, *added})
+                if "update" in scope.allowed_operations
+                else ()
+            ),
+        )
+    if scope is not None:
+        stored[facts.resource_id] = replace(
+            scope,
+            authorization_fingerprint=relational_write_authorization_fingerprint(
+                source=registration, scope=scope
+            ),
+        )
+    await store.replace_source_permission_scopes(read_scope, tuple(stored.values()))
 
 
 async def _build_source_permissions_preview(

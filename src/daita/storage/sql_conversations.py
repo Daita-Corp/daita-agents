@@ -12,7 +12,7 @@ from datetime import datetime
 
 from ..artifacts.models import ArtifactRef, artifact_ref_from_mapping
 from ..capabilities import ExecutionScopeKind
-from ..grants import ConversationPermissions
+from ..grants import ConversationPermissions, without_table
 from ..jobs.models import LIVE_JOB_STATES, MAX_JOB_LIST_PAGE_SIZE
 from ..llm.models import (
     CanonicalMessage,
@@ -475,6 +475,19 @@ def save_permissions(connection: SQLConnection, value: ConversationPermissions) 
             "VALUES (?, ?, ?)",
             (*key, encode_conversation_permissions(value)),
         )
+
+
+def end_table_grants(
+    connection: SQLConnection, agent_id: str, source_id: str, resource_id: str
+) -> None:
+    for (conversation_id,) in connection.execute(
+        "SELECT conversation_id FROM conversation_permissions WHERE agent_id = ?",
+        (agent_id,),
+    ).fetchall():
+        held = load_permissions(connection, agent_id, conversation_id)
+        left = without_table(held.grants, source_id, resource_id)
+        if left != held.grants:
+            save_permissions(connection, replace(held, grants=left))
 
 
 def clear_conversations(connection: SQLConnection, agent_id: str) -> int:

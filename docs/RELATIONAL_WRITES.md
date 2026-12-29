@@ -3,7 +3,8 @@
 Daita starts with read access. You can separately allow it to insert, update or
 delete rows in named PostgreSQL, MySQL or SQLite tables. The agent writes one SQL
 statement with `data_write`; Daita previews it, a person approves it, and Daita
-applies it once with a receipt. PostgreSQL, MySQL (including MariaDB) and SQLite are
+applies it once with a receipt. In a SQLite file it can also
+[create and change tables](#create-and-change-tables). PostgreSQL, MySQL (including MariaDB) and SQLite are
 the source types that can be written: files and folders cannot. Most of this page
 describes PostgreSQL; [MySQL and MariaDB](#mysql-and-mariadb) and [SQLite](#sqlite)
 list how they differ.
@@ -257,8 +258,9 @@ while keeping the count, which PostgreSQL's row comparison catches.
 ## SQLite
 
 The same rules, approval and receipts apply to a SQLite file you attach. Its tables are
-named `main.<table>`, and parameters are `?`. Attaching a file still grants no write:
-enable each table in `/source permissions`.
+named `main.<table>`, and parameters are `?`. Attaching a file still grants no write to
+its tables: enable each one in `/source permissions`. A table the agent creates with your
+approval needs no separate step.
 
 | Difference | How Daita handles it |
 | --- | --- |
@@ -271,10 +273,45 @@ enable each table in `/source permissions`.
 | A commit SQLite refuses | Rolled back and reported as not applied. If the rollback fails too, the outcome is unknown |
 
 `WITH`, `UNION`, `UPDATE ... FROM` and an upsert from a `SELECT` all work. Refused:
-schema changes, `REPLACE` and `INSERT OR ...` (use `ON CONFLICT`), a table declared
+other schema changes than the four below, `REPLACE` and `INSERT OR ...` (use `ON CONFLICT`), a table declared
 `ON CONFLICT REPLACE`, views, virtual tables, a file in WAL mode
 (`source_wal_not_supported`), a file inside an agent's own folder, and a write that
 touches the same row twice.
+
+### Create and change tables
+
+Four schema statements work on a SQLite source, one per call. Each always asks: "always
+allow" and a routine's permissions never cover them.
+
+| Statement | Needs | After you approve |
+| --- | --- | --- |
+| `CREATE TABLE` | Permission to read the whole source | The agent may insert, update and delete rows in the new table, up to 1,000 per write. Each write asks as usual |
+| `ALTER TABLE ... ADD COLUMN` | Write permission on the table | The new column joins the inserts and updates the table already allows. An earlier "always allow" for the table ends |
+| `CREATE INDEX` | Write permission on the table | Permission stays as it was |
+| `DROP TABLE` | Write permission that includes delete | The table's permission is removed, with every "always allow" for it in chats and routines |
+
+The card shows the statement and the resulting columns. For a drop it shows how many
+rows are lost, which the table's row limit does not cap, and the tables a foreign key
+cascades into. Daita runs the statement in a transaction for the card and rolls it back,
+then runs it again after approval, only if the table is still as shown. For a drop that
+includes the number of rows, not their values.
+
+- `CREATE TABLE` on a name that exists is refused, with or without `IF NOT EXISTS`, so
+  approving it can never open a table that was already in the file.
+- A table created again under an old name starts fresh: earlier permission and "always
+  allow" for that name end first.
+- A drop ends the table's permission just before it commits, so an interruption can't
+  leave permission behind for a later table of that name. If the drop then fails, the
+  table is still there and you set its permission again in `/source permissions`.
+- If a table is created or changed but its permission could not be saved, the result says
+  so. Set it in `/source permissions`.
+- A statement has 5 seconds. An index on a table with millions of rows can need longer;
+  it is refused and nothing changes.
+
+Refused: renames, `DROP COLUMN`, `DROP INDEX`, views, triggers, virtual and temporary
+tables, `CREATE TABLE ... AS SELECT` (create the table, then `INSERT ... SELECT`), and
+more than one change in a statement. `WITHOUT ROWID`, `VIRTUAL` generated columns and
+`ON CONFLICT` clauses in a `CREATE TABLE` do not parse yet, so they are refused too.
 
 ## Disable write access
 
