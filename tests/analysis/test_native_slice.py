@@ -6,10 +6,12 @@ import asyncio
 import json
 import os
 import sqlite3
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,9 @@ from daita import (
     Agent,
     AgentEvent,
     AgentEventKind,
+    ApprovalDecision,
+    ApprovalRequest,
+    HttpSource,
     IntervalSchedule,
     RoutineIntent,
 )
@@ -34,7 +39,7 @@ from daita.sources.models import SourceRegistration
 from daita.sources.types.sqlite.sqlite_query import SQLiteQueryBackend
 from tests.artifacts._public_surface_support import _profile, _tool
 from tests.support.analysis import facts as evidence_facts
-from tests.support.toolbox_model import ToolboxAwareMockModelProvider
+from tests.support.toolbox_model import ToolboxAwareMockModelProvider, result_ref
 from tests.support.workspace import workspace_for
 
 
@@ -1102,6 +1107,154 @@ async def test_real_python_broker_reads_and_denies_recursive_calls(
             ]
             > 0
         )
+    finally:
+        await agent.close()
+
+
+@pytest.fixture
+def awards_api() -> Iterator[tuple[str, list[str]]]:
+    """A loopback API without a key, and the paths it was asked for."""
+
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            del args
+
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            body = json.dumps({"results": [{"amount": 17}, {"amount": 25}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_python_computes_on_a_fetched_page_by_result_ref(tmp_path, awards_api):
+    base, seen = awards_api
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        return ApprovalDecision.APPROVE
+
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool("page", "api_fetch", {"url": f"{base}/awards"}),
+            _tool("note", "file_write", {"name": "note.txt", "content": "42"}),
+            # A saved file is no read: refused, and the next cell still works.
+            _tool(
+                "refused",
+                "python_execute",
+                {
+                    "code": "print(inputs.get('note'))",
+                    "inputs": {
+                        "note": {
+                            "kind": "tool_result",
+                            "result_ref": result_ref("note"),
+                        }
+                    },
+                },
+            ),
+            _tool(
+                "sum",
+                "python_execute",
+                {
+                    "code": "import json\n"
+                    "page = json.loads(inputs.get('p1')['data']['body'])\n"
+                    "print(sum(row['amount'] for row in page['results']))",
+                    "inputs": {
+                        "p1": {"kind": "tool_result", "result_ref": result_ref("page")}
+                    },
+                },
+            ),
+            ModelResponse(finish_reason=FinishReason.STOP, text="42"),
+        )
+    )
+    agent = await Agent.create(
+        "bind-page",
+        root=tmp_path,
+        model=model,
+        model_profile=_profile(model),
+        workspace=workspace_for(tmp_path),
+        approval_handler=approve,
+    )
+    try:
+        result = await agent.run(f"Total the awards at {base}/awards.")
+        assert result.kind is LoopExitKind.COMPLETED, result
+        transcript = await agent.transcript(result.run_id)
+        cells = {
+            call.id: json.loads(canonical_json(output.output))["data"]
+            for call, output in transcript.tool_pairs
+            if output is not None and not output.is_error
+        }
+        assert "note" in cells and cells["refused"]["status"] == "state_lost"
+        assert cells["sum"]["status"] == "success", cells["sum"]
+        assert cells["sum"]["stdout"] == "42\n"
+        assert seen == ["/awards"]
+    finally:
+        await agent.close()
+
+
+# With an API source attached, the cell's surface does hold api_fetch.
+@pytest.mark.parametrize("source_attached", (False, True))
+async def test_python_cannot_fetch_a_url_even_from_an_allowed_host(
+    tmp_path, awards_api, source_attached
+):
+    base, seen = awards_api
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.APPROVE
+
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool("page", "api_fetch", {"url": f"{base}/awards"}),
+            _tool(
+                "cell",
+                "python_execute",
+                {
+                    "code": f"args = {{'url': '{base}/more'}}\n"
+                    "for r in [tools.call('api_fetch', args), "
+                    "tools.batch([{'name': 'api_fetch', 'arguments': args}])[0]]:\n"
+                    "    print(r['output']['error']['code'])",
+                    # Taking the page as an input opens no way to call its tool.
+                    "inputs": {
+                        "p1": {"kind": "tool_result", "result_ref": result_ref("page")}
+                    },
+                },
+            ),
+            ModelResponse(finish_reason=FinishReason.STOP, text="Refused."),
+        )
+    )
+    agent = await Agent.create(
+        "fetch-in-python",
+        root=tmp_path,
+        model=model,
+        model_profile=_profile(model),
+        workspace=workspace_for(tmp_path),
+        approval_handler=approve,
+    )
+    try:
+        if source_attached:
+            await agent.attach(HttpSource(base, None, name="Awards"))
+        result = await agent.run(f"Read {base}/awards.")
+        transcript = await agent.transcript(result.run_id)
+        cell = next(
+            output for call, output in transcript.tool_pairs if call.id == "cell"
+        )
+        assert cell is not None
+        data = json.loads(canonical_json(cell.output))["data"]
+        assert data["stdout"].split() == ["analysis_child_not_admitted"] * 2, data
+        assert seen == ["/awards"] and len(asked) == 1
     finally:
         await agent.close()
 

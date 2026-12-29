@@ -2591,7 +2591,8 @@ def _tool_guidance(
             "Every total, average, percentage or difference you report comes from a tool, "
             "never from your head, even for a few numbers. Aggregate stored rows with "
             "data_query, which refuses typed-in values; for other numbers, load "
-            "python_execute with toolbox_load and write them in the code."
+            "python_execute with toolbox_load, then give it the call's result_ref in "
+            "inputs or write the numbers in the code."
         )
     if "analysis.execute" in candidates and (
         programmatic_reads_requested or (capture_requested and arrow_export_candidate)

@@ -171,6 +171,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **The agent works out totals with a tool, not in its head.** Totals, averages,
   percentages and differences now come from SQL or Python, even for a few numbers.
   A model could read the right figures from an API and still add them up wrong.
+- **Python can compute on a page `api_fetch` read without a source.** The tool told the
+  model to pass the page to `python_execute`, but that always failed and closed the
+  Python session. Code in a cell still cannot fetch a URL itself, so every new host
+  keeps its approval card.
 
 ## 1.3.11 (2026-12-21)
 

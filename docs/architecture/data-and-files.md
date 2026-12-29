@@ -671,9 +671,10 @@ run) lets later calls to that host, such as further pages, through without one.
 only for `CHANGE_INFRASTRUCTURE` and `START_JOB` (`job_start`), and every other
 effect stays on demand. The
 data domain admits the route only in runs a person started, wherever the HTTP
-source type is registered. Nothing is attached or saved. The model computes on a
-response by writing its values in `python_execute` code; Python inputs do not
-accept this route's `result_ref`. An HTTP 401 or 403 points the model at
+source type is registered. Nothing is attached or saved. A response can be
+computed on with `python_execute`, which takes the call's `result_ref` as an input
+(`analysis_input_capability_ids`). Code in a cell cannot call this route, so a new
+host is never reached without its card. An HTTP 401 or 403 points the model at
 `source_connect`.
 
 Every type declares one `SourceConnectForm` on its `SourceType.connect`

@@ -2316,6 +2316,10 @@ class CapabilityRuntime:
             if not (
                 self._analysis_read_eligible(owner, capability)
                 or self._analysis_capture_eligible(owner, capability)
+                or capability.id
+                in getattr(
+                    self._domains[owner], "analysis_input_capability_ids", frozenset()
+                )
             ):
                 raise CapabilityInputError(
                     "analysis_authority_revoked",

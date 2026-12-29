@@ -302,6 +302,9 @@ class DataCapabilityDomain:
     # Reading the agent's own outputs is an effect-free read without source
     # access (AccessMode.NONE); analysis code may call it.
     programmatic_read_capability_ids = OUTPUT_CAPABILITY_IDS
+    # Analysis may take these finished results as inputs, but its code may not call
+    # them: a keyless fetch needs a person to allow its host.
+    analysis_input_capability_ids = frozenset({FETCH_URL_CAPABILITY_ID})
 
     def __init__(
         self,
