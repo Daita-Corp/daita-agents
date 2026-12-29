@@ -448,14 +448,26 @@ RoutineSchedule: TypeAlias = (
 )
 
 
+NEW = "new"
+SETTLING = "settling"
+OWN = "saved_by_this_routine"
+
+
 @dataclass(frozen=True, slots=True)
 class CheckItem:
-    """One item a check returned: its identity, and what the run is told of it."""
+    """One item a check returned: its identity, and what the run is told of it.
+
+    A file still being copied is held back until it settles, and one the routine
+    saved itself is known at once, so neither starts a run now.
+    """
 
     key: str
     facts: FrozenJsonObject
+    state: str = NEW
 
     def __post_init__(self) -> None:
+        if self.state not in {NEW, SETTLING, OWN}:
+            raise ValueError("check item state is invalid")
         _text(self.key, "event key", maximum=MAX_EVENT_KEY_BYTES)
         object.__setattr__(self, "facts", FrozenJsonObject.from_mapping(self.facts))
 
@@ -1017,6 +1029,13 @@ def routine_subrun_conversation(occurrence_id: str, delegation_id: str) -> str:
     """
 
     return f"{occurrence_id}:{delegation_id}"
+
+
+def routine_subrun_occurrence(conversation_id: str) -> str | None:
+    """The occurrence whose sub-run has this conversation, if it is one."""
+
+    occurrence_id, separator, _ = conversation_id.rpartition(":")
+    return occurrence_id if separator and occurrence_id else None
 
 
 def routine_subrun_conversation_range(occurrence_id: str) -> tuple[str, str]:

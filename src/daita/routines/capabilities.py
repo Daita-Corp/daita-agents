@@ -185,6 +185,7 @@ class _RoutineSaveExecutor(_RoutineExecutor):
             routine_id=routine_id if isinstance(routine_id, str) else None,
             expected_revision=expected if isinstance(expected, int) else None,
             origin_run_id=request.run_id,
+            request_sensitivity=request.request_sensitivity,
             reference_at=(
                 datetime.fromisoformat(reference)
                 if isinstance(reference, str)
@@ -554,12 +555,14 @@ def _schedule_schema() -> dict[str, object]:
             "anchor_at|anchor_after_seconds. once_next_weekday: timezone, weekday "
             "(Mon=1), hour, minute. calendar: timezone, hour, minute, optional "
             "weekdays/month_days/months. ISO 8601 with offset; IANA zones. "
-            "event: code repeats a read, no model: tool (data_query or an "
-            "MCP read), arguments, interval_seconds (default 300), and either items "
-            "(JSON pointer to the list, newest first) with id_fields (field names; "
-            "unseen ones are events; updated_at catches changes) or value "
-            "(pointer) with equals|above|below. once=true ends after one run. "
-            "Pointers: /rows, /rows/0/status, /text/0/items."
+            "event: code repeats a read, no model: tool, arguments, "
+            "interval_seconds (default 300), and items (JSON pointer to a list, "
+            "newest first) with id_fields (unseen ones are events; add updated_at "
+            "for changes) or value (pointer) with equals|above|below. once=true "
+            "ends after one run. Tools: data_query (/rows), MCP reads (/text/0/..), "
+            "and only here source_changes {source} (files, tables: /changes, "
+            "sequence), api_read {source, path, query} (GET: /body/..), "
+            "finished_work {routine_id?} (jobs, routines: /finished, delivery_id)."
         ),
         "properties": {
             "kind": {

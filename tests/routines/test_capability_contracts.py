@@ -259,7 +259,7 @@ def test_routine_save_stays_small_as_sent():
             "input_schema": merged,
         }
     )
-    assert len(sent) <= 3_200
+    assert len(sent) <= 3_400
 
 
 @pytest.mark.parametrize(

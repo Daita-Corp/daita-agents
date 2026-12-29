@@ -14,8 +14,13 @@ upgraded home; it says the home is newer and leaves it unchanged.
   after its run. The confirm card shows the exact read and says that whoever can change
   what it reads can start a run. A check that keeps failing, or events that start more
   than 20 runs in an hour, stop the routine for you to look at. `/routines` shows which
-  event started each run. In Python the schedule is an `EventSchedule`. HTTP APIs,
-  folder contents and Daita's own events cannot start a routine yet.
+  event started each run. In Python the schedule is an `EventSchedule`.
+- **Files, tables, APIs and finished work can start a routine too.** Ask for "when a new
+  invoice lands in this folder", "when a column is dropped", "when the build API says it
+  failed" or "when that job finishes". A file counts once it has stopped changing, an API
+  check saves no file, and a routine is not started by its own files or results. The first
+  check of a new trigger sends an API or MCP server nothing more sensitive than the chat
+  itself may.
 - **Connect a model provider once, then switch in one step.** `/model` opens on the
   models you have used, with the one in use marked: press Enter to switch, `d` to
   disconnect. Each entry keeps its model, limits, reasoning level and login, so going

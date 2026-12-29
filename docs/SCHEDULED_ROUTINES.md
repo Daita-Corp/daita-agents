@@ -1,8 +1,8 @@
 # Scheduled routines
 
 A routine is a title, a prompt and a schedule. Instead of a time, the schedule
-can be [an event](#running-on-events): new rows in a table, a new email, a CI run
-that finished. Optionally it names the sources to use. Each time it is due, Daita runs the agent on the prompt exactly as if
+can be [an event](#running-on-events): new rows in a table, a new file in a folder, a
+new email, an API's answer, a job that finished. Optionally it names the sources to use. Each time it is due, Daita runs the agent on the prompt exactly as if
 you had asked it, with the agent's current model, and puts the answer in the
 conversation's Inbox. Reads just run. A write to a source or an external
 action asks you first, as it would in a chat, unless you
@@ -112,7 +112,7 @@ starts only when the check finds something new.
 
 | Field | Meaning |
 | --- | --- |
-| `tool`, `arguments` | The read: `data_query` over any connected source it can query, or an MCP tool you admitted as read-only. |
+| `tool`, `arguments` | The read: `data_query` over any connected source it can query, an MCP tool you admitted as read-only, or one of the three [reads made for checks](#files-tables-apis-and-finished-work). |
 | `items`, `id_fields` | Where the result's list is, and what identifies one item. Each identity Daita has not seen is an event. Add a field such as `updated_at` to be told about changes too. |
 | `value` with `equals`, `above` or `below` | Instead of `items`: one value, which is an event when it becomes true, and again after it was false. |
 | `interval_seconds` | Time between checks: 300 by default, at least 60. |
@@ -143,13 +143,45 @@ any structured result under `/structured`; text that holds JSON is read as JSON,
 
 A check sees only what its read returns. Something that appears and disappears
 between two checks is missed, and so is anything beyond the result's limit (100 rows
-or 16 KB for `data_query`, 1,000 items for MCP), so return the newest items first and
+or 16 KB for `data_query`, 1,000 items for the others), so return the newest items first and
 only the fields you need. Events are kept for 90 days, up to 10,000 per agent; one
-that returns after it was dropped counts as new. HTTP APIs, folder contents and
-Daita's own events cannot start a routine yet.
+that returns after it was dropped counts as new.
 
 `/routines` and `daita routines inspect` show the read, its last check and which event
 started each run. Daita checks only while its host runs, and catches up afterwards.
+
+### Files, tables, APIs and finished work
+
+Three reads exist only for checks. No chat, routine or job can call them.
+
+| `tool` | `arguments` | Result |
+| --- | --- | --- |
+| `source_changes` | `source` | `/changes`, by `sequence`: files, tables and views that were added, changed or removed in an attached folder or database. A changed table lists its `columns_added`, `columns_removed` and `columns_retyped`; new rows are not a change, use `data_query` for those. |
+| `api_read` | `source`, `path`, `query` | `/body`: the JSON an attached [HTTP API](HTTP_API_SOURCES.md) answers to one GET, up to 200 KB. Nothing is saved to the source's folder. |
+| `finished_work` | `routine_id` (optional) | `/finished`, by `delivery_id`: background jobs and other routines' runs that ended, well or not, each with the start of its result. With `routine_id`, only that routine's. |
+
+```json
+{
+  "kind": "event",
+  "tool": "source_changes",
+  "arguments": {"source": "Invoices"},
+  "items": "/changes",
+  "id_fields": ["sequence"]
+}
+```
+
+- **A folder shows its data files only**: CSV, TSV, JSON, NDJSON, Parquet, Excel and PDF.
+- **A file counts once it has stopped changing** between two checks, so a run never gets
+  half a copy; expect one more interval of delay. A file still being copied while you
+  save the routine is an event when it changes again. A file that changes at every check,
+  such as a log, never counts; read its new rows with `data_query`.
+- **A routine does not start itself.** Files it saved, and its own results, are left
+  out. A routine that watches all finished work also skips the results of others that
+  do.
+- `source_changes` uses the source's catalog, so it is refused when keeping that
+  catalog current is switched off, and for an API source, whose folder Daita fills.
+- The first check happens before you see the card. As with `api_fetch`, a chat that
+  holds data more sensitive than the API may receive cannot save such a routine.
 
 ## Creating and changing a routine
 
