@@ -108,7 +108,6 @@ from ...scope import (
 from ...sources.backends import ExactTabularExportBackend, ExactTabularProgress
 from .controller import (
     DATA_EXPORT_TABULAR_CAPABILITY_ID,
-    OUTPUT_CAPABILITY_IDS,
     TEXT_READ_CAPABILITY_ID,
 )
 from .scratch_query import SCRATCH_RESULT_KEYS, ScratchQueries
@@ -1466,11 +1465,6 @@ class ArtifactCapabilityDomain:
     """Own artifact availability, provenance, conversion, and delivery rules."""
 
     domain_owner_id = ARTIFACT_DOMAIN_OWNER_ID
-    # These local inventory/preview contracts intentionally have AccessMode.NONE:
-    # they do not grant catalog-source access. They are explicit effect-free reads.
-    # Outputs are read through file_read and file_search (the data domain);
-    # analysis may take those results as inputs.
-    programmatic_read_capability_ids = OUTPUT_CAPABILITY_IDS
 
     def __init__(
         self,
