@@ -1295,7 +1295,7 @@ def test_attempt_observation_bounds_and_unsafe_correlation_are_inert():
 @pytest.mark.parametrize("stop", ["deadline", "cancel", "progress_timeout"])
 @pytest.mark.parametrize("progress", ["silent", "arguments"])
 async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
-    routed, stop, progress
+    routed, stop, progress, monkeypatch
 ):
     """Contain the captured partial-argument symptom; this is not a causal repair."""
     import json
@@ -1311,7 +1311,13 @@ async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
     from tests.support.job_benchmarks import RecordingProvider
     from tests.support.loop import NOW, ScriptedTools, TranscriptContext
 
+    # Real limits a slow machine cannot reach first: once the stream is open, the
+    # test moves the event loop's clock past the one under test.
+    wall_seconds, quiet_seconds = 30.0, 10.0
+    clock = asyncio.get_running_loop()
+    real_time = clock.time
     paths = []
+    counted_at = []
     released = []
     blocked = asyncio.Event()
 
@@ -1352,7 +1358,7 @@ async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
     async def respond(request):
         paths.append(request.url.path)
         if is_count(request.url.path):
-            await asyncio.sleep(0.05)  # Counting consumes the same absolute deadline.
+            counted_at.append(clock.time())
             return httpx.Response(200, json=count_response("openai", 500))
         return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, stream=Body()
@@ -1376,14 +1382,14 @@ async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
             stream_model_calls=True,
             model_call_policy=(
                 ModelCallPolicy(
-                    first_progress_timeout_seconds=0.15,
-                    progress_idle_timeout_seconds=0.15,
+                    first_progress_timeout_seconds=quiet_seconds,
+                    progress_idle_timeout_seconds=quiet_seconds,
                 )
                 if stop == "progress_timeout"
                 else ModelCallPolicy()
             ),
             limits=LoopLimits(
-                max_wall_time_seconds=1.5,
+                max_wall_time_seconds=wall_seconds,
                 max_total_tokens=2000,
                 max_estimated_cost_usd=Decimal("0.05"),
             ),
@@ -1394,16 +1400,18 @@ async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
             message="Read the value.",
             created_at=NOW,
         )
-        started = asyncio.get_running_loop().time()
+        started = clock.time()
         task = asyncio.create_task(loop.run(run))
         try:
-            async with asyncio.timeout(3):
+            async with asyncio.timeout(2 * wall_seconds):
                 await blocked.wait()
                 if stop == "cancel":
                     task.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await task
                 else:
+                    skip = wall_seconds if stop == "deadline" else quiet_seconds
+                    monkeypatch.setattr(clock, "time", lambda: real_time() + skip)
                     await task
             result = await store.result(run.id)
             assert result is not None and result.kind.value == (
@@ -1420,7 +1428,8 @@ async def test_actual_sdk_silent_stream_stops_without_tool_dispatch(
             assert len(paths) == 2 and is_count(paths[0]) and not is_count(paths[1])
             request = recorder.requests[0]
             assert request.deadline is not None
-            assert started <= request.deadline - 1.5 <= started + 0.1
+            # Counting consumes the same absolute deadline.
+            assert started <= request.deadline - wall_seconds <= counted_at[0]
             timing = recorder.timings[0]
             assert timing["usage_complete"] is False
             diagnostic = timing["attempt_diagnostic"]
