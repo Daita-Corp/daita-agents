@@ -276,7 +276,10 @@ A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
 Pass the composing `AgentConfig` to `Agent.delete` so credentials of its source
 types are removed too. PostgreSQL read diagnostics (found through the type's `read_diagnostics`) and update
-readiness remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded. Local
+readiness remain PostgreSQL-only public conveniences. SQLite paths must be absolute and bounded, and a file
+inside the folder of agent homes is refused at discovery with
+`sqlite_path_private_state`, since that is Daita's own state (the rest of the state
+root is allowed: `daita demo` keeps its sample database there). Local
 workspace access uses only admitted relative logical paths and rejects
 symlink, traversal, secret-file, and special-file access. PostgreSQL and MCP
 credentials remain secret references and are resolved only at the integration
