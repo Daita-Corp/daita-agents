@@ -652,6 +652,12 @@ class _Saved:
     records: int | None = None
 
 
+# Partial file, status, media type, final URL, size and digest.
+_Response = tuple[str, int, str, str, int, str]
+# ``read_json`` answers in a tool result, which has its own fixed bound.
+READ_JSON_MAX_BYTES = 200_000
+
+
 class HttpFetchBackend:
     """Send one bounded request for an HTTP source and save its response."""
 
@@ -676,49 +682,10 @@ class HttpFetchBackend:
     async def fetch(self, request: FetchRequest) -> SourceFileResult:
         from ....domains.data.source_files import SourceFileResult
 
-        registration = await self._store.load_source(
-            request.agent_id, request.source_id
+        source, root, body, fetched_at, outcome = await self._exchange(
+            request, self._limits.max_response_bytes
         )
-        if (
-            registration is None
-            or not registration.active
-            or registration.adapter_id != HTTP_ADAPTER_ID
-        ):
-            raise HttpFetchError("source_unavailable", "The API source is unavailable.")
-        scope = await self._store.load_source_read_scope(
-            request.agent_id, request.source_id
-        )
-        if scope is None or scope.mode is not SourceReadMode.ALL:
-            raise HttpFetchError(
-                "fetch_requires_full_read",
-                "Fetching needs permission to read this whole source.",
-            )
-        source = http_source_from_registration(registration)
         method = request.method.upper()
-        target = self._target(source, request, method)
-        body = self._body(request.body, method)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._limits.max_fetch_seconds
-        host_deadline = self._deadline_reader()
-        if host_deadline is not None:
-            deadline = min(deadline, host_deadline)
-        folder = await self._folders.attached_folder(
-            request.agent_id, request.source_id
-        )
-        root = Path(folder.root)
-        try:
-            async with asyncio.timeout_at(deadline):
-                if request.wait_seconds > 0:
-                    await asyncio.sleep(
-                        min(request.wait_seconds, self._limits.max_wait_seconds)
-                    )
-                await self._pace(request.source_id, source.requests_per_minute)
-                fetched_at = self._clock()
-                outcome = await self._send(source, target, method, body, root)
-        except TimeoutError:
-            raise HttpFetchError(
-                "fetch_timeout", "The API did not answer within the fetch time limit."
-            ) from None
         partial, status, media_type, final_url, size, digest = outcome
         try:
             saved, shape = await asyncio.to_thread(
@@ -770,6 +737,98 @@ class HttpFetchBackend:
                 }
             ),
         )
+
+    async def read_json(
+        self,
+        *,
+        agent_id: str,
+        source_id: str,
+        path: str,
+        query: Mapping[str, object],
+    ) -> SourceFileResult:
+        """One GET whose JSON comes back as ``body``; nothing is saved."""
+
+        from ....domains.data.source_files import SourceFileResult
+
+        source, root, _, fetched_at, outcome = await self._exchange(
+            FetchRequest(agent_id, "", source_id, path=path, query=query),
+            READ_JSON_MAX_BYTES,
+        )
+        partial, _, media_type, final_url, _, digest = outcome
+        try:
+            if _response_format(media_type, final_url) != "json":
+                raise HttpFetchError(
+                    "fetch_content_unsupported",
+                    "The response is not JSON.",
+                    {"content_type": media_type or None},
+                )
+            body = await asyncio.to_thread(self._parse_json, partial, root)
+        finally:
+            await asyncio.to_thread(_unlink_quietly, root, partial)
+        return SourceFileResult(
+            data=FrozenJsonObject.from_mapping({"body": body}),
+            sensitivity=source.sensitivity,
+            provenance=FrozenJsonObject.from_mapping(
+                {
+                    "source_id": source_id,
+                    "url": _display_url(final_url, source),
+                    "response_sha256": digest,
+                    "fetched_at": fetched_at.astimezone(UTC).isoformat(),
+                }
+            ),
+        )
+
+    async def _exchange(
+        self, request: FetchRequest, max_bytes: int
+    ) -> tuple[HttpSource, Path, bytes | None, datetime, _Response]:
+        """Admit and send one request; its response waits in a partial file."""
+
+        registration = await self._store.load_source(
+            request.agent_id, request.source_id
+        )
+        if (
+            registration is None
+            or not registration.active
+            or registration.adapter_id != HTTP_ADAPTER_ID
+        ):
+            raise HttpFetchError("source_unavailable", "The API source is unavailable.")
+        scope = await self._store.load_source_read_scope(
+            request.agent_id, request.source_id
+        )
+        if scope is None or scope.mode is not SourceReadMode.ALL:
+            raise HttpFetchError(
+                "fetch_requires_full_read",
+                "Fetching needs permission to read this whole source.",
+            )
+        source = http_source_from_registration(registration)
+        method = request.method.upper()
+        target = self._target(source, request, method)
+        body = self._body(request.body, method)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._limits.max_fetch_seconds
+        host_deadline = self._deadline_reader()
+        if host_deadline is not None:
+            deadline = min(deadline, host_deadline)
+        folder = await self._folders.attached_folder(
+            request.agent_id, request.source_id
+        )
+        root = Path(folder.root)
+        try:
+            async with asyncio.timeout_at(deadline):
+                if request.wait_seconds > 0:
+                    await asyncio.sleep(
+                        min(request.wait_seconds, self._limits.max_wait_seconds)
+                    )
+                await self._pace(request.source_id, source.requests_per_minute)
+                fetched_at = self._clock()
+                outcome = await self._send(
+                    source, target, method, body, root, max_bytes
+                )
+        except TimeoutError:
+            raise HttpFetchError(
+                "fetch_timeout", "The API did not answer within the fetch time limit."
+            ) from None
+        return source, root, body, fetched_at, outcome
 
     def _target(
         self, source: HttpSource, request: FetchRequest, method: str
@@ -893,7 +952,8 @@ class HttpFetchBackend:
         method: str,
         body: bytes | None,
         root: Path,
-    ) -> tuple[str, int, str, str, int, str]:
+        max_bytes: int,
+    ) -> _Response:
         import httpx
 
         from ...._version import __version__
@@ -984,14 +1044,16 @@ class HttpFetchBackend:
                         if (
                             declared is not None
                             and declared.isdigit()
-                            and int(declared) > limits.max_response_bytes
+                            and int(declared) > max_bytes
                         ):
                             raise HttpFetchError(
                                 "fetch_response_too_large",
                                 "The response is larger than the fetch limit.",
-                                {"limit_bytes": limits.max_response_bytes},
+                                {"limit_bytes": max_bytes},
                             )
-                        partial, size, digest = await self._stream(response, root)
+                        partial, size, digest = await self._stream(
+                            response, root, max_bytes
+                        )
                         return (
                             partial,
                             response.status_code,
@@ -1019,7 +1081,7 @@ class HttpFetchBackend:
             secret = None
 
     async def _stream(
-        self, response: httpx.Response, root: Path
+        self, response: httpx.Response, root: Path, max_bytes: int
     ) -> tuple[str, int, str]:
         name = f"{_PARTIAL_PREFIX}{uuid4().hex}"
         descriptor = _open_new_file(root, name)
@@ -1028,11 +1090,11 @@ class HttpFetchBackend:
         try:
             async for chunk in response.aiter_bytes():
                 size += len(chunk)
-                if size > self._limits.max_response_bytes:
+                if size > max_bytes:
                     raise HttpFetchError(
                         "fetch_response_too_large",
                         "The response is larger than the fetch limit.",
-                        {"limit_bytes": self._limits.max_response_bytes},
+                        {"limit_bytes": max_bytes},
                     )
                 digest.update(chunk)
                 view = memoryview(chunk)

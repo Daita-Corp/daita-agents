@@ -13,6 +13,8 @@ from ..llm.models import ModelSensitivity
 from ..routines.models import (
     MAX_EVENT_RUNS_PER_HOUR,
     MAX_EVENTS_PER_RUN,
+    OWN,
+    SETTLING,
     Becomes,
     CheckItem,
     CheckResult,
@@ -97,7 +99,11 @@ def save_found(
         now = present if found.items else set()
         may_be_more = False
     else:
-        items = tuple(item for item in found.items if item.key not in known)
+        items = tuple(
+            item
+            for item in found.items
+            if item.key not in known and item.state != SETTLING
+        )
         now = {item.key for item in found.items}
         may_be_more = bool(items) and len(items) == len(found.items)
     connection.executemany(
@@ -116,6 +122,7 @@ def save_found(
             item,
             found.sensitivity,
             noticed_at=noticed_at,
+            settled=item.state == OWN,
             may_be_more=may_be_more,
         )
     if items:

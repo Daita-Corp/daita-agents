@@ -237,15 +237,25 @@ An event routine's schedule is an `EventSchedule`: a fixed read, a rule and an
 interval. `next_due_at` is then its next check. The supervisor makes due checks in
 tasks of their own, up to 4 at once, so a slow server delays no other routine.
 `RoutineChecker` (`routines/checks.py`) runs the read through `CapabilityRuntime`, not
-the loop and without a model, in a scope that holds only the query capabilities and
-the MCP tools without an effect (`reads_for_check` in `hosting/embedded.py`), and
-turns the result into item identities. `RoutineOwner.prepare` makes the same check
-before a save, which is also its baseline. `sql_routines.record_check` saves new
+the loop and without a model, in a scope that holds only the query capabilities, the
+MCP tools without an effect and the check-only reads (`reads_for_check` in
+`hosting/embedded.py`), and turns the result into item identities.
+`RoutineOwner.prepare` makes the same check before a save, which is also its baseline.
+That one runs before the card, so it carries the author's request sensitivity and each
+tool's own outbound limit applies. `sql_routines.record_check` saves new
 events, moves the routine on and claims the run that takes up to 100 of them in one
 transaction; `sql_events.py` owns the `events` table. When no run can start, the
 events wait and the routine stays due. A finished run that provably changed nothing
 gives its events back. Event content reaches a run only inside its untrusted payload,
 and its sensitivity counts as read by the run.
+
+The check-only reads (`routines/check_reads.py`) are a capability domain of their own,
+offered to no model run. `source_changes` has the catalog keeper look now, then lists the
+catalog's change log; there is no second watcher. It marks a file whose newest change is
+seconds old as settling, which `sql_events.save_found` leaves for a later check, and one
+whose content is an artifact of the routine as its own, which is saved as already seen.
+`api_read` is `HttpFetchBackend.read_json`, the same request as `api_fetch` without the
+saved file. `finished_work` lists the agent's deliveries.
 
 Scheduled runs build their scope when they start: the named sources (or every
 current source, never the session folder), their readable resources, and every

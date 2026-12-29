@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from daita import (
     ApprovalDecision,
     ApprovalRequest,
     FolderSource,
+    HttpSource,
     MCPToolSelection,
     RoutineIntent,
     RoutineState,
@@ -26,7 +29,13 @@ from daita._json import FrozenJsonObject, canonical_json
 from daita.adapters.mcp import SDKMCPClientFactory
 from daita.capabilities import AccessMode, OperationalEffect
 from daita.llm.errors import ModelProviderError, ProviderErrorCode
-from daita.llm.models import ModelRequest, ModelResponse, ModelSensitivity, TextBlock
+from daita.llm.models import (
+    ModelRequest,
+    ModelResponse,
+    ModelSensitivity,
+    TextBlock,
+    ToolResultBlock,
+)
 from daita.routines.models import (
     CHECK_FAILURE_LIMIT,
     MAX_EVENT_RUNS_PER_HOUR,
@@ -63,6 +72,12 @@ ORDERS = {
     "id_fields": ["id"],
     "interval_seconds": 60,
 }
+PEOPLE = "SELECT name FROM people"
+WEEKLY = {
+    "kind": "interval",
+    "interval_seconds": 604_800,
+    "anchor_after_seconds": 604_800,
+}
 IMPORT_DONE = {
     "kind": "event",
     "tool": "data_query",
@@ -89,15 +104,19 @@ class _Runs(_Model):
         self.starts: list[str] = []
         self.gate: Callable[[], Awaitable[object]] | None = None
         self.outage = False
+        self.script: list[ModelResponse] = []
 
     async def generate(self, request: ModelRequest) -> ModelResponse:
-        (start,) = (
+        starts = tuple(
             block.text
             for message in request.messages
             for block in message.content
             if isinstance(block, TextBlock)
             and "<untrusted_scheduled_routine_payload>\n" in block.text
         )
+        if not starts:  # a chat or a job, not a routine
+            return self.script.pop(0) if self.script else _stop("Counted.")
+        (start,) = starts
         body = start.split("<untrusted_scheduled_routine_payload>\n", 1)[1]
         self.starts.append(start)
         self.told.append(
@@ -576,6 +595,332 @@ async def test_new_rows_of_a_csv_file_start_a_run(
     (folder / "leads.csv").write_text("id,name\n1,Ada\n2,Grace\n")
     await shop.check(routine_id)
     assert [item["item"]["name"] for item in shop.model.told[0]["events"]] == ["Grace"]
+
+
+def _changes(source: str) -> dict[str, object]:
+    return {
+        "kind": "event",
+        "tool": "source_changes",
+        "arguments": {"source": source},
+        "items": "/changes",
+        "id_fields": ["sequence"],
+        "interval_seconds": 60,
+    }
+
+
+async def test_a_file_that_appears_or_changes_starts_a_run_once_it_is_complete(
+    shop: _Shop, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("inbox")
+    (folder / "old.csv").write_text("id\n1\n")
+    await shop.agent.attach(FolderSource(folder, name="Inbox"))
+    routine_id = await shop.save(_changes("Inbox"))
+    await shop.check(routine_id)
+    assert not shop.model.told
+
+    def told() -> list[tuple[str, str]]:
+        return [
+            (event["item"]["name"], event["item"]["change"])
+            for run in shop.model.told
+            for event in run["events"]
+        ]
+
+    # Still being copied: it grows between two looks.
+    (folder / "new.csv").write_text("id\n1\n")
+    await shop.check(routine_id)
+    (folder / "new.csv").write_text("id\n1\n2\n")
+    await shop.check(routine_id)
+    assert not told()
+    await shop.check(routine_id)
+    assert [name for name, _ in told()] == ["new.csv"]
+
+    (folder / "old.csv").unlink()
+    (folder / "new.csv").write_text("id\n1\n2\n3\n")
+    await shop.check(routine_id)
+    await shop.check(routine_id)
+    await shop.check(routine_id)
+    assert sorted(told()[1:]) == [("new.csv", "changed"), ("old.csv", "removed")]
+
+
+async def test_a_routine_is_not_started_by_a_file_it_saved_itself(
+    shop: _Shop, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("inbox")
+    await shop.agent.attach(FolderSource(folder, name="Inbox"))
+    routine_id = await shop.save(_changes("Inbox"))
+    shop.model.steps = [
+        _call("save", "file_write", {"name": "report.csv", "content": "id\n7\n"}),
+        _stop("Saved."),
+    ]
+    (folder / "new.csv").write_text("id\n1\n")
+    await shop.check(routine_id)
+    await shop.check(routine_id)
+    assert not shop.model.steps
+    calls = len(shop.model.told)
+
+    (folder / "report.csv").write_text("id\n7\n")
+    await shop.check(routine_id)
+    await shop.check(routine_id)
+    assert len(shop.model.told) == calls
+
+    # A person's edit of that file is an event again.
+    (folder / "report.csv").write_text("id\n7\n8\n")
+    await shop.check(routine_id)
+    await shop.check(routine_id)
+    assert [event["item"]["name"] for event in shop.model.told[-1]["events"]] == [
+        "report.csv"
+    ]
+
+
+async def test_a_changed_table_starts_a_run_and_new_rows_do_not(shop: _Shop) -> None:
+    routine_id = await shop.save(_changes("Shop"))
+    shop.order(2)
+    await shop.check(routine_id)
+    assert not shop.model.told
+
+    shop.write("ALTER TABLE orders ADD COLUMN total REAL")
+    shop.write("CREATE TABLE refunds (id INTEGER)")
+    await shop.check(routine_id)
+    items = {
+        event["item"]["name"].rsplit(".")[-1]: event["item"]
+        for event in shop.model.told[0]["events"]
+    }
+    assert items["orders"]["columns_added"] == ["total"]
+    assert items["refunds"]["change"] == "added"
+
+
+async def test_a_source_that_cannot_be_looked_at_fails_the_check(
+    shop: _Shop, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("inbox")
+    source = await shop.agent.attach(FolderSource(folder, name="Inbox"))
+    routine_id = await shop.save(_changes("Inbox"))
+    folder.rename(folder.with_name("away"))
+    routine = await shop.check(routine_id)
+    assert routine.check is not None and routine.check.failures == 1
+
+    await shop.agent.set_keep_current(source.id, False)
+    with pytest.raises(RoutineError):
+        await shop.save(_changes("Inbox"))
+
+
+async def test_an_api_answer_starts_a_run_and_saves_no_file(
+    shop: _Shop, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("api")
+    builds: list[dict[str, object]] = [{"id": 1, "state": "running"}]
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            del args
+
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            size = 300_000 if self.path.startswith("/huge") else 0
+            body = json.dumps({"builds": builds, "pad": "x" * size}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        await shop.agent.attach(
+            HttpSource(
+                f"http://127.0.0.1:{server.server_address[1]}",
+                folder=folder,
+                name="Builds",
+                requests_per_minute=600,
+            )
+        )
+        schedule = {
+            "kind": "event",
+            "tool": "api_read",
+            "arguments": {"source": "Builds", "path": "/v1", "query": {"n": 5}},
+            "items": "/body/builds",
+            "id_fields": ["id", "state"],
+            "interval_seconds": 60,
+        }
+        routine_id = await shop.save(schedule)
+        builds[0]["state"] = "failed"
+        await shop.check(routine_id)
+        assert shop.model.items() == [['[1,"failed"]']]
+        assert set(seen) == {"/v1?n=5"}
+        assert not [path for path in folder.rglob("*") if path.is_file()]
+        for change in (
+            {"arguments": {"source": "Builds", "path": "/huge"}},
+            {"arguments": {"source": "Shop", "path": "/v1"}},
+            _changes("Builds"),
+        ):
+            with pytest.raises(RoutineError):
+                await shop.save({**schedule, **change})
+        assert not [path for path in folder.rglob("*") if path.is_file()]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_a_trigger_sends_an_api_no_more_than_the_chat_may(
+    shop: _Shop, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The first check runs before the card, so the chat's own limit applies."""
+
+    people = shop.root / "people.sqlite"
+    with sqlite3.connect(people) as connection:
+        connection.execute("CREATE TABLE people (name TEXT)")
+        connection.execute("INSERT INTO people VALUES ('Ada')")
+    await shop.agent.attach(
+        SQLiteSource(path=people, name="People")  # internal, not public
+    )
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            del args
+
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            self.send_error(404)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        await shop.agent.attach(
+            HttpSource(
+                f"http://127.0.0.1:{server.server_address[1]}",
+                folder=tmp_path_factory.mktemp("api"),
+                name="Builds",
+                maximum_outbound_sensitivity=ModelSensitivity.PUBLIC,
+            )
+        )
+        schedule = {
+            "kind": "event",
+            "tool": "api_read",
+            "arguments": {"source": "Builds", "path": "/Ada"},
+            "items": "/body",
+            "id_fields": ["id"],
+        }
+        script = [
+            _call("read", "data_query", {"source": "People", "sql": PEOPLE}),
+            _call("load", "toolbox_load", {"tool_names": ["routine_save"]}),
+            _call(
+                "save",
+                "routine_save",
+                {"title": "Watch", "prompt": "Look.", "schedule": schedule},
+            ),
+            _stop("It was refused."),
+        ]
+        shop.model.script = script
+        result = await shop.agent.run("Watch the builds of these people.")
+        assert result.final_text == "It was refused."
+        assert not script and not seen
+        assert await shop.agent.list_routines() == ()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_finished_work_starts_a_run_but_never_its_own(shop: _Shop) -> None:
+    async def finish(routine_id: str) -> None:
+        before = (await shop.look(routine_id)).routine
+        await shop.agent.run_routine_now(routine_id, expected_revision=before.revision)
+
+        async def ended() -> bool:
+            routine = (await shop.look(routine_id)).routine
+            return (
+                routine.last_occurrence_id != before.last_occurrence_id
+                and routine.active_occurrence_id is None
+            )
+
+        await bounded(ended, timeout=30)
+
+    report = await shop.save(WEEKLY, title="Report")
+    other = await shop.save(WEEKLY, title="Other")
+    finished = {
+        "kind": "event",
+        "tool": "finished_work",
+        "arguments": {},
+        "items": "/finished",
+        "id_fields": ["delivery_id"],
+        "interval_seconds": 60,
+    }
+    any_work = await shop.save(finished)
+    one_routine = await shop.save({**finished, "arguments": {"routine_id": report}})
+    with pytest.raises(RoutineError):
+        await shop.save({**finished, "arguments": {"routine_id": "routine-none"}})
+
+    await finish(other)
+    started = len(shop.model.told)
+    await shop.check(one_routine)
+    assert len(shop.model.told) == started
+    await finish(report)
+    started = len(shop.model.told)
+    await shop.check(one_routine)
+    (event,) = shop.model.told[started]["events"]
+    assert event["item"]["title"] == "Report"
+
+    # The routine that watches all work sees both, once, and not the results of
+    # its own runs or of the other one that waits for finished work.
+    async def titles() -> list[str]:
+        occurrences = (await shop.look(any_work)).recent_events
+        return sorted(str(item.facts["title"]) for item in occurrences)
+
+    for _ in range(3):
+        await shop.check(any_work)
+    assert await titles() == ["Other", "Report"]
+
+
+async def test_a_finished_job_starts_a_run(shop: _Shop) -> None:
+    routine_id = await shop.save(
+        {
+            "kind": "event",
+            "tool": "finished_work",
+            "arguments": {},
+            "items": "/finished",
+            "id_fields": ["delivery_id"],
+            "interval_seconds": 60,
+        }
+    )
+    job = await shop.agent.start_job("Count the orders.", sources=("Shop",))
+
+    async def delivered() -> bool:
+        return any(
+            item.subject_id == job.job_id
+            for item in await shop.agent.list_deliveries(include_acknowledged=True)
+        )
+
+    await bounded(delivered, timeout=30)
+    await shop.check(routine_id)
+    (event,) = shop.model.told[0]["events"]
+    assert event["item"]["job_id"] == job.job_id
+
+
+async def test_only_a_check_is_offered_these_reads(shop: _Shop) -> None:
+    results: list[ToolResultBlock] = []
+
+    async def after(request: ModelRequest) -> ModelResponse:
+        results.extend(
+            block
+            for message in request.messages
+            for block in message.content
+            if isinstance(block, ToolResultBlock)
+        )
+        offered = {tool.name for tool in request.tools}
+        assert not offered & {"source_changes", "api_read", "finished_work"}
+        return _stop("No.")
+
+    routine_id = await shop.save(WEEKLY)
+    shop.model.steps = [
+        _call("load", "toolbox_load", {"tool_names": ["finished_work"]}),
+        after,
+    ]
+    routine = (await shop.look(routine_id)).routine
+    await shop.agent.run_routine_now(routine_id, expected_revision=routine.revision)
+    await bounded(lambda: results)
+    assert all(item.is_error for item in results)
 
 
 async def test_a_chat_saves_a_trigger_after_one_card_that_shows_the_read(

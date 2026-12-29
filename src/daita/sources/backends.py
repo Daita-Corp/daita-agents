@@ -141,6 +141,17 @@ class FetchBackend(Protocol):
     # Each type takes its own request type.
     async def fetch(self, request: Any) -> SourceFileResult: ...
 
+    async def read_json(
+        self,
+        *,
+        agent_id: str,
+        source_id: str,
+        path: str,
+        query: Mapping[str, object],
+    ) -> SourceFileResult:
+        """One GET whose JSON comes back as ``body``; nothing is saved."""
+        ...
+
 
 @runtime_checkable
 class LiveLookup(Protocol):

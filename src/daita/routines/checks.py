@@ -18,10 +18,16 @@ from ..llm.models import (
     ToolCall,
     ToolResultBlock,
 )
+from .check_reads import (
+    API_READ_TOOL_NAME,
+    FINISHED_WORK_TOOL_NAME,
+    SOURCE_CHANGES_TOOL_NAME,
+)
 from .models import (
     MAX_CHECK_ITEMS,
     MAX_EVENT_FACT_BYTES,
     MAX_EVENT_KEY_BYTES,
+    NEW,
     Becomes,
     CheckItem,
     CheckResult,
@@ -53,13 +59,17 @@ class RoutineChecker:
         self._clock = clock
         self._id_factory = id_factory
 
-    async def __call__(self, routine: ScheduledRoutine) -> CheckResult:
+    async def __call__(
+        self,
+        routine: ScheduledRoutine,
+        request_sensitivity: ModelSensitivity = ModelSensitivity.PUBLIC,
+    ) -> CheckResult:
         schedule = routine.schedule
         if not isinstance(schedule, EventSchedule):
             raise TypeError("only an event routine has a check")
         try:
             async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
-                result = await self._read(routine, schedule)
+                result = await self._read(routine, schedule, request_sensitivity)
         except TimeoutError as error:
             raise RoutineCheckError(
                 "check_timeout",
@@ -80,7 +90,10 @@ class RoutineChecker:
         )
 
     async def _read(
-        self, routine: ScheduledRoutine, schedule: EventSchedule
+        self,
+        routine: ScheduledRoutine,
+        schedule: EventSchedule,
+        request_sensitivity: ModelSensitivity,
     ) -> ToolResultBlock:
         run_id = self._id_factory("run")
         scope = await self._scope(routine, f"check:{run_id}")
@@ -97,7 +110,8 @@ class RoutineChecker:
             raise RoutineCheckError(
                 "check_tool_unavailable",
                 f"{schedule.tool} is not a read this routine can use. A check takes "
-                "data_query or a read-only MCP tool.",
+                f"data_query, {SOURCE_CHANGES_TOOL_NAME}, {API_READ_TOOL_NAME}, "
+                f"{FINISHED_WORK_TOOL_NAME} or a read-only MCP tool.",
             )
 
         async def call(request: ToolCall) -> ToolResultBlock:
@@ -106,7 +120,7 @@ class RoutineChecker:
                 (request,),
                 projection=self._runtime.project(catalog, messages),
                 messages=messages,
-                sensitivity=ModelSensitivity.PUBLIC,
+                sensitivity=request_sensitivity,
             )
             return outcome.ordered_results[0]
 
@@ -114,7 +128,7 @@ class RoutineChecker:
             entry.view.name != schedule.tool
             for entry in self._runtime.project(catalog, messages).callable_entries
         ):
-            # MCP tools are offered on demand: load it as a model would.
+            # Most reads are offered on demand: load it as a model would.
             load = ToolCall("load", _LOAD_TOOL_NAME, {"tool_names": (schedule.tool,)})
             loaded = await call(load)
             if loaded.is_error:
@@ -153,7 +167,10 @@ def _found(schedule: EventSchedule, data: object) -> tuple[CheckItem, ...]:
                 "check_result_shape", f"{rule.items} does not list objects."
             )
         key = _key(rule, item)
-        items.setdefault(key, CheckItem(key, _facts(item)))
+        state = NEW
+        if schedule.tool == SOURCE_CHANGES_TOOL_NAME and "state" in item:
+            state = str(item["state"])
+        items.setdefault(key, CheckItem(key, _facts(item), state))
     return tuple(items.values())
 
 

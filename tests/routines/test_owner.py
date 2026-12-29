@@ -548,7 +548,7 @@ async def test_allowed_writes_last_until_the_prompt_or_sources_change(
     assert again.routine.grants == saved.grants
 
     # An event trigger decides who can start a run, so it ends them too.
-    async def nothing(_: ScheduledRoutine) -> CheckResult:
+    async def nothing(_: ScheduledRoutine, __: ModelSensitivity) -> CheckResult:
         return CheckResult((), ModelSensitivity.INTERNAL)
 
     owner.bind_check(nothing, lambda _: ("source",))
