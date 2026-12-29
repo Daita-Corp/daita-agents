@@ -99,7 +99,7 @@ source.
 session folder source by its display name and accept working-relative, absolute, and
 `~/` paths in computer mode. `file_search` accepts either one `path` or a
 `paths` list of one to eight roots. A paths-mode filename search may omit
-`query` when it supplies a filename-only glob such as `*.csv`; traversal is
+`query` when it supplies a filename-only glob such as `*.csv` or `*.{csv,json}`; traversal is
 already recursive, so `**/*.csv` is not a valid filename glob. Multi-root
 searches share one time, entry, content-byte, depth, and result budget. Results
 include qualified locators plus per-root coverage so a missing or inaccessible
