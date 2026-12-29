@@ -150,6 +150,16 @@ def list_write_scopes(
         ) from None
 
 
+def delete_write_scope(
+    connection: SQLConnection, agent_id: str, source_id: str, resource_id: str
+) -> None:
+    connection.execute(
+        """DELETE FROM relational_write_scopes
+           WHERE agent_id = ? AND source_id = ? AND resource_id = ?""",
+        (agent_id, source_id, resource_id),
+    )
+
+
 def replace_permission_scopes(
     connection: SQLConnection,
     read_scope: SourceReadScope,

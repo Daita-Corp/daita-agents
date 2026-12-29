@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import logging
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from hashlib import sha256
 from typing import Protocol, cast
@@ -57,16 +58,21 @@ from .scratchpad import (
     area_key,
 )
 from .sql import (
+    NEW_TABLE_MAX_ROWS,
+    SCHEMA_OPERATIONS,
     CheckedRead,
     DuckDBReadValidationError,
     ResourceSchema,
     SqlValidationIssue,
+    WriteFacts,
     checked_reads,
     validate_duckdb_read,
     validate_read,
     write_facts,
     write_permission_issue,
 )
+
+_LOGGER = logging.getLogger("daita.data")
 
 DATA_DOMAIN_OWNER_ID = "data"
 DATA_QUERY_CAPABILITY_ID = "data.query"
@@ -206,10 +212,36 @@ _CORRECT_SQL = ToolRecovery(
     "Fix every reported issue in the SQL or its source and table names; "
     "the same call will be refused again.",
 )
+_FULL_READ_REQUIRED = ToolRecovery(
+    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+    "The person must allow reading the whole source.",
+)
+# What a person is asked before each schema statement, beside the statement itself.
+_SCHEMA_APPROVAL_REASONS = {
+    "create_table": (
+        "Create this table? Approving also lets the agent insert, update and delete "
+        f"its rows, up to {NEW_TABLE_MAX_ROWS:,} per write. Each write still asks."
+    ),
+    "add_column": (
+        "Add this column? If the agent may insert or update rows in this table, it "
+        "may set this column too, and an earlier always allow for the table ends."
+    ),
+    "create_index": (
+        "Create this index? A unique index refuses later rows that repeat a value."
+    ),
+    "drop_table": (
+        "Delete this table and every row in it? This cannot be undone. Its write "
+        "permission ends too, with any always allow for it."
+    ),
+}
 _WRITE_PERMISSION_REQUIRED = ToolRecovery(
     RecoveryKind.REQUIRES_HUMAN_PERMISSION,
     "The person must grant write permission for this table before any write.",
 )
+
+
+# Called with the source and the change after one table's structure was changed.
+SchemaChanged = Callable[[str, WriteFacts], Awaitable[None]]
 
 
 class CatalogSchemaReader(Protocol):
@@ -319,6 +351,7 @@ class DataCapabilityDomain:
         fetch_available: bool = False,
         approved_hosts: ApprovedHosts | None = None,
         write_backends: Mapping[str, WriteDescriber] | None = None,
+        schema_changed: SchemaChanged | None = None,
         scratchpad: Scratchpad | None = None,
         artifacts: ArtifactReader | None = None,
         outputs_available: bool = False,
@@ -362,6 +395,7 @@ class DataCapabilityDomain:
         self._catalog = catalog
         self._source_types = source_types
         self._write_backends = dict(write_backends or {})
+        self._schema_changed = schema_changed
         self._approved_hosts = approved_hosts or ApprovedHosts()
         self._scratchpad = scratchpad
         self._artifacts = artifacts
@@ -821,10 +855,11 @@ class DataCapabilityDomain:
             }
         )
         return SideEffectPlan(
-            approval_reason=(
+            approval_reason=_SCHEMA_APPROVAL_REASONS.get(
+                write.operation,
                 "Review the exact SQL and rows. Execution locks existing target rows "
                 "and refuses if they or the table changed. Trigger and cascade "
-                "effects are not previewed."
+                "effects are not previewed.",
             ),
             approval_arguments=approval_arguments,
             recheck_after_approval=True,
@@ -835,10 +870,12 @@ class DataCapabilityDomain:
                     "intent_sha256": fingerprint["intent_sha256"],
                 }
             ),
-            # A cascade reaches tables no grant names, so that write always asks.
+            # A cascade reaches tables no grant names, so that write always asks, as
+            # does a change to a table itself.
             grant_facts=(
                 None
-                if cast(Mapping[str, object], fingerprint["review"])["cascades"]
+                if write.operation in SCHEMA_OPERATIONS
+                or cast(Mapping[str, object], fingerprint["review"])["cascades"]
                 else FrozenJsonObject.from_mapping(
                     {
                         "source_id": source_id,
@@ -894,9 +931,42 @@ class DataCapabilityDomain:
                     output.artifact,
                 ),
             )
+        if capability.id == RELATIONAL_WRITE_CAPABILITY_ID:
+            output = await self._keep_write_permission(arguments, output)
         return await self._classify(run, capability, arguments, output)
 
     finalize_session_output = finalize_output
+
+    async def _keep_write_permission(
+        self, arguments: FrozenJsonObject, output: ToolOutput
+    ) -> ToolOutput:
+        """After a committed schema change, fit the table's permission to it."""
+
+        write = write_facts(arguments)
+        if write.operation not in SCHEMA_OPERATIONS or self._schema_changed is None:
+            return output
+        note = ""
+        if write.operation == "create_table":
+            note = f"You can now write rows to {write.table}."
+        try:
+            await self._schema_changed(cast(str, arguments["source_id"]), write)
+        except Exception as error:
+            # The change is committed, so this can only be told, never undone.
+            _LOGGER.warning(
+                "write permission not updated after %s: %s",
+                write.operation,
+                type(error).__name__,
+            )
+            note = (
+                f"The change is committed, but the write permission for {write.table} "
+                "could not be updated. A person can set it with /sources."
+            )
+        if not note:
+            return output
+        return replace(
+            output,
+            data=FrozenJsonObject.from_mapping({**output.data, "note": note}),
+        )
 
     def _validate_export_summary(self, output: ToolOutput) -> None:
         draft = output.artifact
@@ -1116,10 +1186,7 @@ class DataCapabilityDomain:
                 "fetch_requires_full_read",
                 "Fetching needs permission to read this whole source in this run.",
                 {"source_id": source_id},
-                recovery=ToolRecovery(
-                    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
-                    "The person must allow reading the whole source.",
-                ),
+                recovery=_FULL_READ_REQUIRED,
             )
         ceiling = await self._catalog.source_outbound_sensitivity(
             run.agent_id, source_id
@@ -1440,15 +1507,20 @@ class DataCapabilityDomain:
                 recovery=(
                     _WRITE_PERMISSION_REQUIRED
                     if first.code in _PERMISSION_ISSUE_CODES
-                    else _CORRECT_SQL
+                    else (
+                        _FULL_READ_REQUIRED
+                        if first.code == "create_requires_full_read"
+                        else _CORRECT_SQL
+                    )
                 ),
             )
         prepared: dict[str, object] = dict(arguments)
         prepared["_adapter_id"] = adapter_id
         prepared["_write"] = checked.to_mapping()
-        prepared["_write_permission"] = scopes[
-            checked.resource_id
-        ].authorization_fingerprint
+        if checked.operation not in SCHEMA_OPERATIONS:
+            prepared["_write_permission"] = scopes[
+                checked.resource_id
+            ].authorization_fingerprint
         # The admission policy reads the touched tables here.
         prepared["resource_ids"] = checked.resource_ids
         return FrozenJsonObject.from_mapping(prepared)

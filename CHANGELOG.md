@@ -171,8 +171,16 @@ upgraded home; it says the home is newer and leaves it unchanged.
   deletes rows through the same approval card, "always allow", routine permission and
   receipt as PostgreSQL and MySQL. Enable each table in `/source permissions`; nothing
   is writable until you do. Before showing the card Daita runs the statement and rolls
-  it back, so the card shows the exact rows. Creating or changing tables is still
-  refused. See [Relational writes](docs/RELATIONAL_WRITES.md#sqlite).
+  it back, so the card shows the exact rows. See
+  [Relational writes](docs/RELATIONAL_WRITES.md#sqlite).
+- **The agent can create tables in a SQLite file.** Ask for "a table to track the papers
+  I read". One card shows the `CREATE TABLE`, and approving it also lets the agent write
+  that table's rows, so there is no trip to `/source permissions`. It can also add a
+  column, create an index and drop a table you allow it to write; a drop's card says how
+  many rows are lost, and dropping a table ends every permission to write it. These four
+  always ask, even where you pressed "always allow". Renames, views and triggers are
+  still refused. See
+  [Create and change tables](docs/RELATIONAL_WRITES.md#create-and-change-tables).
 - **The agent works out totals with a tool, not in its head.** Totals, averages,
   percentages and differences now come from SQL or Python, even for a few numbers.
   A model could read the right figures from an API and still add them up wrong.

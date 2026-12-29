@@ -21,6 +21,7 @@ from ....domains.data.sql.contracts import (
     WriteFacts,
 )
 from ....domains.data.sql.read_validation import resource_id_in_scope
+from ...write_evidence import WriteRefused, cannot_preview
 
 # The PostgreSQL dialect is imported where it is used, so importing daita loads
 # no dialect module.
@@ -40,18 +41,6 @@ _TIME_KEYWORDS = frozenset(
     }
 )
 _TEXT = "pg_catalog.text"
-
-
-class _Refused(Exception):
-    def __init__(self, code: str, message: str, details: Mapping[str, object] = {}):
-        super().__init__(message)
-        self.issue = SqlValidationIssue(code, message, details)
-
-
-def _cannot_preview(message: str) -> _Refused:
-    return _Refused(
-        "write_preview_failed", f"This write cannot be previewed. {message}"
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +86,7 @@ def describe_write(
     try:
         shape = _statement_shape(root, analysis, exp)
         full_name, resource_id = _target_identity(shape.table, source_id, schemas, exp)
-    except _Refused as error:
+    except WriteRefused as error:
         return (error.issue,)
 
     issues = list(POSTGRESQL.function_issues(analysis))
@@ -185,7 +174,7 @@ class _Shape:
 
 def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
     if analysis.statement_count != 1:
-        raise _Refused(
+        raise WriteRefused(
             "multiple_statements",
             "Exactly one SQL statement is allowed.",
             {"statement_count": analysis.statement_count},
@@ -193,7 +182,7 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
     operations = {exp.Insert: "insert", exp.Update: "update", exp.Delete: "delete"}
     operation = operations.get(type(root))
     if operation is None or analysis.statement_type == "explain":
-        raise _Refused(
+        raise WriteRefused(
             "write_statement_required",
             "data_write runs one INSERT, UPDATE or DELETE. DDL, TRUNCATE, COPY and "
             "MERGE are refused; use data_query to read.",
@@ -219,7 +208,7 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
         }
     )
     if nested:
-        raise _Refused(
+        raise WriteRefused(
             "nested_write_not_allowed",
             "A write is one statement: data-modifying CTEs, SELECT INTO and locking "
             "clauses are refused.",
@@ -227,7 +216,9 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
         )
     table = root.this.this if isinstance(root.this, exp.Schema) else root.this
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
 
     shape = _Shape(operation, root, table)
     if operation == "insert":
@@ -254,11 +245,11 @@ def _read_insert(shape: _Shape, exp: Any) -> None:
         else tuple(alias.args.get("columns") or ()) if alias is not None else ()
     )
     if not identifiers:
-        raise _Refused(
+        raise WriteRefused(
             "insert_columns_required", "INSERT must list the columns it writes."
         )
     if root.expression is None:
-        raise _cannot_preview("INSERT here needs VALUES or a SELECT.")
+        raise cannot_preview("INSERT here needs VALUES or a SELECT.")
     shape.insert_identifiers = identifiers
     shape.insert_columns = tuple(
         fold_postgresql(item.name, bool(item.args.get("quoted")))
@@ -267,7 +258,7 @@ def _read_insert(shape: _Shape, exp: Any) -> None:
     if isinstance(root.expression, exp.Values):
         rows = tuple(root.expression.expressions)
         if len(rows) > WRITE_MAX_VALUES_ROWS:
-            raise _Refused(
+            raise WriteRefused(
                 "write_too_large",
                 f"A batch can insert at most {WRITE_MAX_VALUES_ROWS} rows.",
                 {"rows": len(rows)},
@@ -282,7 +273,7 @@ def _read_insert(shape: _Shape, exp: Any) -> None:
         or not keys
         or any(not isinstance(key.this, exp.Column) for key in keys)
     ):
-        raise _cannot_preview(
+        raise cannot_preview(
             "ON CONFLICT must name plain conflict columns, as in ON CONFLICT (sku), "
             "so the preview can split inserts from updates."
         )
@@ -302,7 +293,7 @@ def _assignments(items: Sequence[Any], exp: Any) -> tuple[tuple[Any, Any], ...]:
             if not isinstance(value, exp.Tuple) or len(value.expressions) != len(
                 target.expressions
             ):
-                raise _cannot_preview(
+                raise cannot_preview(
                     "Assign each column on its own, or as (a, b) = (1, 2)."
                 )
             pairs.extend(zip(target.expressions, value.expressions, strict=True))
@@ -310,7 +301,7 @@ def _assignments(items: Sequence[Any], exp: Any) -> tuple[tuple[Any, Any], ...]:
             pairs.append((target, value))
     for target, _value in pairs:
         if not isinstance(target, exp.Column) or str(target.table or ""):
-            raise _cannot_preview("SET must assign whole columns by name.")
+            raise cannot_preview("SET must assign whole columns by name.")
     return tuple(pairs)
 
 
@@ -336,7 +327,7 @@ def _target_identity(
     )
     if len(parts) == 1:
         if len(schemas) != 1:
-            raise _Refused(
+            raise WriteRefused(
                 "unqualified_relation",
                 f"{parts[0]} is unqualified and this source has several schemas; "
                 f"qualify it with one of {', '.join(schemas)}.",
@@ -344,9 +335,11 @@ def _target_identity(
             )
         parts = (schemas[0], parts[0])
     if len(parts) != 2:
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
     if parts[0] not in schemas:
-        raise _Refused(
+        raise WriteRefused(
             "schema_not_configured",
             f"{'.'.join(parts)} is in schema {parts[0]}, which is not attached to "
             "this source. Add the schema to the source to write it.",

@@ -505,6 +505,13 @@ class CheckedRead:
         return cls(**value)  # type: ignore[arg-type]
 
 
+# Statements that change a table itself. Each always asks a person.
+SCHEMA_OPERATIONS = ("create_table", "add_column", "create_index", "drop_table")
+WRITE_OPERATIONS = ("insert", "update", "delete", *SCHEMA_OPERATIONS)
+# The row limit of the write permission an approved CREATE TABLE gives its table.
+NEW_TABLE_MAX_ROWS = 1_000
+
+
 @dataclass(frozen=True, slots=True)
 class WriteFacts:
     """What a source's ``describe`` says one write is: its target and columns."""
@@ -512,6 +519,7 @@ class WriteFacts:
     table: str
     resource_id: str
     operation: str
+    # For add_column, the new column.
     insert_columns: tuple[str, ...]
     update_columns: tuple[str, ...]
     # How the source runs it; only that source's adapter reads this.
@@ -526,8 +534,10 @@ class WriteFacts:
 
     @property
     def operations(self) -> frozenset[str]:
-        """What must be allowed: an upsert inserts and updates."""
+        """What must be allowed: an upsert inserts and updates, a drop deletes."""
 
+        if self.operation in SCHEMA_OPERATIONS:
+            return frozenset({"delete"} if self.operation == "drop_table" else ())
         return frozenset(
             (self.operation, *(("update",) if self.update_columns else ()))
         )
@@ -607,6 +617,8 @@ def write_permission_issue(
     """Why stored permission does not cover this operation and these columns."""
 
     table = facts.table
+    if facts.operation == "create_table":
+        return None  # No table to protect yet: the approval card is the permission.
     if scope is None:
         return SqlValidationIssue(
             "resource_write_not_allowed",
@@ -622,6 +634,8 @@ def write_permission_issue(
             f"{', '.join(missing)}.",
             {"table": table, "allowed_operations": scope.allowed_operations},
         )
+    if facts.operation in SCHEMA_OPERATIONS:
+        return None
     for columns, allowed, code in (
         (
             facts.insert_columns,

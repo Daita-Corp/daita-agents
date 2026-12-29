@@ -1333,20 +1333,28 @@ class CatalogDataView:
     async def relational_write_applicable_source_ids(
         self, agent_id: str, source_ids: tuple[str, ...] = ()
     ) -> frozenset[str]:
-        """Active writable sources with at least one stored write scope."""
+        """Active sources with a stored write scope, or where a table can be created."""
 
         selected = frozenset(source_ids)
         applicable: set[str] = set()
         for registration in await self._sources.list_sources(agent_id):
+            source_type = self._source_types.get(registration.adapter_id)
             if (
-                self._available(registration, agent_id)
-                and self._source_types.supports(
-                    registration.adapter_id, SourceOperation.RELATIONAL_WRITE
+                source_type is None
+                or SourceOperation.RELATIONAL_WRITE not in source_type.operations
+                or not self._available(registration, agent_id)
+                or (selected and registration.id not in selected)
+            ):
+                continue
+            if await self._sources.list_relational_write_scopes(
+                agent_id, registration.id
+            ) or (
+                source_type.creates_tables
+                # Creating a table needs permission to read the whole source.
+                and (await self.source_read_access(agent_id, (registration.id,))).get(
+                    registration.id, frozenset()
                 )
-                and (not selected or registration.id in selected)
-                and await self._sources.list_relational_write_scopes(
-                    agent_id, registration.id
-                )
+                is None
             ):
                 applicable.add(registration.id)
         return frozenset(applicable)

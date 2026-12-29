@@ -4,7 +4,8 @@ Preview runs the exact statement in a transaction and rolls it back, so SQLite
 itself says which rows it touches. Apply runs it again, commits only if it touched
 the same rows, and otherwise rolls back. Temporary triggers log each row before and
 after; ``RETURNING`` says which logged rows the statement touched itself, as opposed
-to the file's own triggers and cascades.
+to the file's own triggers and cascades. A schema statement runs the same way, without
+the row log.
 """
 
 from __future__ import annotations
@@ -19,14 +20,11 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ...._json import FrozenJsonObject, canonical_json
+from ...._json import canonical_json
 from ....capabilities import (
-    EffectEvidenceBasis,
-    EffectObservation,
     EffectOutcome,
     ToolExecution,
 )
@@ -38,15 +36,29 @@ from ....domains.data.sql import (
     WritePreview,
     shown_row_key,
 )
-from ....domains.data.sql.contracts import sqlite_identifier_key
+from ....domains.data.sql.contracts import SCHEMA_OPERATIONS, sqlite_identifier_key
 from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
 )
-from ...errors import RelationalWriteCancelled, RelationalWriteError
+from ...errors import RelationalWriteError
 from ...models import SourceRegistration
 from ...protocols import SourcePermissionStore
-from ...write_permission import current_write_scope, writable_source
+from ...write_evidence import (
+    before_dispatch,
+    bound_fingerprint,
+    conclude_write,
+    intent_sha256,
+    json_sha256,
+    row_digest,
+    sample_cell,
+    sum_text,
+)
+from ...write_permission import (
+    current_write_scope,
+    readable_write_scopes,
+    writable_source,
+)
 from ...write_readiness import (
     RelationalWriteReadiness,
     unwritable_source_readiness,
@@ -69,7 +81,6 @@ _COMPUTED_AT_WRITE = "(computed when written)"
 _MAX_SAMPLE_ROWS = 5
 _MAX_SAMPLE_BYTES = 64 * 1_024
 _MAX_LISTED_NAMES = 16
-_SAMPLE_CELL_CHARACTERS = 1_024
 # Logged rows per allowed row: a trigger may touch the target table again.
 _LOGGED_ROWS_PER_ROW = 10
 _LOG = f"{RESERVED_PREFIX}_log"
@@ -189,6 +200,16 @@ class SQLiteWriteBackend:
             self._sources, agent_id, source_id, adapter_id="sqlite", label="SQLite"
         )
 
+    async def _permission(
+        self, registration: SourceRegistration, facts: WriteFacts
+    ) -> RelationalWriteScope | None:
+        """The table's write permission; a table still to be created has none."""
+
+        if facts.operation == "create_table":
+            await readable_write_scopes(self._sources, registration, facts)
+            return None
+        return await current_write_scope(self._sources, registration, facts)
+
     # --- Inspection and readiness -------------------------------------------
 
     async def inspect_write_table(
@@ -276,7 +297,7 @@ class SQLiteWriteBackend:
         """Run the statement in a transaction and roll it back."""
 
         registration = await self._registration(agent_id, source_id)
-        scope = await current_write_scope(self._sources, registration, facts)
+        scope = await self._permission(registration, facts)
 
         def work(stop: threading.Event) -> WritePreview:
             return self._transaction(
@@ -301,23 +322,9 @@ class SQLiteWriteBackend:
     ) -> VerifiedEffect:
         """Execute one receipt-backed write and classify commit certainty."""
 
-        if execution.effect_receipt_id is None:
-            raise RelationalWriteError(
-                "write_receipt_unavailable",
-                "Runtime receipt reservation is required before native execution.",
-            )
-        not_dispatched = EffectObservation(
-            EffectOutcome.NOT_APPLIED, EffectEvidenceBasis.LOCAL_NOT_DISPATCHED
-        )
-        try:
+        with before_dispatch(execution) as receipt_id:
             registration = await self._registration(agent_id, source_id)
-            scope = await current_write_scope(self._sources, registration, facts)
-        except asyncio.CancelledError as error:
-            raise RelationalWriteCancelled(not_dispatched) from error
-        except RelationalWriteError as error:
-            raise RelationalWriteError(
-                error.error_code, str(error), effect_observation=not_dispatched
-            ) from None
+            scope = await self._permission(registration, facts)
 
         def run(connection: sqlite3.Connection) -> WritePreview:
             again = _run_statement(connection, registration, facts, scope)
@@ -331,80 +338,73 @@ class SQLiteWriteBackend:
                 )
             return again
 
+        loop = asyncio.get_running_loop()
+        ended = False
+
+        def end_permission() -> None:
+            # A name's permission ends before its table comes or goes, so nothing that
+            # interrupts this write can leave one behind for the next table.
+            nonlocal ended
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._sources.end_table_writes(
+                        agent_id, source_id, facts.resource_id
+                    ),
+                    loop,
+                ).result(self._lock_timeout_seconds)
+            except Exception:
+                raise RelationalWriteError(
+                    "write_permission_not_ended",
+                    f"The write permission for {facts.table} could not be ended first.",
+                ) from None
+            ended = True
+
         stop = threading.Event()
         worker = asyncio.create_task(
-            asyncio.to_thread(self._transaction, registration, stop, run, commit=True)
+            asyncio.to_thread(
+                self._transaction,
+                registration,
+                stop,
+                run,
+                commit=True,
+                before_commit=(
+                    end_permission
+                    if facts.operation in ("create_table", "drop_table")
+                    else None
+                ),
+            )
         )
         # The thread always ends by itself, so its answer is final even when this
         # call was cancelled.
         cancelled = await _settle(worker, stop)
         failure = worker.exception()
-        outcome, code, message = EffectOutcome.SUCCEEDED, None, ""
+        outcome, code, detail = EffectOutcome.SUCCEEDED, None, ""
         if isinstance(failure, _CommitUnknown):
             outcome, code = EffectOutcome.UNCERTAIN, "write_outcome_unknown"
-            message = "SQLite commit certainty was lost; do not retry automatically."
         elif failure is not None:
             outcome, code = EffectOutcome.NOT_APPLIED, "write_not_committed"
             if isinstance(failure, RelationalWriteError):
                 code = failure.error_code
-            message = f"SQLite did not commit the approved write. {failure}"
-        written = None if failure is not None else worker.result()
-        observation = EffectObservation(
-            outcome,
-            EffectEvidenceBasis.ADAPTER_VERIFIED,
-            FrozenJsonObject.from_mapping(
-                {
-                    "source_id": source_id,
-                    "resource_id": facts.resource_id,
-                    "table": facts.table,
-                    "operation": facts.operation,
-                    "intent_sha256": _intent_sha256(facts),
-                    "preview_fingerprint": preview_fingerprint,
-                    "target_set_sha256": (
-                        None if written is None else written.target_set_sha256
-                    ),
-                    "expected_affected_rows": expected_affected_rows,
-                    "affected_rows": (
-                        written.affected_rows
-                        if written is not None
-                        else 0 if outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                    "normalized_error_code": code,
-                }
-            ),
-        )
-        if cancelled is not None:
-            raise RelationalWriteCancelled(observation) from cancelled
-        if written is None:
-            assert code is not None
-            raise RelationalWriteError(
-                code,
-                message,
-                {
-                    "receipt_id": execution.effect_receipt_id,
-                    "outcome": outcome.value,
-                    "affected_rows": (
-                        0 if outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                },
-                effect_observation=observation,
-            )
-        return VerifiedEffect(
-            receipt_id=execution.effect_receipt_id,
+            detail = f" {failure}"
+            if ended and facts.operation == "drop_table":
+                detail += (
+                    f" {facts.table} is still there, but its write permission has "
+                    "ended. A person can set it again with /sources."
+                )
+        return conclude_write(
+            label="SQLite",
             source_id=source_id,
-            table=facts.table,
-            operation=facts.operation,
-            canonical_sql=written.sql,
-            preview_fingerprint=preview_fingerprint,
-            intent_sha256=written.intent_sha256,
-            target_set_sha256=written.target_set_sha256,
-            affected_rows=written.affected_rows,
-            inserted_rows=written.inserted_rows,
-            updated_rows=written.updated_rows,
-            deleted_rows=written.deleted_rows,
-            skipped_rows=written.skipped_rows,
-            committed_at=self._clock().isoformat(),
-            effect_observation=observation,
+            receipt_id=receipt_id,
+            facts=facts,
+            intent=_intent(facts),
+            approved_fingerprint=preview_fingerprint,
+            expected_affected_rows=expected_affected_rows,
+            seen=None if failure is not None else worker.result(),
+            outcome=outcome,
+            code=code,
+            finished_at=self._clock(),
+            cancelled=cancelled,
+            detail=detail,
         )
 
     def _transaction(
@@ -414,6 +414,7 @@ class SQLiteWriteBackend:
         work: Callable[[sqlite3.Connection], _T],
         *,
         commit: bool = False,
+        before_commit: Callable[[], None] | None = None,
     ) -> _T:
         """Run ``work`` holding the write lock; roll back unless ``commit``."""
 
@@ -438,7 +439,11 @@ class SQLiteWriteBackend:
                     "temp_store = MEMORY",
                 ):
                     connection.execute(f"PRAGMA {pragma}")
-                connection.execute("BEGIN IMMEDIATE")
+                # EXCLUSIVE keeps readers out from the start, so that none of them
+                # can hold up the COMMIT once ``before_commit`` has run.
+                connection.execute(
+                    "BEGIN IMMEDIATE" if before_commit is None else "BEGIN EXCLUSIVE"
+                )
                 deadline = time.monotonic() + self._statement_timeout_seconds
                 connection.set_progress_handler(
                     lambda: int(stop.is_set() or time.monotonic() >= deadline), 500
@@ -452,6 +457,8 @@ class SQLiteWriteBackend:
                         raise RelationalWriteError(
                             "write_not_committed", "The write was cancelled."
                         )
+                    if before_commit is not None:
+                        before_commit()
                     _commit(connection)
                 return result
             finally:
@@ -590,21 +597,28 @@ def _live_table(connection: sqlite3.Connection, table: str) -> _LiveTable:
         "WHERE tbl_name = ? COLLATE NOCASE ORDER BY type, name",
         (name,),
     ).fetchall()
-    children = {
-        sqlite_identifier_key(other): sorted(map(list, keys), key=str)
-        for other, other_kind, _ in listed
+    references = {
+        sqlite_identifier_key(other): connection.execute(
+            f"PRAGMA main.foreign_key_list({_quoted(other)})"
+        ).fetchall()
+        for other, other_kind, _ in sorted(listed)
         if other_kind == "table"
-        and (
-            keys := [
-                item
-                for item in connection.execute(
-                    f"PRAGMA main.foreign_key_list({_quoted(other)})"
-                ).fetchall()
-                if sqlite_identifier_key(str(item[2])) == key
+    }
+    # A cascade goes on into the children's own children, so follow every level.
+    children: dict[str, list[list[object]]] = {}
+    parents = [key]
+    for parent in parents:
+        for other, items in references.items():
+            keys = [
+                list(item)
+                for item in items
+                if sqlite_identifier_key(str(item[2])) == parent
                 and _CASCADING.intersection((item[5], item[6]))
             ]
-        )
-    }
+            if keys:
+                children.setdefault(other, []).extend(sorted(keys, key=str))
+                if other not in parents:
+                    parents.append(other)
     return _LiveTable(
         name=name,
         columns=columns,
@@ -619,7 +633,7 @@ def _live_table(connection: sqlite3.Connection, table: str) -> _LiveTable:
         replaces_on_conflict=any(
             _CONFLICT_REPLACE.search(str(sql or "")) for _type, _name, sql in objects
         ),
-        structure_sha256=_sha256_json([list(map(list, objects)), children]),
+        structure_sha256=json_sha256([list(map(list, objects)), children]),
     )
 
 
@@ -659,10 +673,12 @@ def _run_statement(
     connection: sqlite3.Connection,
     registration: SourceRegistration,
     facts: WriteFacts,
-    scope: RelationalWriteScope,
+    scope: RelationalWriteScope | None,
 ) -> WritePreview:
     """Run the exact statement in the open transaction and report what it touched."""
 
+    if scope is None or facts.operation in SCHEMA_OPERATIONS:
+        return _run_schema_change(connection, registration, facts, scope)
     statement = SQLiteStatement.of(facts)
     live = _live_table(connection, facts.table)
     if live.replaces_on_conflict:
@@ -696,6 +712,158 @@ def _run_statement(
             "This write touches the same row more than once; give each row once.",
         )
     return _preview(connection, registration, facts, scope, live, reached, touched)
+
+
+def _run_schema_change(
+    connection: sqlite3.Connection,
+    registration: SourceRegistration,
+    facts: WriteFacts,
+    scope: RelationalWriteScope | None,
+) -> WritePreview:
+    """Run one schema statement in the open transaction and report what it did."""
+
+    statement = SQLiteStatement.of(facts)
+    before: _LiveTable | None = None
+    rows = 0
+    if facts.operation == "create_table":
+        # IF NOT EXISTS would succeed here, and approving it would then allow writes
+        # to a table that was already in the file.
+        if connection.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE",
+            (facts.table.removeprefix("main."),),
+        ).fetchone():
+            raise RelationalWriteError(
+                "write_target_exists", f"{facts.table} already exists in this file."
+            )
+    else:
+        before = _live_table(connection, facts.table)
+    if facts.operation == "drop_table":
+        assert before is not None
+        (rows,) = connection.execute(
+            f"SELECT count(*) FROM main.{_quoted(before.name)}"
+        ).fetchone()
+    reached = _Reached()
+    connection.set_authorizer(_schema_authorizer(facts, before, reached))
+    try:
+        connection.execute(statement.canonical_sql, statement.parameters)
+    finally:
+        connection.set_authorizer(None)
+    after = (
+        None
+        if facts.operation == "drop_table"
+        else _live_table(connection, facts.table)
+    )
+    if (
+        before is not None
+        and after is not None
+        and before.structure_sha256 == after.structure_sha256
+    ):
+        raise RelationalWriteError(
+            "write_target_exists", "This index already exists, so nothing would change."
+        )
+    triggers = tuple(reached.triggers)[:_MAX_LISTED_NAMES]
+    cascades = tuple(reached.cascades)[:_MAX_LISTED_NAMES]
+    warnings = {
+        "triggers_not_previewed": bool(triggers),
+        "cascades_not_previewed": bool(cascades),
+    }
+    structure = (before or after).structure_sha256  # type: ignore[union-attr]
+    result = json_sha256(
+        [None if after is None else after.structure_sha256, rows, triggers, cascades]
+    )
+    return WritePreview(
+        source_id=registration.id,
+        table=facts.table,
+        operation=facts.operation,
+        sql=statement.canonical_sql,
+        columns_changed=(
+            tuple(item.name for item in after.columns)
+            if after is not None and before is None
+            else facts.insert_columns
+        ),
+        affected_rows=rows,
+        inserted_rows=0,
+        updated_rows=0,
+        deleted_rows=rows,
+        skipped_rows=0,
+        samples=(),
+        triggers=triggers,
+        cascades=cascades,
+        warnings=tuple(name for name, present in warnings.items() if present),
+        verification="count",
+        intent_sha256=_intent(facts),
+        target_set_sha256=result,
+        structure_sha256=structure,
+        preview_fingerprint=_fingerprint(
+            registration, facts, scope, structure, result, rows
+        ),
+    )
+
+
+def _schema_authorizer(
+    facts: WriteFacts, live: _LiveTable | None, reached: _Reached
+) -> Callable[[int, str | None, str | None, str | None, str | None], int]:
+    """Admit the described change to the described table, and SQLite's own steps."""
+
+    target = sqlite_identifier_key(facts.table.removeprefix("main."))
+    operation = facts.operation
+
+    def authorize(
+        action: int,
+        first: str | None,
+        second: str | None,
+        database: str | None,
+        trigger: str | None,
+    ) -> int:
+        name = sqlite_identifier_key(first or "")
+        other = sqlite_identifier_key(second or "")
+        own = name.startswith("sqlite_")
+        if action in (
+            sqlite3.SQLITE_SELECT,
+            sqlite3.SQLITE_READ,
+            sqlite3.SQLITE_RECURSIVE,
+        ):
+            allowed = True
+        elif action == sqlite3.SQLITE_FUNCTION:
+            allowed = other != "load_extension"
+        elif database not in ("main", None):
+            allowed = False
+        elif action in (
+            sqlite3.SQLITE_INSERT,
+            sqlite3.SQLITE_UPDATE,
+            sqlite3.SQLITE_DELETE,
+        ):
+            # Dropping a table first deletes its rows, which foreign keys follow.
+            allowed = own or operation == "drop_table"
+            if allowed and trigger is not None:
+                reached.triggers[f"{trigger} writes {first}"] = None
+            elif allowed and not own and name != target:
+                allowed = live is not None and name in live.cascades
+                reached.cascades[str(first)] = None
+        elif action == sqlite3.SQLITE_CREATE_TABLE:
+            allowed = operation == "create_table" and (own or name == target)
+        elif action == sqlite3.SQLITE_CREATE_INDEX:
+            # A UNIQUE column of a new table makes an index too.
+            allowed = operation in ("create_table", "create_index") and other == target
+        elif action == sqlite3.SQLITE_REINDEX:
+            allowed = operation == "create_index"
+        elif action == sqlite3.SQLITE_ALTER_TABLE:
+            allowed = operation == "add_column" and (name, other) == ("main", target)
+        elif action == sqlite3.SQLITE_PRAGMA:
+            # How SQLite checks existing rows against a new column's constraint.
+            allowed = operation == "add_column" and (name, other) == (
+                "quick_check",
+                target,
+            )
+        elif action == sqlite3.SQLITE_DROP_TABLE:
+            allowed = operation == "drop_table" and name == target
+        elif action in (sqlite3.SQLITE_DROP_INDEX, sqlite3.SQLITE_DROP_TRIGGER):
+            allowed = operation == "drop_table" and other == target
+        else:
+            allowed = False
+        return sqlite3.SQLITE_OK if allowed else sqlite3.SQLITE_DENY
+
+    return authorize
 
 
 def _install_log(
@@ -842,18 +1010,14 @@ def _preview(
             "delete": (),
         }[action]
         after = {name: new[positions[sqlite_identifier_key(name)]] for name in written}
-        # A sum, so the digest does not depend on the order rows arrive in.
-        digest += int(
-            _sha256_json([action, old, None if reached.varies else after]).removeprefix(
-                "sha256:"
-            ),
-            16,
-        )
+        digest += row_digest(action, old, None if reached.varies else after)
         if len(samples) >= _MAX_SAMPLE_ROWS:
             continue
-        before = {name: _cell(value) for name, value in zip(names, old, strict=True)}
+        before = {
+            name: sample_cell(value) for name, value in zip(names, old, strict=True)
+        }
         shown = {
-            name: _COMPUTED_AT_WRITE if reached.varies else _cell(value)
+            name: _COMPUTED_AT_WRITE if reached.varies else sample_cell(value)
             for name, value in after.items()
         }
         if action == "insert":
@@ -893,8 +1057,8 @@ def _preview(
         "oversized_samples_omitted": omitted,
         "values_can_change": reached.varies,
     }
-    intent = _intent_sha256(facts)
-    target_set = _sha256_json([counts, f"{digest % 2**256:064x}"])
+    intent = _intent(facts)
+    target_set = json_sha256([counts, sum_text(digest)])
     return WritePreview(
         source_id=registration.id,
         table=facts.table,
@@ -916,18 +1080,29 @@ def _preview(
         intent_sha256=intent,
         target_set_sha256=target_set,
         structure_sha256=live.structure_sha256,
-        preview_fingerprint=_sha256_json(
-            {
-                "agent_id": registration.agent_id,
-                "source_id": registration.id,
-                "resource_id": facts.resource_id,
-                "intent_sha256": intent,
-                "structure_sha256": live.structure_sha256,
-                "target_set_sha256": target_set,
-                "affected_rows": affected,
-                "permission_fingerprint": scope.authorization_fingerprint,
-            }
+        preview_fingerprint=_fingerprint(
+            registration, facts, scope, live.structure_sha256, target_set, affected
         ),
+    )
+
+
+def _fingerprint(
+    registration: SourceRegistration,
+    facts: WriteFacts,
+    scope: RelationalWriteScope | None,
+    structure: str,
+    target_set: str,
+    affected: int,
+) -> str:
+    return bound_fingerprint(
+        agent_id=registration.agent_id,
+        source_id=registration.id,
+        facts=facts,
+        scope=scope,
+        intent=_intent(facts),
+        structure=structure,
+        target_set=target_set,
+        affected_rows=affected,
     )
 
 
@@ -991,21 +1166,9 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _cell(value: object) -> object:
-    if isinstance(value, str) and len(value) > _SAMPLE_CELL_CHARACTERS:
-        return value[:_SAMPLE_CELL_CHARACTERS]
-    return value
-
-
-def _intent_sha256(facts: WriteFacts) -> str:
+def _intent(facts: WriteFacts) -> str:
     statement = SQLiteStatement.of(facts)
-    return _sha256_json(
-        {"sql": statement.canonical_sql, "parameters": statement.parameters}
-    )
-
-
-def _sha256_json(value: object) -> str:
-    return "sha256:" + sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return intent_sha256(statement.canonical_sql, statement.parameters)
 
 
 __all__ = ["SQLiteWriteBackend"]

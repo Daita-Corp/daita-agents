@@ -89,7 +89,7 @@ CONNECT_FORM = SourceConnectForm(
         "path": SourceFormField(
             "Database file",
             SourceFieldKind.PATH,
-            help="An existing SQLite file. Writes stay off until you enable a table.",
+            help="An existing SQLite file. Its tables are read-only until you enable writing.",
             placeholder="~/data/orders.sqlite",
         )
     },
@@ -113,6 +113,7 @@ SOURCE_TYPE = SourceType(
         }
     ),
     create_backends=_backends,
+    creates_tables=True,
     freshness=SourceFreshness(5.0, 300.0, 86_400.0),
     connect=CONNECT_FORM,
     errors=SourceErrors(

@@ -6,7 +6,7 @@ module only names the target and its columns and refuses what no permission cove
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +14,7 @@ from ...._json import canonical_json
 from ....catalog.models import ResourceKind, catalog_resource_id
 from ....domains.data.sql.analysis import _load_sqlglot, parsed_analysis
 from ....domains.data.sql.contracts import (
+    SCHEMA_OPERATIONS,
     SqlAnalysis,
     SqlAnalysisError,
     SqlValidationIssue,
@@ -21,6 +22,7 @@ from ....domains.data.sql.contracts import (
     sqlite_identifier_key,
 )
 from ....domains.data.sql.read_validation import resource_id_in_scope
+from ...write_evidence import WriteRefused
 
 WRITE_MAX_BYTES = 64 * 1_024
 WRITE_MAX_VALUES_ROWS = 1_000
@@ -28,14 +30,10 @@ WRITE_MAX_VALUES_ROWS = 1_000
 RESERVED_PREFIX = "__daita"
 
 
-class _Refused(Exception):
-    def __init__(self, code: str, message: str, details: Mapping[str, object] = {}):
-        super().__init__(message)
-        self.issue = SqlValidationIssue(code, message, details)
-
-
-def _unsupported(message: str) -> _Refused:
-    return _Refused("write_preview_failed", f"This write is not supported. {message}")
+def _unsupported(message: str) -> WriteRefused:
+    return WriteRefused(
+        "write_preview_failed", f"This write is not supported. {message}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,20 +70,25 @@ def describe_write(
         if RESERVED_PREFIX in sql.lower():
             raise _unsupported(f"Names containing {RESERVED_PREFIX} are reserved.")
         operation, table = _target(root, analysis, exp)
-        insert_columns, assignments = _written(root, operation, exp)
-        update_columns = _assigned_columns(assignments, exp)
-    except _Refused as error:
+        insert_columns: tuple[str, ...] = ()
+        update_columns: tuple[str, ...] = ()
+        if operation in SCHEMA_OPERATIONS:
+            # The parser respells types, so SQLite gets the text as written.
+            text = sql.strip()
+            if operation == "add_column":
+                insert_columns = (root.args["actions"][0].name,)
+        else:
+            text = analysis.canonical_sql
+            insert_columns, assignments = _written(root, operation, exp)
+            update_columns = _assigned_columns(assignments, exp)
+    except WriteRefused as error:
         return (error.issue,)
 
     issues = [
         *SQLITE.function_issues(analysis),
         *SQLITE.parameters.issues(analysis, tuple(parameters), "SQLite"),
     ]
-    size = len(
-        canonical_json(
-            {"sql": analysis.canonical_sql, "parameters": parameters}
-        ).encode("utf-8")
-    )
+    size = len(canonical_json({"sql": text, "parameters": parameters}).encode("utf-8"))
     if size > WRITE_MAX_BYTES:
         issues.append(
             SqlValidationIssue(
@@ -95,8 +98,12 @@ def describe_write(
             )
         )
     selected: dict[str, str] = {}
+    creates = operation == "create_table"
     for reference in analysis.tables:
-        if reference.is_cte:
+        if reference.is_cte or (
+            creates
+            and sqlite_identifier_key(reference.name) == table.removeprefix("main.")
+        ):
             continue
         check = SQLITE.check_relation(
             reference, source_id, allowed_resource_ids, schemas
@@ -105,7 +112,16 @@ def describe_write(
             issues.append(check)
         elif check is not None:
             selected.setdefault(check[0], check[1])
-    if resource_id_in_scope(source_id, table, allowed_resource_ids) is None:
+    if creates and allowed_resource_ids is not None:
+        issues.append(
+            SqlValidationIssue(
+                "create_requires_full_read",
+                "Creating a table needs permission to read this whole source in this "
+                "run.",
+                {"table": table},
+            )
+        )
+    elif resource_id_in_scope(source_id, table, allowed_resource_ids) is None:
         issues.append(
             SqlValidationIssue(
                 "resource_out_of_scope",
@@ -125,9 +141,9 @@ def describe_write(
         insert_columns=insert_columns,
         update_columns=update_columns,
         statement={
-            "canonical_sql": analysis.canonical_sql,
+            "canonical_sql": text,
             "parameters": tuple(parameters),
-            "matches_all": operation != "insert"
+            "matches_all": operation in ("update", "delete")
             and (
                 where is None
                 or where.find(exp.Column, exp.Subquery, exp.Placeholder) is None
@@ -145,20 +161,24 @@ def describe_write(
 
 def _target(root: Any, analysis: SqlAnalysis, exp: Any) -> tuple[str, str]:
     if analysis.statement_count != 1:
-        raise _Refused(
+        raise WriteRefused(
             "multiple_statements",
             "Exactly one SQL statement is allowed.",
             {"statement_count": analysis.statement_count},
         )
+    schema_change = _schema_change(root, analysis, exp)
+    if schema_change is not None:
+        return schema_change[0], _main_table(schema_change[1], exp)
     operation = {exp.Insert: "insert", exp.Update: "update", exp.Delete: "delete"}.get(
         type(root)
     )
     # EXPLAIN parses to the statement it explains, so the type is compared too.
     if operation is None or analysis.statement_type != operation:
-        raise _Refused(
+        raise WriteRefused(
             "write_statement_required",
-            "data_write runs one INSERT, UPDATE or DELETE. Schema changes, REPLACE, "
-            "PRAGMA, ATTACH and other statements are refused; use data_query to read.",
+            "data_write runs one INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE ... "
+            "ADD COLUMN, CREATE INDEX or DROP TABLE. Other schema changes, WITHOUT "
+            "ROWID, REPLACE, PRAGMA, ATTACH and other statements are refused; use data_query to read.",
             {"statement_type": analysis.statement_type},
         )
     if root.args.get("returning") is not None:
@@ -168,19 +188,60 @@ def _target(root: Any, analysis: SqlAnalysis, exp: Any) -> tuple[str, str]:
             "INSERT OR ... can delete or skip rows silently; use ON CONFLICT (key) "
             "DO UPDATE or DO NOTHING."
         )
-    table = root.this.this if isinstance(root.this, exp.Schema) else root.this
+    return operation, _main_table(root.this, exp)
+
+
+def _schema_change(
+    root: Any, analysis: SqlAnalysis, exp: Any
+) -> tuple[str, Any] | None:
+    """Which supported schema statement this is and its table, or None."""
+
+    statement = (analysis.statement_type, str(root.args.get("kind") or "").upper())
+    if statement == ("create", "TABLE"):
+        if root.args.get("expression") is not None:
+            raise _unsupported(
+                "Create the table with its columns first, then INSERT ... SELECT into it."
+            )
+        properties = root.args.get("properties")
+        if not isinstance(root.this, exp.Schema) or any(
+            not isinstance(item, exp.StrictProperty)
+            for item in (properties.expressions if properties else ())
+        ):
+            raise _unsupported(
+                "CREATE TABLE makes a plain, permanent table with listed columns."
+            )
+        return "create_table", root.this
+    if statement == ("create", "INDEX"):
+        params = root.this.args.get("params")
+        if params is not None and params.args.get("on") is not None:
+            # The parser reads main.name ON papers as an index on a table "name".
+            raise _unsupported("Write CREATE INDEX name ON table (...), without main.")
+        return "create_index", root.this.args.get("table")
+    if statement == ("alter", "TABLE"):
+        actions = root.args.get("actions") or []
+        if len(actions) == 1 and isinstance(actions[0], exp.ColumnDef):
+            return "add_column", root.this
+    if statement == ("drop", "TABLE"):
+        return "drop_table", root.this
+    return None
+
+
+def _main_table(target: Any, exp: Any) -> str:
+    table = target.this if isinstance(target, exp.Schema) else target
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
     parts = tuple(sqlite_identifier_key(part.name) for part in table.parts)
     if (
         len(parts) > 2
         or (len(parts) == 2 and parts[0] != "main")
         or parts[-1].startswith("sqlite_")
     ):
-        raise _Refused(
+        raise WriteRefused(
             "write_target_invalid", "The write target must be one table in this file."
         )
-    return operation, f"main.{parts[-1]}"
+    return f"main.{parts[-1]}"
 
 
 def _written(
@@ -191,14 +252,14 @@ def _written(
     if operation != "insert":
         return (), root.expressions if operation == "update" else ()
     if not isinstance(root.this, exp.Schema) or not root.this.expressions:
-        raise _Refused(
+        raise WriteRefused(
             "insert_columns_required", "INSERT must list the columns it writes."
         )
     source = root.expression
     if isinstance(source, exp.Values) and (
         len(source.expressions) > WRITE_MAX_VALUES_ROWS
     ):
-        raise _Refused(
+        raise WriteRefused(
             "write_too_large",
             f"A batch can insert at most {WRITE_MAX_VALUES_ROWS} rows.",
             {"rows": len(source.expressions)},

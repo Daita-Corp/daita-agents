@@ -364,7 +364,6 @@ async def test_a_cancelled_write_reports_what_really_happened(file: _File) -> No
 @pytest.mark.parametrize(
     ("sql", "code"),
     [
-        ("CREATE TABLE x (a)", "write_statement_required"),
         ("ATTACH 'other.db' AS other", "write_statement_required"),
         ("PRAGMA foreign_keys = OFF", "write_statement_required"),
         ("REPLACE INTO papers (doi) VALUES ('1')", "write_statement_required"),

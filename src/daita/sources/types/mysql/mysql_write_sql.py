@@ -22,6 +22,7 @@ from ....domains.data.sql.contracts import (
     WriteFacts,
 )
 from ....domains.data.sql.read_validation import resource_id_in_scope
+from ...write_evidence import WriteRefused, cannot_preview
 
 # The MySQL dialect is imported where it is used, so importing daita loads no
 # dialect module.
@@ -55,18 +56,6 @@ _VARYING = frozenset(
     }
 )
 _VARYING_NODES = ("CurrentDate", "CurrentTime", "CurrentTimestamp", "Rand", "Uuid")
-
-
-class _Refused(Exception):
-    def __init__(self, code: str, message: str, details: Mapping[str, object] = {}):
-        super().__init__(message)
-        self.issue = SqlValidationIssue(code, message, details)
-
-
-def _cannot_preview(message: str) -> _Refused:
-    return _Refused(
-        "write_preview_failed", f"This write cannot be previewed. {message}"
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +92,10 @@ def describe_write(
     _, exp = _load_sqlglot(MYSQL)
     try:
         if "__daita" in sql.lower():
-            raise _cannot_preview("Names containing __daita are reserved.")
+            raise cannot_preview("Names containing __daita are reserved.")
         shape = _statement_shape(root, analysis, exp)
         full_name, resource_id = _target_identity(shape.table, source_id, schemas)
-    except _Refused as error:
+    except WriteRefused as error:
         return (error.issue,)
 
     issues = [
@@ -194,7 +183,7 @@ class _Shape:
 
 def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
     if analysis.statement_count != 1:
-        raise _Refused(
+        raise WriteRefused(
             "multiple_statements",
             "Exactly one SQL statement is allowed.",
             {"statement_count": analysis.statement_count},
@@ -202,7 +191,7 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
     operations = {exp.Insert: "insert", exp.Update: "update", exp.Delete: "delete"}
     operation = operations.get(type(root))
     if operation is None:
-        raise _Refused(
+        raise WriteRefused(
             "write_statement_required",
             "data_write runs one INSERT, UPDATE or DELETE. DDL, REPLACE, LOAD DATA "
             "and other statements are refused; use data_query to read.",
@@ -229,22 +218,20 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
         }
     )
     if nested:
-        raise _Refused(
+        raise WriteRefused(
             "nested_write_not_allowed",
             "A write is one statement: SELECT INTO and locking clauses are refused.",
             {"found": nested},
         )
     if root.args.get("returning") is not None:
-        raise _cannot_preview("RETURNING is not supported in writes.")
+        raise cannot_preview("RETURNING is not supported in writes.")
     if root.args.get("ignore"):
-        raise _cannot_preview(
+        raise cannot_preview(
             "IGNORE turns errors into warnings and skips rows; remove it."
         )
     set_operation = getattr(exp, "SetOperation", exp.Union)
     if root.find(set_operation) is not None:
-        raise _cannot_preview(
-            "UNION, INTERSECT and EXCEPT are not supported in writes."
-        )
+        raise cannot_preview("UNION, INTERSECT and EXCEPT are not supported in writes.")
     table = root.this.this if isinstance(root.this, exp.Schema) else root.this
     if (
         operation == "update"
@@ -252,23 +239,25 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
         or operation == "delete"
         and (root.args.get("tables") or root.args.get("using"))
     ):
-        raise _Refused(
+        raise WriteRefused(
             "multiple_write_targets",
             "A write changes one table: multi-table UPDATE and DELETE are refused.",
         )
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
 
     shape = _Shape(operation, root, table)
     if operation == "insert":
         _read_insert(shape, exp)
         return shape
     if root.args.get("order") is not None or root.args.get("limit") is not None:
-        raise _cannot_preview(
+        raise cannot_preview(
             "ORDER BY and LIMIT pick rows by position; name the rows in WHERE."
         )
     if root.args.get("with_") is not None:
-        raise _cannot_preview("Use a subquery in WHERE instead of WITH.")
+        raise cannot_preview("Use a subquery in WHERE instead of WITH.")
     where = root.args.get("where")
     shape.matches_all = (
         where is None or where.find(exp.Column, exp.Subquery, exp.Placeholder) is None
@@ -282,7 +271,7 @@ def _statement_shape(root: Any, analysis: SqlAnalysis, exp: Any) -> _Shape:
 def _read_insert(shape: _Shape, exp: Any) -> None:
     root = shape.root
     if not isinstance(root.this, exp.Schema) or not root.this.expressions:
-        raise _Refused(
+        raise WriteRefused(
             "insert_columns_required", "INSERT must list the columns it writes."
         )
     shape.insert_columns = tuple(item.name for item in root.this.expressions)
@@ -290,7 +279,7 @@ def _read_insert(shape: _Shape, exp: Any) -> None:
     if isinstance(source, exp.Values):
         rows = tuple(source.expressions)
         if len(rows) > WRITE_MAX_VALUES_ROWS:
-            raise _Refused(
+            raise WriteRefused(
                 "write_too_large",
                 f"A batch can insert at most {WRITE_MAX_VALUES_ROWS} rows.",
                 {"rows": len(rows)},
@@ -300,19 +289,19 @@ def _read_insert(shape: _Shape, exp: Any) -> None:
             or len(row.expressions) != len(shape.insert_columns)
             for row in rows
         ):
-            raise _cannot_preview("Each VALUES row needs one value per listed column.")
+            raise cannot_preview("Each VALUES row needs one value per listed column.")
         alias = source.args.get("alias")
         if alias is not None:
             if alias.args.get("columns"):
-                raise _cannot_preview("Name the row alias without a column list.")
+                raise cannot_preview("Name the row alias without a column list.")
             shape.values_alias = alias.name
     elif not isinstance(source, exp.Select):
-        raise _cannot_preview("INSERT here needs VALUES or one SELECT.")
+        raise cannot_preview("INSERT here needs VALUES or one SELECT.")
     conflict = root.args.get("conflict")
     if conflict is None:
         return
     if not conflict.args.get("duplicate") or not isinstance(source, exp.Values):
-        raise _cannot_preview(
+        raise cannot_preview(
             "An upsert is INSERT ... VALUES ... ON DUPLICATE KEY UPDATE."
         )
     shape.upsert = True
@@ -330,9 +319,9 @@ def _assignments(
     for item in items:
         target, value = item.this, item.expression
         if not isinstance(target, exp.Column) or str(target.table or ""):
-            raise _cannot_preview("SET must assign whole columns by name.")
+            raise cannot_preview("SET must assign whole columns by name.")
         if target.name.lower() in assigned:
-            raise _cannot_preview(f"SET assigns {target.name} more than once.")
+            raise cannot_preview(f"SET assigns {target.name} more than once.")
         read = {
             column.name.lower()
             for column in value.find_all(exp.Column)
@@ -341,7 +330,7 @@ def _assignments(
         }
         # MySQL gives a later assignment the earlier one's new value.
         if read & assigned:
-            raise _cannot_preview(
+            raise cannot_preview(
                 "A value reads a column assigned earlier in the same SET, which "
                 "MySQL would read after assigning it; write it from the original "
                 "columns."
@@ -364,9 +353,11 @@ def _target_identity(
     if len(parts) == 1 and schemas:
         parts = (schemas[0], parts[0])
     if len(parts) != 2 or parts[0].lower() in SYSTEM_SCHEMAS:
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
     if parts[0] not in schemas:
-        raise _Refused(
+        raise WriteRefused(
             "schema_not_configured",
             f"{'.'.join(parts)} is in database {parts[0]}, which is not attached to "
             "this source. Add the database to the source to write it.",
@@ -549,7 +540,7 @@ def _upsert_value(
 
     def incoming(column: str) -> Any:
         if column.lower() not in positions:
-            raise _cannot_preview(
+            raise cannot_preview(
                 f"VALUES({column}) names a column the INSERT does not list."
             )
         return exp.column(
@@ -561,7 +552,7 @@ def _upsert_value(
     def swap(node: Any) -> Any:
         if isinstance(node, exp.Anonymous) and node.name.upper() == "VALUES":
             if len(node.expressions) != 1:
-                raise _cannot_preview("VALUES() takes one column.")
+                raise cannot_preview("VALUES() takes one column.")
             return incoming(node.expressions[0].name)
         if not isinstance(node, exp.Column) or node.find_ancestor(exp.Select):
             return node

@@ -13,13 +13,10 @@ import math
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from hashlib import sha256
 from typing import Any
 
-from ...._json import FrozenJsonObject, canonical_json
+from ...._json import canonical_json
 from ....capabilities import (
-    EffectEvidenceBasis,
-    EffectObservation,
     EffectOutcome,
     ToolExecution,
 )
@@ -36,10 +33,20 @@ from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
 )
-from ...errors import RelationalWriteCancelled, RelationalWriteError
+from ...errors import RelationalWriteError
 from ...models import SourceRegistration
 from ...protocols import SourcePermissionStore
 from ...relational import json_value
+from ...write_evidence import (
+    before_dispatch,
+    bound_fingerprint,
+    conclude_write,
+    intent_sha256,
+    json_sha256,
+    row_digest,
+    sample_cell,
+    sum_text,
+)
 from ...write_permission import current_write_scope, writable_source
 from ...write_readiness import (
     RelationalWriteReadiness,
@@ -60,7 +67,6 @@ from .mysql_write_sql import (
 _MAX_SAMPLE_ROWS = 5
 _MAX_SAMPLE_BYTES = 64 * 1_024
 _MAX_LISTED_NAMES = 16
-_SAMPLE_CELL_CHARACTERS = 1_024
 _CASCADING_RULES = frozenset({"CASCADE", "SET NULL", "SET DEFAULT"})
 _REPLICATION = frozenset({"REPLICATION SLAVE", "REPLICA"})
 # Server error numbers; a client error (2000 and up) leaves the outcome unknown.
@@ -157,7 +163,7 @@ class _LiveTable:
 
     @property
     def structure_sha256(self) -> str:
-        return _sha256_json(
+        return json_sha256(
             {
                 "facts": dict(self.facts),
                 "columns": self.columns,
@@ -468,7 +474,7 @@ class MySQLWriteBackend:
                     admit("insert")
                     shown = _shown(values, derived.defaults, position, varies)
                     position += 1
-                    digest += _row_digest(None, "insert", None if varies else values)
+                    digest += row_digest(None, "insert", None if varies else values)
                     if len(samples) < _MAX_SAMPLE_ROWS:
                         samples.append(
                             {
@@ -480,7 +486,7 @@ class MySQLWriteBackend:
                 target, after = values[:n], values[n:]
                 admit(facts.operation)
                 bound = None if varies else after
-                digest += _row_digest(target, facts.operation, bound)
+                digest += row_digest(target, facts.operation, bound)
                 if len(samples) < _MAX_SAMPLE_ROWS:
                     samples.append(
                         _sample(
@@ -509,14 +515,14 @@ class MySQLWriteBackend:
                 target = next(iter(matches.values()))
                 admit("update")
                 updates[position] = target
-                digest += _row_digest(target, "update", bound)
+                digest += row_digest(target, "update", bound)
                 sample = _sample(
                     facts, columns, target, after, derived, varies, shown_key
                 )
             else:
                 admit("insert")
                 inserts.add(position)
-                digest += _row_digest(None, "insert", bound)
+                digest += row_digest(None, "insert", bound)
                 shown = _shown(values, derived.defaults, position, varies)
                 sample = {
                     "action": "insert",
@@ -527,7 +533,7 @@ class MySQLWriteBackend:
         size = len(canonical_json(samples).encode("utf-8"))
         return _Scan(
             counts=counts,
-            target_set_sha256=_sha256_json([counts, _sum_text(digest)]),
+            target_set_sha256=json_sha256([counts, sum_text(digest)]),
             samples=() if size > _MAX_SAMPLE_BYTES else tuple(samples),
             samples_omitted=size > _MAX_SAMPLE_BYTES,
             updates=updates,
@@ -724,34 +730,15 @@ class MySQLWriteBackend:
         """Execute one receipt-backed write and classify commit certainty."""
 
         written = MySQLStatement.of(facts)
-        if execution.effect_receipt_id is None:
-            raise RelationalWriteError(
-                "write_receipt_unavailable",
-                "Runtime receipt reservation is required before native execution.",
-            )
-        try:
+        with before_dispatch(execution) as receipt_id:
             registration = await self._registration(agent_id, source_id)
             scope = await self._current_scope(registration, facts)
-        except asyncio.CancelledError as error:
-            raise RelationalWriteCancelled(_not_dispatched()) from error
-        except RelationalWriteError as error:
-            raise RelationalWriteError(
-                error.error_code, str(error), effect_observation=_not_dispatched()
-            ) from None
-        except Exception:
-            raise RelationalWriteError(
-                "write_not_dispatched",
-                "Native write admission failed before write dispatch.",
-                effect_observation=_not_dispatched(),
-            ) from None
 
         connection = None
         transaction_finished = False
         commit_attempted = False
         mutation_attempted = False
-        target_set_sha256: str | None = None
-        affected_rows: int | None = None
-        counts: Mapping[str, int] = {}
+        locked: WritePreview | None = None
         terminal_outcome = EffectOutcome.NOT_APPLIED
         terminal_code: str | None = "write_not_committed"
         cancelled: asyncio.CancelledError | None = None
@@ -763,8 +750,6 @@ class MySQLWriteBackend:
                 connection, facts, live, keys, scope.max_rows, mode="lock"
             )
             locked = _preview(agent_id, source_id, facts, scope, live, scan)
-            target_set_sha256 = locked.target_set_sha256
-            counts = scan.counts
             if (
                 scan.affected_rows != expected_affected_rows
                 or locked.preview_fingerprint != preview_fingerprint
@@ -782,9 +767,9 @@ class MySQLWriteBackend:
             changed = await self._changed_updates(connection, facts, live, keys, scan)
             expected = server_affected_rows(
                 facts.operation,
-                inserted=counts.get("insert", 0),
-                updated=counts.get("update", 0),
-                deleted=counts.get("delete", 0),
+                inserted=scan.counts.get("insert", 0),
+                updated=scan.counts.get("update", 0),
+                deleted=scan.counts.get("delete", 0),
                 changed=changed if changed is not None else 0,
                 found_rows=True,
                 upsert=written.upsert,
@@ -795,7 +780,6 @@ class MySQLWriteBackend:
                     "MySQL touched different rows than the approved preview, so the "
                     "write was rolled back.",
                 )
-            affected_rows = expected_affected_rows
             commit_attempted = True
             async with asyncio.timeout(self._statement_timeout_seconds + 1):
                 await connection.commit()
@@ -845,69 +829,19 @@ class MySQLWriteBackend:
                     "write_outcome_unknown",
                 )
 
-        completed_at = self._clock()
-        observation = EffectObservation(
-            terminal_outcome,
-            EffectEvidenceBasis.ADAPTER_VERIFIED,
-            FrozenJsonObject.from_mapping(
-                {
-                    "source_id": source_id,
-                    "resource_id": facts.resource_id,
-                    "table": facts.table,
-                    "operation": facts.operation,
-                    "intent_sha256": _intent_sha256(facts),
-                    "preview_fingerprint": preview_fingerprint,
-                    "target_set_sha256": target_set_sha256,
-                    "expected_affected_rows": expected_affected_rows,
-                    "affected_rows": (
-                        affected_rows
-                        if terminal_outcome is EffectOutcome.SUCCEEDED
-                        else (
-                            0 if terminal_outcome is EffectOutcome.NOT_APPLIED else None
-                        )
-                    ),
-                    "normalized_error_code": terminal_code,
-                }
-            ),
-        )
-        if cancelled is not None:
-            raise RelationalWriteCancelled(observation) from cancelled
-        if terminal_outcome is not EffectOutcome.SUCCEEDED:
-            assert terminal_code is not None
-            raise RelationalWriteError(
-                terminal_code,
-                (
-                    "MySQL commit certainty was lost; do not retry automatically."
-                    if terminal_outcome is EffectOutcome.UNCERTAIN
-                    else "MySQL did not commit the approved write."
-                ),
-                {
-                    "receipt_id": execution.effect_receipt_id,
-                    "outcome": terminal_outcome.value,
-                    "affected_rows": (
-                        0 if terminal_outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                },
-                effect_observation=observation,
-            )
-        assert affected_rows is not None
-        assert target_set_sha256 is not None
-        return VerifiedEffect(
-            receipt_id=execution.effect_receipt_id,
+        return conclude_write(
+            label="MySQL",
             source_id=source_id,
-            table=facts.table,
-            operation=facts.operation,
-            canonical_sql=written.canonical_sql,
-            preview_fingerprint=preview_fingerprint,
-            intent_sha256=_intent_sha256(facts),
-            target_set_sha256=target_set_sha256,
-            affected_rows=affected_rows,
-            inserted_rows=counts.get("insert", 0),
-            updated_rows=counts.get("update", 0),
-            deleted_rows=counts.get("delete", 0),
-            skipped_rows=counts.get("skip", 0),
-            committed_at=completed_at.isoformat(),
-            effect_observation=observation,
+            receipt_id=receipt_id,
+            facts=facts,
+            intent=intent_sha256(written.canonical_sql, written.parameters),
+            approved_fingerprint=preview_fingerprint,
+            expected_affected_rows=expected_affected_rows,
+            seen=locked,
+            outcome=terminal_outcome,
+            code=terminal_code,
+            finished_at=self._clock(),
+            cancelled=cancelled,
         )
 
     async def _execute(self, connection: Any, statement: MySQLStatement) -> int:
@@ -1031,7 +965,7 @@ def _shown(
         (
             COLUMN_DEFAULT
             if index < len(row_defaults) and row_defaults[index]
-            else (COMPUTED_AT_WRITE if varies else _cell(value))
+            else (COMPUTED_AT_WRITE if varies else sample_cell(value))
         )
         for index, value in enumerate(values)
     )
@@ -1058,7 +992,9 @@ def _sample(
 ) -> Mapping[str, object]:
     """One row for the card, which must read the same when rechecked after approval."""
 
-    row = {name: _cell(value) for name, value in zip(columns, target, strict=True)}
+    row = {
+        name: sample_cell(value) for name, value in zip(columns, target, strict=True)
+    }
     if facts.operation == "delete":
         return {"action": "delete", "row": row}
     lowered = {name.lower(): name for name in columns}
@@ -1073,35 +1009,13 @@ def _sample(
             column: (
                 COLUMN_DEFAULT
                 if default
-                else COMPUTED_AT_WRITE if varies else _cell(value)
+                else COMPUTED_AT_WRITE if varies else sample_cell(value)
             )
             for column, value, default in zip(
                 facts.update_columns, after, derived.default_assignments, strict=True
             )
         },
     }
-
-
-def _cell(value: object) -> object:
-    if isinstance(value, str) and len(value) > _SAMPLE_CELL_CHARACTERS:
-        return value[:_SAMPLE_CELL_CHARACTERS]
-    return value
-
-
-def _row_digest(*parts: object) -> int:
-    return int(sha256(canonical_json(parts).encode("utf-8")).hexdigest(), 16)
-
-
-def _sum_text(total: int) -> str:
-    # A sum, so the digest does not depend on the order rows arrive in.
-    return f"{total % 2**256:064x}"
-
-
-def _intent_sha256(facts: WriteFacts) -> str:
-    statement = MySQLStatement.of(facts)
-    return _sha256_json(
-        {"sql": statement.canonical_sql, "parameters": statement.parameters}
-    )
 
 
 def _preview(
@@ -1133,7 +1047,7 @@ def _preview(
         warnings.append("updated_rows_not_identified")
     if statement.varies:
         warnings.append("values_can_change")
-    intent = _intent_sha256(facts)
+    intent = intent_sha256(statement.canonical_sql, statement.parameters)
     return WritePreview(
         source_id=source_id,
         table=facts.table,
@@ -1154,24 +1068,16 @@ def _preview(
         intent_sha256=intent,
         target_set_sha256=scan.target_set_sha256,
         structure_sha256=live.structure_sha256,
-        preview_fingerprint=_sha256_json(
-            {
-                "agent_id": agent_id,
-                "source_id": source_id,
-                "resource_id": facts.resource_id,
-                "intent_sha256": intent,
-                "structure_sha256": live.structure_sha256,
-                "target_set_sha256": scan.target_set_sha256,
-                "affected_rows": scan.affected_rows,
-                "permission_fingerprint": scope.authorization_fingerprint,
-            }
+        preview_fingerprint=bound_fingerprint(
+            agent_id=agent_id,
+            source_id=source_id,
+            facts=facts,
+            scope=scope,
+            intent=intent,
+            structure=live.structure_sha256,
+            target_set=scan.target_set_sha256,
+            affected_rows=scan.affected_rows,
         ),
-    )
-
-
-def _not_dispatched() -> EffectObservation:
-    return EffectObservation(
-        EffectOutcome.NOT_APPLIED, EffectEvidenceBasis.LOCAL_NOT_DISPATCHED
     )
 
 
@@ -1341,10 +1247,6 @@ def _preview_failure(error: Exception, timeout_seconds: float) -> RelationalWrit
         f"MySQL could not preview this write: {failure}",
         dict(failure.details),
     )
-
-
-def _sha256_json(value: object) -> str:
-    return "sha256:" + sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
 __all__ = ["MySQLWriteBackend"]
