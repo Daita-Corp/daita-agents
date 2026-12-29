@@ -20,14 +20,11 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ...._json import FrozenJsonObject, canonical_json
+from ...._json import canonical_json
 from ....capabilities import (
-    EffectEvidenceBasis,
-    EffectObservation,
     EffectOutcome,
     ToolExecution,
 )
@@ -44,9 +41,19 @@ from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
 )
-from ...errors import RelationalWriteCancelled, RelationalWriteError
+from ...errors import RelationalWriteError
 from ...models import SourceRegistration
 from ...protocols import SourcePermissionStore
+from ...write_evidence import (
+    before_dispatch,
+    bound_fingerprint,
+    conclude_write,
+    intent_sha256,
+    json_sha256,
+    row_digest,
+    sample_cell,
+    sum_text,
+)
 from ...write_permission import (
     current_write_scope,
     readable_write_scopes,
@@ -74,7 +81,6 @@ _COMPUTED_AT_WRITE = "(computed when written)"
 _MAX_SAMPLE_ROWS = 5
 _MAX_SAMPLE_BYTES = 64 * 1_024
 _MAX_LISTED_NAMES = 16
-_SAMPLE_CELL_CHARACTERS = 1_024
 # Logged rows per allowed row: a trigger may touch the target table again.
 _LOGGED_ROWS_PER_ROW = 10
 _LOG = f"{RESERVED_PREFIX}_log"
@@ -316,23 +322,9 @@ class SQLiteWriteBackend:
     ) -> VerifiedEffect:
         """Execute one receipt-backed write and classify commit certainty."""
 
-        if execution.effect_receipt_id is None:
-            raise RelationalWriteError(
-                "write_receipt_unavailable",
-                "Runtime receipt reservation is required before native execution.",
-            )
-        not_dispatched = EffectObservation(
-            EffectOutcome.NOT_APPLIED, EffectEvidenceBasis.LOCAL_NOT_DISPATCHED
-        )
-        try:
+        with before_dispatch(execution) as receipt_id:
             registration = await self._registration(agent_id, source_id)
             scope = await self._permission(registration, facts)
-        except asyncio.CancelledError as error:
-            raise RelationalWriteCancelled(not_dispatched) from error
-        except RelationalWriteError as error:
-            raise RelationalWriteError(
-                error.error_code, str(error), effect_observation=not_dispatched
-            ) from None
 
         def run(connection: sqlite3.Connection) -> WritePreview:
             again = _run_statement(connection, registration, facts, scope)
@@ -386,77 +378,33 @@ class SQLiteWriteBackend:
         # call was cancelled.
         cancelled = await _settle(worker, stop)
         failure = worker.exception()
-        outcome, code, message = EffectOutcome.SUCCEEDED, None, ""
+        outcome, code, detail = EffectOutcome.SUCCEEDED, None, ""
         if isinstance(failure, _CommitUnknown):
             outcome, code = EffectOutcome.UNCERTAIN, "write_outcome_unknown"
-            message = "SQLite commit certainty was lost; do not retry automatically."
         elif failure is not None:
             outcome, code = EffectOutcome.NOT_APPLIED, "write_not_committed"
             if isinstance(failure, RelationalWriteError):
                 code = failure.error_code
-            message = f"SQLite did not commit the approved write. {failure}"
+            detail = f" {failure}"
             if ended and facts.operation == "drop_table":
-                message += (
+                detail += (
                     f" {facts.table} is still there, but its write permission has "
                     "ended. A person can set it again with /sources."
                 )
-        written = None if failure is not None else worker.result()
-        observation = EffectObservation(
-            outcome,
-            EffectEvidenceBasis.ADAPTER_VERIFIED,
-            FrozenJsonObject.from_mapping(
-                {
-                    "source_id": source_id,
-                    "resource_id": facts.resource_id,
-                    "table": facts.table,
-                    "operation": facts.operation,
-                    "intent_sha256": _intent_sha256(facts),
-                    "preview_fingerprint": preview_fingerprint,
-                    "target_set_sha256": (
-                        None if written is None else written.target_set_sha256
-                    ),
-                    "expected_affected_rows": expected_affected_rows,
-                    "affected_rows": (
-                        written.affected_rows
-                        if written is not None
-                        else 0 if outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                    "normalized_error_code": code,
-                }
-            ),
-        )
-        if cancelled is not None:
-            raise RelationalWriteCancelled(observation) from cancelled
-        if written is None:
-            assert code is not None
-            raise RelationalWriteError(
-                code,
-                message,
-                {
-                    "receipt_id": execution.effect_receipt_id,
-                    "outcome": outcome.value,
-                    "affected_rows": (
-                        0 if outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                },
-                effect_observation=observation,
-            )
-        return VerifiedEffect(
-            receipt_id=execution.effect_receipt_id,
+        return conclude_write(
+            label="SQLite",
             source_id=source_id,
-            table=facts.table,
-            operation=facts.operation,
-            canonical_sql=written.sql,
-            preview_fingerprint=preview_fingerprint,
-            intent_sha256=written.intent_sha256,
-            target_set_sha256=written.target_set_sha256,
-            affected_rows=written.affected_rows,
-            inserted_rows=written.inserted_rows,
-            updated_rows=written.updated_rows,
-            deleted_rows=written.deleted_rows,
-            skipped_rows=written.skipped_rows,
-            committed_at=self._clock().isoformat(),
-            effect_observation=observation,
+            receipt_id=receipt_id,
+            facts=facts,
+            intent=_intent(facts),
+            approved_fingerprint=preview_fingerprint,
+            expected_affected_rows=expected_affected_rows,
+            seen=None if failure is not None else worker.result(),
+            outcome=outcome,
+            code=code,
+            finished_at=self._clock(),
+            cancelled=cancelled,
+            detail=detail,
         )
 
     def _transaction(
@@ -685,7 +633,7 @@ def _live_table(connection: sqlite3.Connection, table: str) -> _LiveTable:
         replaces_on_conflict=any(
             _CONFLICT_REPLACE.search(str(sql or "")) for _type, _name, sql in objects
         ),
-        structure_sha256=_sha256_json([list(map(list, objects)), children]),
+        structure_sha256=json_sha256([list(map(list, objects)), children]),
     )
 
 
@@ -820,7 +768,7 @@ def _run_schema_change(
         "cascades_not_previewed": bool(cascades),
     }
     structure = (before or after).structure_sha256  # type: ignore[union-attr]
-    result = _sha256_json(
+    result = json_sha256(
         [None if after is None else after.structure_sha256, rows, triggers, cascades]
     )
     return WritePreview(
@@ -843,10 +791,10 @@ def _run_schema_change(
         cascades=cascades,
         warnings=tuple(name for name, present in warnings.items() if present),
         verification="count",
-        intent_sha256=_intent_sha256(facts),
+        intent_sha256=_intent(facts),
         target_set_sha256=result,
         structure_sha256=structure,
-        preview_fingerprint=_preview_fingerprint(
+        preview_fingerprint=_fingerprint(
             registration, facts, scope, structure, result, rows
         ),
     )
@@ -1062,18 +1010,14 @@ def _preview(
             "delete": (),
         }[action]
         after = {name: new[positions[sqlite_identifier_key(name)]] for name in written}
-        # A sum, so the digest does not depend on the order rows arrive in.
-        digest += int(
-            _sha256_json([action, old, None if reached.varies else after]).removeprefix(
-                "sha256:"
-            ),
-            16,
-        )
+        digest += row_digest(action, old, None if reached.varies else after)
         if len(samples) >= _MAX_SAMPLE_ROWS:
             continue
-        before = {name: _cell(value) for name, value in zip(names, old, strict=True)}
+        before = {
+            name: sample_cell(value) for name, value in zip(names, old, strict=True)
+        }
         shown = {
-            name: _COMPUTED_AT_WRITE if reached.varies else _cell(value)
+            name: _COMPUTED_AT_WRITE if reached.varies else sample_cell(value)
             for name, value in after.items()
         }
         if action == "insert":
@@ -1113,8 +1057,8 @@ def _preview(
         "oversized_samples_omitted": omitted,
         "values_can_change": reached.varies,
     }
-    intent = _intent_sha256(facts)
-    target_set = _sha256_json([counts, f"{digest % 2**256:064x}"])
+    intent = _intent(facts)
+    target_set = json_sha256([counts, sum_text(digest)])
     return WritePreview(
         source_id=registration.id,
         table=facts.table,
@@ -1136,13 +1080,13 @@ def _preview(
         intent_sha256=intent,
         target_set_sha256=target_set,
         structure_sha256=live.structure_sha256,
-        preview_fingerprint=_preview_fingerprint(
+        preview_fingerprint=_fingerprint(
             registration, facts, scope, live.structure_sha256, target_set, affected
         ),
     )
 
 
-def _preview_fingerprint(
+def _fingerprint(
     registration: SourceRegistration,
     facts: WriteFacts,
     scope: RelationalWriteScope | None,
@@ -1150,19 +1094,15 @@ def _preview_fingerprint(
     target_set: str,
     affected: int,
 ) -> str:
-    return _sha256_json(
-        {
-            "agent_id": registration.agent_id,
-            "source_id": registration.id,
-            "resource_id": facts.resource_id,
-            "intent_sha256": _intent_sha256(facts),
-            "structure_sha256": structure,
-            "target_set_sha256": target_set,
-            "affected_rows": affected,
-            "permission_fingerprint": (
-                None if scope is None else scope.authorization_fingerprint
-            ),
-        }
+    return bound_fingerprint(
+        agent_id=registration.agent_id,
+        source_id=registration.id,
+        facts=facts,
+        scope=scope,
+        intent=_intent(facts),
+        structure=structure,
+        target_set=target_set,
+        affected_rows=affected,
     )
 
 
@@ -1226,21 +1166,9 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _cell(value: object) -> object:
-    if isinstance(value, str) and len(value) > _SAMPLE_CELL_CHARACTERS:
-        return value[:_SAMPLE_CELL_CHARACTERS]
-    return value
-
-
-def _intent_sha256(facts: WriteFacts) -> str:
+def _intent(facts: WriteFacts) -> str:
     statement = SQLiteStatement.of(facts)
-    return _sha256_json(
-        {"sql": statement.canonical_sql, "parameters": statement.parameters}
-    )
-
-
-def _sha256_json(value: object) -> str:
-    return "sha256:" + sha256(canonical_json(value).encode("utf-8")).hexdigest()
+    return intent_sha256(statement.canonical_sql, statement.parameters)
 
 
 __all__ = ["SQLiteWriteBackend"]

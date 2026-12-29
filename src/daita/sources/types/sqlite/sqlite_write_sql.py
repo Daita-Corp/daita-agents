@@ -6,7 +6,7 @@ module only names the target and its columns and refuses what no permission cove
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,7 @@ from ....domains.data.sql.contracts import (
     sqlite_identifier_key,
 )
 from ....domains.data.sql.read_validation import resource_id_in_scope
+from ...write_evidence import WriteRefused
 
 WRITE_MAX_BYTES = 64 * 1_024
 WRITE_MAX_VALUES_ROWS = 1_000
@@ -29,14 +30,10 @@ WRITE_MAX_VALUES_ROWS = 1_000
 RESERVED_PREFIX = "__daita"
 
 
-class _Refused(Exception):
-    def __init__(self, code: str, message: str, details: Mapping[str, object] = {}):
-        super().__init__(message)
-        self.issue = SqlValidationIssue(code, message, details)
-
-
-def _unsupported(message: str) -> _Refused:
-    return _Refused("write_preview_failed", f"This write is not supported. {message}")
+def _unsupported(message: str) -> WriteRefused:
+    return WriteRefused(
+        "write_preview_failed", f"This write is not supported. {message}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +81,7 @@ def describe_write(
             text = analysis.canonical_sql
             insert_columns, assignments = _written(root, operation, exp)
             update_columns = _assigned_columns(assignments, exp)
-    except _Refused as error:
+    except WriteRefused as error:
         return (error.issue,)
 
     issues = [
@@ -164,7 +161,7 @@ def describe_write(
 
 def _target(root: Any, analysis: SqlAnalysis, exp: Any) -> tuple[str, str]:
     if analysis.statement_count != 1:
-        raise _Refused(
+        raise WriteRefused(
             "multiple_statements",
             "Exactly one SQL statement is allowed.",
             {"statement_count": analysis.statement_count},
@@ -177,7 +174,7 @@ def _target(root: Any, analysis: SqlAnalysis, exp: Any) -> tuple[str, str]:
     )
     # EXPLAIN parses to the statement it explains, so the type is compared too.
     if operation is None or analysis.statement_type != operation:
-        raise _Refused(
+        raise WriteRefused(
             "write_statement_required",
             "data_write runs one INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE ... "
             "ADD COLUMN, CREATE INDEX or DROP TABLE. Other schema changes, WITHOUT "
@@ -232,14 +229,16 @@ def _schema_change(
 def _main_table(target: Any, exp: Any) -> str:
     table = target.this if isinstance(target, exp.Schema) else target
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
-        raise _Refused("write_target_invalid", "The write target must be one table.")
+        raise WriteRefused(
+            "write_target_invalid", "The write target must be one table."
+        )
     parts = tuple(sqlite_identifier_key(part.name) for part in table.parts)
     if (
         len(parts) > 2
         or (len(parts) == 2 and parts[0] != "main")
         or parts[-1].startswith("sqlite_")
     ):
-        raise _Refused(
+        raise WriteRefused(
             "write_target_invalid", "The write target must be one table in this file."
         )
     return f"main.{parts[-1]}"
@@ -253,14 +252,14 @@ def _written(
     if operation != "insert":
         return (), root.expressions if operation == "update" else ()
     if not isinstance(root.this, exp.Schema) or not root.this.expressions:
-        raise _Refused(
+        raise WriteRefused(
             "insert_columns_required", "INSERT must list the columns it writes."
         )
     source = root.expression
     if isinstance(source, exp.Values) and (
         len(source.expressions) > WRITE_MAX_VALUES_ROWS
     ):
-        raise _Refused(
+        raise WriteRefused(
             "write_too_large",
             f"A batch can insert at most {WRITE_MAX_VALUES_ROWS} rows.",
             {"rows": len(source.expressions)},

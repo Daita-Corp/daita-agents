@@ -618,6 +618,9 @@ host's `schema_changed`, which fits the table's stored scope to the change
 failure there is reported in the output's `note`, never as a failed write.
 
 The permission recheck before every write is shared (`sources/write_permission.py`).
+So are the preview fingerprint an approval is bound to and the outcome a receipt
+keeps (`sources/write_evidence.py`); an adapter only decides what a statement touched
+and whether it committed.
 A native write in a routine's sub-run is refused at once (`approval_unavailable`).
 A job, its sub-runs and a routine's run ask, as a chat does. Full request
 sensitivity must fit the source's classification. Other DDL, `TRUNCATE`, `COPY`, `MERGE`,
