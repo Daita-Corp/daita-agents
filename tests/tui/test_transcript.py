@@ -9,6 +9,7 @@ from datetime import timedelta
 from daita import ConversationRun, JobState, Transcript
 from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
 from daita.loop.models import RunInput
+from daita.tui.models import CommandOutcome
 from daita.tui.projection import project_conversation
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.tui._support import (
@@ -790,3 +791,27 @@ def test_a_routine_result_shows_where_it_finished_in_its_inbox_chat():
     assert texts.index("Save totals daily.") < texts.index("Totals saved: 42 rows.")
     assert texts.index("Totals saved: 42 rows.") < texts.index("Anything else?")
     assert "Shown by its run." not in texts
+
+
+@pytest.mark.tui_driven
+async def test_the_same_command_notice_shows_each_time_it_is_asked_for(monkeypatch):
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    outcome = CommandOutcome("notice", "Nothing is saved yet.")
+
+    async def no_skill(command: str) -> None:
+        return None
+
+    async def dispatch(command: str) -> CommandOutcome:
+        return outcome
+
+    monkeypatch.setattr(app.controller, "skill_invocation_message", no_skill)
+    monkeypatch.setattr(app.controller, "dispatch_command", dispatch)
+    async with app.run_test(size=(80, 24)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        await app._handle_command("/status")
+        await app._handle_command("/status")
+        await pilot.pause()
+
+        assert len(chat.query(".transcript-notice")) == 2
+        app.exit(0)

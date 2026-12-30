@@ -30,6 +30,7 @@ from tests.tui._support import (
     asyncio,
     project_tool_details,
     pytest,
+    settle_until,
     workspace_for,
 )
 
@@ -581,4 +582,42 @@ async def test_always_allow_is_offered_and_answered_only_when_the_card_has_it():
             if not offered:
                 await pilot.press("n")
             assert await pending is answer
+        app.exit(0)
+
+
+@pytest.mark.tui_driven
+async def test_a_long_review_in_a_short_window_keeps_its_answer_keys_in_view():
+    request = ApprovalRequest(
+        run_id="run-1",
+        call_id="call-1",
+        tool_name="data_write",
+        capability_id="data.write",
+        arguments=FrozenJsonObject.from_mapping(
+            {f"value_{index}": index for index in range(40)}
+        ),
+        reason="update many values",
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(60, 18)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        answer = asyncio.create_task(app.handle_approval(request))
+        panel = chat.query_one(ApprovalPanel)
+        details = panel.query_one("#approval-inline-document")
+        deny = panel.query_one("#approval-inline-no")
+        composer = chat.query_one(Composer)
+        await settle_until(
+            pilot, lambda: panel.display and deny.region.bottom <= composer.region.y
+        )
+
+        assert panel.region.contains_region(deny.region)
+        assert deny.region.bottom <= composer.region.y
+        # The rest of the review is a Page Down away.
+        assert details.max_scroll_y > 0
+        await pilot.press("pagedown")
+        await settle_until(pilot, lambda: details.scroll_y > 0)
+        assert details.scroll_y > 0
+
+        await pilot.press("n")
+        assert await answer is ApprovalDecision.DENY
         app.exit(0)

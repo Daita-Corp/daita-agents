@@ -209,6 +209,16 @@ upgraded home; it says the home is newer and leaves it unchanged.
   model to pass the page to `python_execute`, but that always failed and closed the
   Python session. Code in a cell still cannot fetch a URL itself, so every new host
   keeps its approval card.
+- **Two info commands in a row no longer close the terminal chat.** `/memory` followed
+  by `/status` could end the app with a duplicate ID error.
+- **The approval card keeps its answer keys on screen.** In a short window the details
+  pushed "approve" and "deny" out of view. The details now use the rows the window has
+  instead of 11, and Page Up and Page Down scroll them. A card from a routine or job
+  still shows at most 11 rows, so it does not cover the chat.
+- **`/sources` and `/routines` fit an 80 × 24 window.** The table tree and the six source
+  actions were out of view, and only one routine showed. In a window under 30 rows both
+  now fill it and their buttons take one row. The Sources and Tree graph buttons are
+  left out there; `s` and `g` still switch.
 
 ## 1.3.11 (2026-12-21)
 

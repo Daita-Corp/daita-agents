@@ -1127,3 +1127,23 @@ async def test_closing_sources_during_a_connection_check_does_not_crash_the_app(
         assert app.is_running
         assert app._exception is None
         app.exit(0)
+
+
+async def test_sources_in_a_small_window_shows_the_tree_and_every_action():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+
+    async def check_source(source_id: str) -> SourceHealth:
+        return _health(source_id)
+
+    app.controller.agent = _agent_checking(check_source)
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = _sources_screen("Alpha", "Beta")
+        await app.push_screen(screen)
+        await settle_until(pilot, lambda: bool(screen.query("#source-actions Button")))
+        await pilot.pause()
+
+        panel = screen.query_one("#catalog-browser")
+        assert screen.query_one("#catalog-tree", Tree).size.height >= 2
+        for button in screen.query("#source-actions Button"):
+            assert panel.region.contains_region(button.region)
+        app.exit(0)
