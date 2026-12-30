@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -269,23 +268,16 @@ async def test_resolving_the_write_releases_a_job_an_earlier_version_held(
     model.script(
         main=[
             *write_steps(batch),
-            reply(ToolCall("q", "ask_user", {"question": "Go on?"})),
+            # An earlier version held the job with this same question.
+            reply(ToolCall("q", "ask_user", {"question": UNCERTAIN_WRITE_QUESTION})),
             reply(text="Checked by hand."),
         ]
     )
     db.commit_error = ConnectionError("lost")
     try:
         job = await agent.start_job(OBJECTIVE)
-        waiting = await wait_for_job(
+        await wait_for_job(
             agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
-        )
-        store = agent._embedded._store
-        await store.replace_job(
-            replace(
-                waiting,
-                question=UNCERTAIN_WRITE_QUESTION,
-                revision=waiting.revision + 1,
-            )
         )
         (uncertain,) = await agent.list_effects(unresolved_only=True)
         await agent.resolve_effect(
