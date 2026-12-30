@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,7 +32,8 @@ async def _describe(database: Path, name: str) -> dict[str, dict[str, object]]:
     finally:
         await adapter.close()
     assert described is not None
-    return {column["name"]: column for column in described["columns"]}
+    columns: Any = described["columns"]
+    return {column["name"]: column for column in columns}
 
 
 def _database(tmp_path: Path, *statements: str) -> Path:
