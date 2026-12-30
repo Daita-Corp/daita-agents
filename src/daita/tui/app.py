@@ -21,6 +21,7 @@ from daita import (
     LoopExit,
     LoopExitKind,
     SecretApproval,
+    WorkBoard,
     WorkCard,
     WorkColumn,
     WorkKind,
@@ -73,10 +74,11 @@ from .screens.routines import RoutinesScreen, conversation_permission_text
 from .screens.selection import SelectionScreen
 from .screens.source_edit import SourceEditScreen
 from .widgets.approval import ApprovalPanel
-from .widgets.command_center import CommandSections
+from .widgets.command_center import CommandSections, home_text
 from .widgets.composer import (
     ComposerExitRequested,
     ComposerLimitReached,
+    ComposerStopRequested,
     ComposerSubmitted,
 )
 from .widgets.status import JobLines
@@ -84,7 +86,9 @@ from .widgets.transcript import TranscriptView
 from .widgets.welcome import WelcomeView
 
 # ANSI defaults defer foreground, background, and opacity to the terminal.
-# Daita supplies layout and semantic states, rather than a second color palette.
+# Daita supplies layout and semantic states, rather than a second color palette:
+# one accent for what is yours, focused or active; green and red for outcomes;
+# yellow only for what needs the person. Each is a colour of the terminal's own.
 DAITA_THEME = Theme(
     name="daita",
     primary="ansi_default",
@@ -97,6 +101,7 @@ DAITA_THEME = Theme(
     success="ansi_green",
     ansi=True,
     variables={
+        "daita-accent": "ansi_cyan",
         "ansi-background": "ansi_default",
         "ansi-foreground": "ansi_default",
         "surface": "ansi_default",
@@ -158,6 +163,10 @@ class DaitaApp(App[int]):
         self.chat_resumed = asyncio.Event()
         self._pending_user_identity: str | None = None
         self._notice_numbers = itertools.count()
+        # call_id -> milliseconds, for the steps this window watched run.
+        self._step_durations: dict[str, int] = {}
+        # Typed while a run worked; sent in order once it finishes.
+        self._queued: list[str] = []
         self._pending_question: str | None = None
         self._partial_identity = "assistant.partial"
         self._partial_text = ""
@@ -170,6 +179,8 @@ class DaitaApp(App[int]):
         self._modal_future: asyncio.Future[Any] | None = None
         self._start_bootstrap = start_bootstrap
         self._startup_error: Exception | None = None
+        self._board: WorkBoard | None = None
+        self._sources: tuple[Any, ...] = ()
         self._work_counts: dict[WorkColumn, int] = {}
         self._job_cards: tuple[WorkCard, ...] = ()
         self._foreground_state = "ready"
@@ -544,6 +555,8 @@ class DaitaApp(App[int]):
         await self.refresh_background_status(notify_new=False)
 
     def _reset_background_status(self) -> None:
+        self._board = None
+        self._sources = ()
         self._work_counts = {}
         self._job_cards = ()
         self._source_count = 0
@@ -588,11 +601,13 @@ class DaitaApp(App[int]):
             return  # the host is unreachable for now: keep the last view
         self._source_count = sum(item.active for item in sources)
         self._source_summary = summarize_sources(sources)
+        self._sources = tuple(sources)
         screen = self.chat()
         if screen is not None:
             screen.query_one(CommandSections).update_sources(
                 sources, self.controller.source_types()
             )
+            screen.set_home(home_text(self._board, self._sources))
 
     async def refresh_background_status(self, *, notify_new: bool) -> None:
         """Refresh bounded read-only background indicators for the open TUI."""
@@ -619,6 +634,7 @@ class DaitaApp(App[int]):
                 pass
             new_work: dict[WorkColumn, int] = {}
             if board is not None:
+                self._board = board
                 self._work_counts = {
                     column: len(board.columns[column]) + board.truncated[column]
                     for column in WorkColumn
@@ -724,17 +740,30 @@ class DaitaApp(App[int]):
             )
             for run in runs
         }
-        await screen.set_blocks(
-            project_conversation(
-                runs,
-                tool_pairs=evidence,
-                jobs=await self.controller.conversation_jobs(conversation_id),
-                routine_results=await self.controller.conversation_routine_results(
-                    conversation_id
-                ),
-                show_thinking=self.controller.show_model_thinking(),
-            )
+        try:
+            source_names = {
+                source.id: source.display_name
+                for source in await self.controller.list_sources()
+            }
+        except Exception:
+            # The steps still read; they only lose the source's name.
+            source_names = {}
+        blocks = project_conversation(
+            runs,
+            tool_pairs=evidence,
+            source_names=source_names,
+            jobs=await self.controller.conversation_jobs(conversation_id),
+            routine_results=await self.controller.conversation_routine_results(
+                conversation_id
+            ),
+            show_thinking=self.controller.show_model_thinking(),
         )
+        for block in blocks:
+            if block.tool_card is not None:
+                block.tool_card.duration_ms = self._step_durations.get(
+                    block.tool_card.call_id
+                )
+        await screen.set_blocks(blocks)
         self._show_job_lines()
 
     def _reset_context_usage(self) -> None:
@@ -923,6 +952,38 @@ class DaitaApp(App[int]):
             group="foreground-interaction",
         )
 
+    async def on_composer_stop_requested(self, _event: ComposerStopRequested) -> None:
+        await self._settle_run()
+
+    def send_queued(self) -> None:
+        """Send what was typed during a run, once the chat is free to take it."""
+
+        self.run_worker(
+            self._send_queued(), name="composer-queued", group="foreground-interaction"
+        )
+
+    async def _send_queued(self) -> None:
+        while (
+            self._queued
+            and (screen := self.chat()) is not None
+            and self.controller.agent is not None
+            and (self._run_task is None or self._run_task.done())
+        ):
+            text = self._queued.pop(0)
+            screen.show_queued(self._queued)
+            await self.submit_composer(text)
+
+    def _return_queued(self) -> None:
+        """A run that did not finish sends nothing unasked: the text comes back."""
+
+        screen = self.chat()
+        if screen is None or not self._queued:
+            return
+        composer = screen.composer()
+        composer.load_text("\n".join((*self._queued, composer.text)).strip())
+        self._queued.clear()
+        screen.show_queued(self._queued)
+
     async def on_composer_limit_reached(self, _event: ComposerLimitReached) -> None:
         screen = self.chat()
         if screen is not None:
@@ -946,10 +1007,13 @@ class DaitaApp(App[int]):
                 "Waiting for the agent to reopen. Your input has been kept."
             )
             return
-        if self._run_task is not None and not self._run_task.done():
-            return
         text = raw.strip()
         if not text:
+            return
+        if self._run_task is not None and not self._run_task.done():
+            self._queued.append(text)
+            screen.composer().clear()
+            screen.show_queued(self._queued)
             return
         screen.composer().clear()
         screen.clear_notice()
@@ -1001,6 +1065,8 @@ class DaitaApp(App[int]):
             self._reset_context_usage()
             await self._replace_conversation_transcript()
             await self._refresh_status()
+            if outcome.kind == "notice" and screen.query_one(TranscriptView).is_empty:
+                return  # the empty chat's home screen already says it
         if outcome.kind == "exit":
             await self._request_exit()
             return
@@ -1597,6 +1663,7 @@ class DaitaApp(App[int]):
                 screen.clear_activity()
                 await self._replace_conversation_transcript()
                 screen.show_notice("Run cancelled.")
+            self._return_queued()
             raise
         except Exception as error:
             screen = self.chat()
@@ -1611,6 +1678,7 @@ class DaitaApp(App[int]):
                         fallback="Run failed.",
                     )
                 )
+            self._return_queued()
         finally:
             self._foreground_run_id = None
             self._foreground_tools.clear()
@@ -1622,11 +1690,8 @@ class DaitaApp(App[int]):
             await self._refresh_status(running=False)
 
     def _on_run_done(self, task: asyncio.Task[None]) -> None:
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is not None and not isinstance(error, asyncio.CancelledError):
-            return
+        if not task.cancelled() and not self._shutting_down:
+            self.send_queued()
 
     async def _settle_result(self, result: LoopExit, *, learning: bool = False) -> None:
         self.controller.conversation_id = result.conversation_id
@@ -1649,6 +1714,8 @@ class DaitaApp(App[int]):
             screen.remove_block(self._pending_user_identity)
             self._pending_user_identity = None
         self._partial_text = ""
+        # The saved steps take the place of the live ones.
+        screen.clear_activity()
         await self._replace_conversation_transcript()
         if result.kind is LoopExitKind.COMPLETED and result.final_text:
             # Canonical assistant text is already in the transcript.
@@ -1822,10 +1889,13 @@ class DaitaApp(App[int]):
             call_id = event.data.get("call_id")
             if isinstance(call_id, str):
                 self._foreground_tools.pop(call_id, None)
+                duration_ms = event.data.get("duration_ms")
+                if isinstance(duration_ms, int) and not isinstance(duration_ms, bool):
+                    self._step_durations[call_id] = duration_ms
                 screen.step_finished(
                     call_id,
                     success=event.data.get("success") is not False,
-                    duration_ms=event.data.get("duration_ms"),
+                    duration_ms=duration_ms,
                 )
             screen.set_activity(
                 next(reversed(self._foreground_tools.values()))

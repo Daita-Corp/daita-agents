@@ -12,6 +12,7 @@ from tests.tui._support import (
     App,
     Button,
     CatalogScreen,
+    ChatScreen,
     CompletionPopup,
     Composer,
     ComposeResult,
@@ -59,7 +60,7 @@ def _marked_rows(listing: OptionList) -> list[int]:
 
 
 @pytest.mark.tui_driven
-async def test_typed_command_palette_navigates_and_inserts_without_submitting(
+async def test_typed_command_menu_navigates_completes_and_runs(
     start_host: StartHost,
 ):
     harness = await start_host()
@@ -77,8 +78,6 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 popup = app.screen.query_one(CompletionPopup)
                 listing = popup.query_one(OptionList)
                 composer.focus()
-                assert composer.styles.border_top[0] == "heavy"
-                assert composer.styles.border_right[0] == "heavy"
 
                 await pilot.press("/")
                 await settle_until(pilot, lambda: popup.display is True)
@@ -106,13 +105,19 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 assert popup.selected_insertion() == "/save"
 
                 # Answer actions lead the menu; /sources opens the Data group.
-                await pilot.press("down", "down", "enter")
+                # Tab completes the row without running it.
+                await pilot.press("down", "down", "tab")
                 await pilot.pause()
                 assert composer.text == "/sources"
                 assert popup.display is False
                 assert app._run_task is None
+                assert isinstance(app.screen, ChatScreen)
 
-                await pilot.press("enter")
+                # Enter on a row that needs nothing more runs it.
+                composer.clear()
+                await pilot.press("/")
+                await settle_until(pilot, lambda: popup.display is True)
+                await pilot.press("down", "down", "enter")
                 await settle_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
                 assert isinstance(app.screen, CatalogScreen)
                 await pilot.press("escape")
@@ -123,9 +128,9 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 await pilot.press("/", "s", "o", "u")
                 await pilot.pause()
                 assert popup.display is True
-                assert {shown for _insert, shown, _description in popup.matches} == {
-                    "/sources"
-                }
+                # A name that starts with what was typed leads; commands that
+                # mention it follow.
+                assert popup.matches[0][1] == "/sources"
 
                 await pilot.press("escape")
                 await pilot.pause()
@@ -141,9 +146,10 @@ async def test_typed_command_palette_navigates_and_inserts_without_submitting(
                 await pilot.press("/")
                 await pilot.pause()
                 assert popup.display is True
-                assert composer.region.height >= 3
+                assert composer.region.height >= 1
                 assert listing.region.height >= 1
-                assert popup.region.y >= composer.region.bottom
+                # The menu opens above the prompt, which stays where it is.
+                assert popup.region.bottom <= composer.region.y
                 app.exit(0)
             finally:
                 app.exit(0)
@@ -180,12 +186,10 @@ async def test_skill_and_source_completions_are_plain_and_selectable(
 
             await pilot.press("/", "a", "u")
             await settle_until(pilot, lambda: bool(popup.matches))
-            assert popup.matches == (
-                (
-                    "/audit ",
-                    "/audit",
-                    "Review [bold red]recorded totals[/]",
-                ),
+            assert popup.matches[0] == (
+                "/audit ",
+                "/audit",
+                "Review [bold red]recorded totals[/]",
             )
             option = listing.get_option_at_index(0)
             assert isinstance(option.prompt, Text)
@@ -372,3 +376,15 @@ async def test_multi_selection_shows_literal_marks_and_continue_button():
         assert await pilot.click(button) is True
         await pilot.pause()
     assert app.return_value == ("core",)
+
+
+def test_menu_finds_a_command_by_a_word_inside_its_name():
+    from daita.tui.commands import matching_completions
+
+    starts = matching_completions("/s")
+    assert starts and starts[0][0].startswith("/s")
+    inside = [
+        insertion.strip()
+        for insertion, _shown, _about in matching_completions("/chedul")
+    ]
+    assert "/schedule" in inside

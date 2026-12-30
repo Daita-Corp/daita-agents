@@ -18,7 +18,7 @@ from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
 from daita._json import canonical_json
 
 from ..models import MIN_APPROVAL_ROWS
-from ..projection import approval_review_document, safe_part
+from ..projection import approval_headline, approval_review_document, safe_part
 from ..sanitization import sanitize_terminal_text
 
 Answer = ApprovalDecision | AlwaysAllow | SecretApproval
@@ -100,6 +100,7 @@ class ApprovalPanel(Vertical):
         yield Input(password=True, id="approval-inline-secret")
         with Horizontal(id="approval-inline-actions"):
             yield Button("y approve once", id="approval-inline-yes", compact=True)
+            # Deny before the long always-allow label, so a narrow window keeps it.
             yield Button("n deny", id="approval-inline-no", compact=True)
             yield Button("a always allow", id="approval-inline-always", compact=True)
             yield Button("enter allow", id="approval-inline-allow", compact=True)
@@ -158,8 +159,11 @@ class ApprovalPanel(Vertical):
         self._key = (request.run_id, request.call_id)
         if not self._background and not self._fits:
             return None
+        rendered = request.render_arguments_for_review()
+        # A table write leads with what changes; who asked follows for a routine.
+        headline = approval_headline(rendered, request.capability_id)
         self.query_one("#approval-inline-title", Label).update(
-            "Approval needed"
+            headline or "Approval needed"
             if request.requester is None
             else sanitize_terminal_text(
                 request.requester,
@@ -170,7 +174,6 @@ class ApprovalPanel(Vertical):
             + " needs your approval"
         )
 
-        rendered = request.render_arguments_for_review()
         # The title already names who asked.
         document, self._reviewable = approval_review_document(
             tool_name=request.tool_name,
@@ -189,6 +192,8 @@ class ApprovalPanel(Vertical):
         self._offers_always = self._reviewable and request.always_allow is not None
         self._arguments = request.always_allow_arguments
         self._list_arguments(request)
+        if headline and self._background and document is not None:
+            document = headline + "\n" + document
         self.query_one("#approval-inline-text", Static).update(
             self._document_text(document)
         )
@@ -341,6 +346,10 @@ class ApprovalPanel(Vertical):
         elif self.active and not self._fits:
             self._decide(None)
         self.call_after_refresh(self._fit_details)
+
+    def on_resize(self) -> None:
+        # The first fit can run before the card is laid out; this one cannot.
+        self._fit_details()
 
     def _fit_details(self) -> None:
         """Cap the details at the rows left over, so the answer keys stay in view."""

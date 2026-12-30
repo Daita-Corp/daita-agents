@@ -82,6 +82,33 @@ upgraded home; it says the home is newer and leaves it unchanged.
   waits for your approval, and its cards name the conversation (`WorkCard.conversation_id`,
   also in `daita work show`). A job that failed now shows its notice in the chat at once;
   before, it appeared only after your next message.
+- **The terminal chat is quieter and shows more of the answer.** Each step the agent
+  takes is one line with what came back and how long it took, such as
+  `✓ Query sales · 4 rows · 0.1s`; Ctrl+O opens the queries and rows behind them. Tables
+  in an answer are as wide as their content, with numbers right-aligned and gains and
+  losses in green and red, and an answer is formatted while it is still being written.
+  Under the answer one line offers `/save`, `/schedule` and `/learn` beside the time and
+  tokens used. The header shows how full the context is as a percentage.
+- **You can type while the agent works.** A message sent during a run waits and is sent
+  when the run ends; Esc stops the run and puts what you had lined up back in the box,
+  so nothing is sent unasked. An approval card that appears while you type waits until
+  you pause, so a `y` meant for your message cannot approve a write.
+- **The command menu opens above the message box and finds commands by any word.**
+  `/chedul` finds `/schedule`, and a word from a description finds its command. Enter
+  runs the chosen command, Tab only completes it.
+- **A card for a table write leads with the change.** Its title says what happens, such
+  as "Change 37 rows in invoices · Books", and sampled rows read as before and after:
+  `id=1042   status: open → overdue`. The exact arguments are still below.
+- **An empty chat shows where the agent stands**: what needs you, what is running, what
+  finished, what runs next and which sources are connected.
+- **The Work tab is one list grouped by state**, with what needs you first and the
+  selected item's details beside it in a wide window. Before, four narrow columns cut
+  titles short.
+- **The Sources manager takes the whole window**, so the list of tables gets the room
+  its buttons used to take.
+- **Colour means one thing each.** One accent, cyan from your terminal's own palette,
+  marks what is yours, selected or active; green and red mark outcomes; yellow is kept
+  for what needs you. Notices are no longer yellow.
 - **Lists you choose one item from work from the keyboard.** The first entry starts
   highlighted, the arrow keys move from the filter box, and Enter chooses. Before,
   Enter did nothing until you moved into the list and highlighted an entry.

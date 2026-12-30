@@ -627,7 +627,6 @@ async def test_catalog_command_opens_grouped_named_resource_tree(
                 )
                 tree = app.screen.query_one("#catalog-tree", Tree)
                 browser = app.screen.query_one("#catalog-browser")
-                assert browser.styles.border_left[0] == "solid"
                 assert browser.styles.background.ansi == -1
                 assert tree.styles.border_left[0] == ""
                 assert tree.styles.border_top[0] == "solid"

@@ -76,27 +76,30 @@ Screen {
     margin: 0 0 1 0;
 }
 
+/* Who and where on the left; model, context and host on the right. */
 #status-primary {
-    width: 1fr;
-    min-width: 12;
+    width: auto;
+    max-width: 40%;
     height: 1;
     padding-left: 1;
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
 
-#host-status {
-    width: auto;
+#status-model {
+    width: 1fr;
     height: 1;
     padding: 0 1;
+    text-align: right;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
+#host-status,
 #context-window {
     width: auto;
     height: 1;
-    min-width: 11;
     padding: 0 1;
-    text-align: right;
 }
 
 #main-tabs {
@@ -112,7 +115,7 @@ Screen {
 }
 
 #main-tabs Tab.-active {
-    color: $primary;
+    color: $daita-accent;
     text-style: bold underline;
 }
 
@@ -136,14 +139,16 @@ Screen {
     padding: 0 1;
 }
 
+/* One quiet line of links above each page, so the list gets the rows. */
 .section-action {
-    width: 1fr;
+    width: auto;
     min-width: 0;
-    height: 3;
+    height: 1;
+    margin: 0 2 1 0;
     padding: 0 1;
     border: none;
-    color: $foreground;
-    text-style: bold;
+    color: $daita-accent;
+    text-style: none;
     content-align: left middle;
     text-align: left;
 }
@@ -198,7 +203,7 @@ ProjectionList > .option-list--option-highlighted {
 }
 
 #work-actions {
-    height: 3;
+    height: 2;
 }
 
 #work-board {
@@ -207,25 +212,8 @@ ProjectionList > .option-list--option-highlighted {
     min-height: 4;
 }
 
-#work-board.-narrow {
-    layout: grid;
-    grid-size: 2 2;
-}
-
-.work-column {
+#work-list {
     width: 1fr;
-    height: 1fr;
-    padding: 0 1;
-}
-
-.work-column-header {
-    height: 1;
-    color: $text-muted;
-    text-style: bold;
-}
-
-.work-column-header.-attention {
-    color: $warning;
 }
 
 .work-cards {
@@ -266,44 +254,30 @@ ChatScreen.-narrow #main-tabs Tab {
     color: $text-muted;
 }
 
-#next-steps {
-    height: 1;
-    margin: 0 0 1 1;
-}
-
-#next-steps-label {
-    width: auto;
-    padding-right: 2;
-    color: $text-muted;
-}
-
-#next-steps Button {
-    width: auto;
-    min-width: 0;
-    margin-right: 2;
+#home {
+    width: 1fr;
+    height: auto;
+    padding: 0 2;
+    content-align: center top;
     color: $foreground;
-    text-style: bold;
-}
-
-#next-steps Button:hover,
-#next-steps Button:focus {
-    text-style: bold reverse;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    display: none;
 }
 
 #activity-bar {
-    height: auto;
-    max-height: 6;
-    padding: 0 1;
+    height: 1;
+    padding: 0 0 0 2;
     color: $text-muted;
-    border-left: solid $primary;
 }
 
+/* Notices inform; yellow is kept for what needs the person. */
 #notice-bar {
     height: auto;
     max-height: 8;
     padding: 0 1;
-    color: $warning;
-    border-left: solid $warning;
+    color: $foreground;
+    border-left: solid $border;
 }
 
 #job-lines {
@@ -313,22 +287,85 @@ ChatScreen.-narrow #main-tabs Tab {
     text-overflow: ellipsis;
 }
 
-#composer {
+/* Messages typed during a run, waiting their turn. */
+#queued {
     height: auto;
-    min-height: 3;
-    max-height: 8;
-    margin-bottom: 1;
+    max-height: 3;
+    padding: 0 1 0 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* The prompt sits between two quiet rules; its mark lights up with focus. */
+.chat-rule {
+    height: 1;
+    text-wrap: nowrap;
+}
+
+#prompt {
+    height: auto;
     padding: 0 1;
-    color: $foreground;
-    border: round $border;
 }
 
+#prompt-mark {
+    width: 2;
+    height: 1;
+    color: $text-muted;
+}
+
+ChatScreen.-typing #prompt-mark {
+    color: $daita-accent;
+    text-style: bold;
+}
+
+#composer,
 #composer:focus {
-    border: heavy $border;
+    width: 1fr;
+    height: auto;
+    min-height: 1;
+    max-height: 8;
+    padding: 0;
+    color: $foreground;
+    border: none;
 }
 
-#composer.-completing {
-    margin-bottom: 0;
+#hint-row {
+    height: 1;
+    padding: 0 1;
+}
+
+#type-hints,
+#menu-hints {
+    width: auto;
+    height: 1;
+    display: none;
+}
+
+/* What to type is shown only while typing goes to the prompt. */
+ChatScreen.-typing #type-hints,
+ChatScreen.-menu #menu-hints {
+    display: block;
+}
+
+ChatScreen.-menu #type-hints {
+    display: none;
+}
+
+#hint-row Footer {
+    dock: none;
+    width: 1fr;
+    height: 1;
+    color: $text-muted;
+}
+
+#hint-row FooterKey > .footer-key--key {
+    color: $foreground;
+    text-style: none;
+}
+
+#hint-row FooterKey > .footer-key--description {
+    padding: 0 2 0 1;
+    text-style: dim;
 }
 
 #transcript {
@@ -340,55 +377,142 @@ ChatScreen.-narrow #main-tabs Tab {
 .transcript-user {
     color: $foreground;
     text-style: bold;
-    margin-top: 1;
+    margin: 1 0;
     padding: 0 0 0 1;
-    border-left: outer $primary;
+    border-left: outer $daita-accent;
 }
 
 .transcript-assistant {
     color: $foreground;
-    padding: 1 0 0 2;
-}
-
-.transcript-summary {
-    color: $text-muted;
+    margin-top: 1;
     padding: 0 0 0 2;
 }
 
-.transcript-notice {
-    color: $warning;
-    padding: 1 0 0 1;
-    border-left: solid $warning;
+/* Answer tables: sized to their content, one rule under the header. */
+MarkdownTableContent {
+    keyline: none;
+    grid-gutter: 0 0;
 }
 
-ToolCard,
-ToolCard Collapsible,
-ToolCard Collapsible Contents,
-ToolCard Collapsible Contents Static,
-ToolCard DataTable {
+MarkdownTableContent > .cell,
+MarkdownTableContent > .header {
+    padding: 0 2 0 0;
+}
+
+MarkdownTableContent > .header {
+    text-style: dim;
+    border-bottom: solid $border;
+}
+
+MarkdownTableContent > .-number {
+    text-align: right;
+}
+
+MarkdownTableContent > .-up {
+    color: $success;
+}
+
+MarkdownTableContent > .-down {
+    color: $error;
+}
+
+/* Under an answer: its commands on the left, time and tokens on the right. */
+.transcript-summary {
+    height: 1;
+    padding: 0 0 0 2;
+}
+
+.answer-actions {
+    width: 1fr;
+    height: 1;
+    display: none;
+    color: $text-muted;
+    link-color: $daita-accent;
+    link-style: none;
+    link-color-hover: $daita-accent;
+    link-background-hover: $background;
+    link-style-hover: bold underline;
+}
+
+.answer-stats {
+    width: auto;
+    height: 1;
+    text-style: dim;
+}
+
+.transcript-notice {
+    color: $foreground;
+    margin-top: 1;
+    padding: 0 0 0 1;
+    border-left: solid $border;
+}
+
+/* A step is one line; opened, its query and rows sit indented under it. */
+ToolCard {
+    height: auto;
+}
+
+.tool-line,
+.tool-detail Static {
     color: $foreground;
 }
 
-ToolCard CollapsibleTitle {
-    width: 1fr;
+.tool-line {
+    height: 1;
+    padding: 0 0 0 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.tool-detail {
+    display: none;
+    height: auto;
+    padding: 0 0 1 4;
+}
+
+.tool-detail DataTable {
+    height: auto;
+    max-height: 12;
+    margin-top: 1;
+    color: $foreground;
+}
+
+.tool-detail DataTable > .datatable--header {
+    color: $text-muted;
+    background: $background;
+    text-style: none;
+}
+
+.tool-raw {
+    margin-top: 1;
+    padding: 0;
+    border: none;
+    color: $text-muted;
+}
+
+.tool-raw CollapsibleTitle {
+    padding: 0;
     color: $text-muted;
     text-style: none;
 }
 
-ToolCard CollapsibleTitle:hover {
+.tool-raw CollapsibleTitle:hover,
+.tool-raw CollapsibleTitle:focus {
     color: $foreground;
     text-style: bold reverse;
 }
 
-ToolCard CollapsibleTitle:focus {
-    color: $foreground;
-    text-style: bold reverse;
-}
-
+/* The menu opens above the prompt, so the prompt never moves. */
 #completions {
     height: auto;
-    margin-bottom: 1;
+    padding: 0 1;
     display: none;
+}
+
+#completion-title {
+    height: 1;
+    padding-left: 2;
+    text-style: dim;
 }
 
 #completion-list {
@@ -406,16 +530,12 @@ ToolCard CollapsibleTitle:focus {
     padding: 0;
 }
 
-/* The arrow and bold text in the row mark the selection. */
+/* The arrow, bold text and the accent mark the selection. */
 #completion-list > .option-list--option-highlighted {
-    color: $foreground;
+    color: $daita-accent;
     text-style: none;
 }
 
-#completion-count {
-    height: 1;
-    text-style: dim;
-}
 
 ModalScreen {
     align: center middle;
@@ -786,19 +906,33 @@ ModelSetupScreen #model-help {
     border-left: solid $warning;
 }
 
+/* The Sources manager is a page of its own: the tree gets every free row. */
 #catalog-browser {
-    height: 88%;
+    width: 100%;
+    max-width: 100%;
+    height: 100%;
+    max-height: 100%;
+    padding: 0 1;
+    border: none;
+}
+
+#source-actions Button,
+#catalog-graph-actions Button {
+    height: 1;
+    border: none;
 }
 
 #catalog-modes {
-    height: 3;
+    height: 2;
     padding-bottom: 1;
 }
 
 #catalog-modes Button {
     width: auto;
     min-width: 14;
+    height: 1;
     margin-right: 1;
+    border: none;
 }
 
 #catalog-tree {
@@ -1268,7 +1402,7 @@ SourceSetupScreen #onboard-error.-error {
 #approval-inline-yes,
 #approval-inline-allow,
 #approval-inline-always {
-    color: $primary;
+    color: $daita-accent;
 }
 
 #approval-inline-no,

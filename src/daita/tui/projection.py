@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from functools import cache
 from typing import Any
@@ -451,6 +452,7 @@ def project_transcript(
     tool_pairs: ToolPairs,
     tools_expanded: bool = False,
     show_thinking: bool = False,
+    source_names: Mapping[str, str] | None = None,
 ) -> tuple[TranscriptBlock, ...]:
     """Project one run; ``tool_pairs`` is its executed evidence, in call order."""
 
@@ -511,38 +513,55 @@ def project_transcript(
                 # Present the call as it executed, with full identities.
                 call, result = pairs[tool_index]
                 tool_index += 1
-                label = CAPABILITY_LABELS.get(
-                    getattr(call, "name", ""),
-                    sanitize_terminal_text(
-                        getattr(call, "name", "tool"),
-                        maximum=64,
-                        preserve_lines=False,
-                        fallback="tool",
-                    ),
+                details = (
+                    ToolCardDetails(
+                        summary="No terminal result recorded; execution outcome is unknown."
+                    )
+                    if result is None
+                    else project_tool_details(call, result)
                 )
                 card = ToolCardState(
                     run_id=run_id,
                     call_id=call.id,
                     capability_id=getattr(call, "name", None),
-                    label=label,
+                    label=step_label(call, source_names or {}),
                     state=(
                         "unknown"
                         if result is None
                         else "failed" if result.is_error else "done"
                     ),
-                    details=(
-                        ToolCardDetails(
-                            summary="No terminal result recorded; execution outcome is unknown."
-                        )
-                        if result is None
-                        else project_tool_details(call, result)
-                    ),
+                    outcome=_step_outcome(result, details),
+                    details=details,
                     expanded=tools_expanded,
                 )
                 blocks.append(
                     TranscriptBlock("tool", f"{run_id}:tool:{call.id}", "", card)
                 )
     return tuple(blocks)
+
+
+def step_label(call: object, source_names: Mapping[str, str]) -> str:
+    """What a step did, naming the source a query read when it is known."""
+
+    name = getattr(call, "name", "")
+    source = source_names.get(getattr(call, "arguments", {}).get("source_id", ""))
+    if name == "data_query" and source:
+        return f"Query {safe_display(source, fallback='data', maximum=48)}"
+    return CAPABILITY_LABELS.get(
+        name,
+        sanitize_terminal_text(name, maximum=64, preserve_lines=False, fallback="tool"),
+    )
+
+
+def _step_outcome(result: ToolResultBlock | None, details: ToolCardDetails) -> str:
+    if result is None:
+        return "outcome unknown"
+    if result.is_error:
+        return truncate_display_text(details.summary, 96)[0]
+    if details.table is not None:
+        rows = details.table.total_rows or details.table.recorded_rows
+        return f"{rows:,} {'row' if rows == 1 else 'rows'}"
+    return ""
 
 
 def _saved_thinking(metadata: Mapping[str, object]) -> str:
@@ -562,6 +581,7 @@ def project_conversation(
     routine_results: Sequence[DeliveryView] = (),
     tools_expanded: bool = False,
     show_thinking: bool = False,
+    source_names: Mapping[str, str] | None = None,
 ) -> tuple[TranscriptBlock, ...]:
     """Project every persisted run in one conversation in turn order.
 
@@ -598,6 +618,7 @@ def project_conversation(
                 tool_pairs=tool_pairs[run.transcript.run.id],
                 tools_expanded=tools_expanded,
                 show_thinking=show_thinking,
+                source_names=source_names,
             )
         )
         if run.result is not None and run.result.kind is not LoopExitKind.COMPLETED:
@@ -613,9 +634,7 @@ def project_conversation(
                 TranscriptBlock(
                     "summary",
                     f"{run.result.run_id}:summary",
-                    run_summary_text(
-                        run.result, run.transcript, tool_pairs[run.transcript.run.id]
-                    ),
+                    run_summary_text(run.result, run.transcript),
                 )
             )
     for _finished_at, result_blocks in finished:
@@ -694,34 +713,11 @@ def format_token_count(value: int) -> str:
     return f"{value // 1_000_000}M"
 
 
-def run_summary_text(
-    result: LoopExit, transcript: Transcript, tool_pairs: ToolPairs
-) -> str:
-    """One line of what a completed answer drew on, from its recorded evidence."""
+def run_summary_text(result: LoopExit, transcript: Transcript) -> str:
+    """How long a completed answer took and what it cost; its steps say the rest."""
 
-    queries = rows = 0
-    for call, tool_result in tool_pairs:
-        if getattr(call, "name", "") != "data_query":
-            continue
-        queries += 1
-        if tool_result is None or tool_result.is_error:
-            continue
-        data = tool_result.output.get("data")
-        table = project_table_preview(dict(data) if isinstance(data, Mapping) else None)
-        if table is not None:
-            rows += table.total_rows or table.recorded_rows
     seconds = max(0.0, (result.created_at - transcript.run.created_at).total_seconds())
-    parts = []
-    if queries:
-        parts.append(f"{queries} {'query' if queries == 1 else 'queries'}")
-    if rows:
-        parts.append(f"{rows:,} {'row' if rows == 1 else 'rows'}")
-    if tool_pairs:
-        steps = len(tool_pairs)
-        parts.append(f"{steps} {'step' if steps == 1 else 'steps'}")
-    else:
-        parts.append("answered directly")
-    parts.append(f"{seconds:.1f}s")
+    parts = [f"{seconds:.1f}s"]
     if result.usage.total_tokens:
         parts.append(f"{format_token_count(result.usage.total_tokens)} tokens")
     return " · ".join(parts)
@@ -962,12 +958,13 @@ def approval_review_document(
     tool = sanitize_terminal_text(
         tool_name, maximum=128, preserve_lines=False, fallback="tool"
     )
+    # What changes comes first; what always allow would add comes after it.
+    lead = summary.rstrip("\n") + "\n" + standing + "\n" if summary else standing
     # Arguments sit indented under the tool, so none can pose as a header line.
     document = (
         asked_by
         + said
-        + standing
-        + summary
+        + lead
         + tool
         + "\n"
         + readable_arguments(arguments_text, indent="  ")
@@ -975,6 +972,18 @@ def approval_review_document(
     if looks_secret_shaped(arguments_text):
         return document, False
     return document, True
+
+
+def _plain(value: object) -> str:
+    """A string bare only when it cannot be read as another JSON value."""
+
+    if isinstance(value, str) and value.isascii() and value.isprintable():
+        try:
+            json.loads(value)
+        except ValueError:
+            if value == value.strip() and value:
+                return value
+    return json.dumps(value, ensure_ascii=True)
 
 
 def readable_arguments(arguments_text: str, indent: str = "") -> str:
@@ -989,14 +998,7 @@ def readable_arguments(arguments_text: str, indent: str = "") -> str:
     except ValueError:
         return arguments_text
 
-    def scalar(value: object) -> str:
-        if isinstance(value, str) and value.isascii() and value.isprintable():
-            try:
-                json.loads(value)
-            except ValueError:
-                if value == value.strip() and value:
-                    return value
-        return json.dumps(value, ensure_ascii=True)
+    scalar = _plain
 
     def label(key: str) -> str:
         text = scalar(key)
@@ -1048,23 +1050,126 @@ def _delivery_targets(plan: object) -> str:
     )
 
 
+_PLAIN_WORDS = re.compile(r"[A-Za-z0-9_.@/+-]+( [A-Za-z0-9_.@/+-]+)*")
+
+
+def _cell(value: object) -> str:
+    """A sampled name or value: bare when plain words, JSON otherwise.
+
+    Anything with ``=``, ``:`` or an arrow stays quoted, so no value can pose as
+    another field of its row.
+    """
+
+    text = _plain(value)
+    if text != value or _PLAIN_WORDS.fullmatch(text):
+        return text
+    return json.dumps(value, ensure_ascii=True)
+
+
+def _fields(values: object) -> str:
+    if not isinstance(values, dict):
+        return _cell(values)
+    return "  ".join(f"{_cell(name)}={_cell(value)}" for name, value in values.items())
+
+
+def _sample_row(sample: object) -> str:
+    """One sampled row as a person would say it: what it is, and what it becomes."""
+
+    if isinstance(sample, dict):
+        before, after = sample.get("before"), sample.get("after")
+        if isinstance(before, dict) and isinstance(after, dict):
+            changes = "  ".join(
+                f"{_cell(name)}: {_cell(before.get(name))} → {_cell(value)}"
+                for name, value in after.items()
+            )
+            return f"{_fields(sample.get('key', {}))}   {changes}".strip()
+        if sample.get("action") == "insert" and "values" in sample:
+            return "+ " + _fields(sample["values"])
+        if sample.get("action") == "delete" and "row" in sample:
+            return "− " + _fields(sample["row"])
+    return json.dumps(sample, ensure_ascii=True)
+
+
+def _rows(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _changed_rows(preview: dict[str, object]) -> list[str]:
-    return [
+    counts = ", ".join(
+        f"{_rows(preview.get(key)):,} {word}"
+        for key, word in (
+            ("updated_rows", "updated"),
+            ("inserted_rows", "added"),
+            ("deleted_rows", "deleted"),
+            ("skipped_rows", "left as they are"),
+        )
+        if _rows(preview.get(key))
+    )
+    samples = preview.get("samples")
+    shown = samples if isinstance(samples, list) else []
+    lines = [
         "Columns changed: "
         + json.dumps(preview.get("columns_changed"), ensure_ascii=True),
-        f"Preview: {preview.get('affected_rows')} row(s) change: "
-        f"{preview.get('inserted_rows')} insert, "
-        f"{preview.get('updated_rows')} update, "
-        f"{preview.get('deleted_rows')} delete; "
-        f"{preview.get('skipped_rows')} left as they are.",
-        "Bounded sample: " + json.dumps(preview.get("samples"), ensure_ascii=True),
+        f"Rows: {counts or 'none change'}.",
+    ]
+    if shown:
+        lines.append(f"{len(shown)} of {_rows(preview.get('affected_rows')):,} shown:")
+        # Indented, so no sampled value can pose as a line of this review.
+        lines += ["  " + _sample_row(sample) for sample in shown]
+    lines.append(
         "Before committing, Daita compares "
         + (
             "the rows the statement touched with these rows."
             if preview.get("verification") == "rows"
             else "only the number of rows the statement touched, not which rows."
-        ),
-    ]
+        )
+    )
+    return lines
+
+
+def approval_headline(arguments_text: str | None, capability_id: str) -> str:
+    """Say a table write in one line: what changes, how much, and where."""
+
+    try:
+        document = json.loads(arguments_text or "")
+    except ValueError:
+        return ""
+    target = document.get("target") if isinstance(document, dict) else None
+    preview = document.get("preview") if isinstance(document, dict) else None
+    if (
+        capability_id != "data.write"
+        or not isinstance(target, dict)
+        or not isinstance(preview, dict)
+    ):
+        return ""
+    table = f"{target.get('name')} · {target.get('source_name')}"
+    schema_change = {
+        "create_table": "Create table",
+        "add_column": "Add a column to",
+        "create_index": "Add an index to",
+        "drop_table": "Delete table",
+    }.get(str(preview.get("operation")))
+    if schema_change is not None:
+        headline = f"{schema_change} {table}"
+    else:
+        added, updated, deleted = (
+            _rows(preview.get(key))
+            for key in ("inserted_rows", "updated_rows", "deleted_rows")
+        )
+        rows = _rows(preview.get("affected_rows"))
+        verb, where = (
+            ("Add", "to")
+            if added and not updated and not deleted
+            else (
+                ("Delete", "from")
+                if deleted and not added and not updated
+                else ("Change", "in")
+            )
+        )
+        headline = f"{verb} {rows:,} {'row' if rows == 1 else 'rows'} {where} {table}"
+    return sanitize_terminal_text(
+        headline, maximum=200, preserve_lines=False, fallback=""
+    )
 
 
 def approval_summary(arguments_text: str, capability_id: str) -> str:
@@ -1093,8 +1198,7 @@ def approval_summary(arguments_text: str, capability_id: str) -> str:
             ),
         }.get(str(preview.get("operation")))
         lines = [
-            f"Connection: {target.get('source_name')}",
-            f"Table: {target.get('name')}",
+            f"Connection: {target.get('source_name')} · Table: {target.get('name')}",
             f"SQL: {preview.get('sql')}",
         ]
         if change is not None:

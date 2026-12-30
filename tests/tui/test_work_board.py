@@ -165,7 +165,7 @@ async def test_work_command_routes_to_the_work_tab_without_a_model_call(
             await pilot.pause()
             assert chat.section == "work"
             assert isinstance(chat.focused, OptionList)
-            assert chat.focused.id == "work-scheduled"
+            assert chat.focused.id == "work-list"
             assert app.screen.query_one(TranscriptView).is_empty
             app.exit(0)
     finally:
@@ -173,7 +173,7 @@ async def test_work_command_routes_to_the_work_tab_without_a_model_call(
 
 
 @pytest.mark.tui_driven
-async def test_board_shows_four_columns_with_counts_truncation_and_empty_states(
+async def test_board_groups_work_by_state_with_counts_and_truncation(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     board = _board(
@@ -204,40 +204,32 @@ async def test_board_shows_four_columns_with_counts_truncation_and_empty_states(
             chat.action_section("work")
             await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            headers = {
-                column: str(
-                    chat.query_one(f"#work-header-{column.value}", Static).content
-                )
-                for column in WorkColumn
-            }
-            assert headers == {
-                WorkColumn.SCHEDULED: "SCHEDULED · 0",
-                WorkColumn.RUNNING: "RUNNING · 1",
-                WorkColumn.NEEDS_YOU: "NEEDS YOU · 5",
-                WorkColumn.DONE: "DONE · 0",
-            }
-            assert chat.query_one("#work-header-needs_you").has_class("-attention")
-            needs_you = chat.query_one("#work-needs_you", OptionList)
-            assert _option_ids(needs_you) == [
+            listing = chat.query_one("#work-list", OptionList)
+            rows = [
+                str(listing.get_option_at_index(index).prompt).strip()
+                for index in range(listing.option_count)
+            ]
+            # What waits for the person leads; empty states are left out.
+            assert _option_ids(listing) == [
+                None,
                 "job:job-blocked",
                 "routine_run:occurrence-failed",
                 None,
+                None,
+                "job:job-running",
             ]
-            assert str(needs_you.get_option_at_index(2).prompt) == "+3 more"
-            scheduled = chat.query_one("#work-scheduled", OptionList)
-            assert str(scheduled.get_option_at_index(0).prompt) == "Nothing here"
-            assert scheduled.get_option_at_index(0).disabled
-            blocked = str(needs_you.get_option_at_index(0).prompt)
-            assert blocked.splitlines() == [
+            assert rows[0] == "Needs you · 5"
+            assert rows[1].splitlines() == [
                 "Weekly revenue report",
                 "blocked · 2h ago · Waiting for you",
             ]
-            running = str(
-                chat.query_one("#work-running", OptionList)
-                .get_option_at_index(0)
-                .prompt
+            assert rows[3] == "+3 more"
+            assert rows[4] == "Running · 1"
+            assert rows[5].splitlines()[1] == "active · 0m 00s"
+            assert listing.highlighted == 1
+            assert "Waiting for you" in str(
+                chat.query_one("#detail-work", Static).content
             )
-            assert running.splitlines()[1] == "active · 0m 00s"
             assert str(chat.query_one("#tab-work", Tab).label) == "Work 5"
             assert chat.query_one("#tab-work").tooltip == (
                 "1 running · 0 scheduled · 5 need you"
@@ -249,29 +241,22 @@ async def test_board_shows_four_columns_with_counts_truncation_and_empty_states(
 
 
 @pytest.mark.tui_driven
-@pytest.mark.parametrize("width,narrow", [(140, False), (90, True)])
-async def test_board_uses_a_two_by_two_grid_on_narrow_terminals(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch, width: int, narrow: bool
+async def test_an_empty_board_says_so_and_fits_a_narrow_terminal(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, agent = await _app_with_board(start_host, monkeypatch, [_board()])
     try:
-        async with app.run_test(size=(width, 36)) as pilot:
+        async with app.run_test(size=(60, 24)) as pilot:
             await app._show_chat()
             chat = app.chat()
             assert chat is not None
             chat.action_section("work")
+            await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            view = chat.query_one(WorkBoardView)
-            assert view.has_class("-narrow") is narrow
-            columns = [
-                chat.query_one(f"#work-{column.value}", OptionList).region
-                for column in WorkColumn
-            ]
-            if narrow:
-                assert columns[0].y == columns[1].y < columns[2].y == columns[3].y
-            else:
-                assert len({region.y for region in columns}) == 1
-            assert all(region.right <= width for region in columns)
+            listing = chat.query_one("#work-list", OptionList)
+            assert listing.get_option_at_index(0).disabled
+            assert "Nothing is scheduled" in str(listing.get_option_at_index(0).prompt)
+            assert 0 < listing.region.width and listing.region.right <= 60
             app.exit(0)
     finally:
         await agent.close()
@@ -368,7 +353,7 @@ async def test_enter_opens_each_card_kind_in_its_owner_screen(
             chat.action_section("work")
             await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            chat.query_one(f"#work-{card.column.value}", OptionList).focus()
+            chat.query_one("#work-list", OptionList).focus()
             await pilot.press("enter")
             for _ in range(100):
                 await pilot.pause(0.02)
@@ -434,7 +419,7 @@ async def test_d_dismisses_only_cards_that_carry_a_result(
             chat.action_section("work")
             await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            done = chat.query_one("#work-done", OptionList)
+            done = chat.query_one("#work-list", OptionList)
             done.focus()
             done.highlighted = _option_ids(done).index("job:job-done")
             await pilot.pause()
@@ -453,10 +438,10 @@ async def test_d_dismisses_only_cards_that_carry_a_result(
             await pilot.press("d")
             for _ in range(100):
                 await pilot.pause(0.02)
-                if _option_ids(done) == ["job:job-done"]:
+                if _option_ids(done) == [None, "job:job-done"]:
                     break
             assert dismissed == ["delivery-done"]
-            assert _option_ids(done) == ["job:job-done"]
+            assert _option_ids(done) == [None, "job:job-done"]
             app.exit(0)
     finally:
         await agent.close()
@@ -485,13 +470,13 @@ async def test_selection_survives_refresh_and_card_text_is_sanitized(
             chat.action_section("work")
             await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            scheduled = chat.query_one("#work-scheduled", OptionList)
-            prompt = str(scheduled.get_option_at_index(0).prompt)
+            scheduled = chat.query_one("#work-list", OptionList)
+            prompt = str(scheduled.get_option_at_index(1).prompt)
             assert "[bold]" in prompt and "[red]note[/red]" in prompt
             assert "\x1b" not in prompt
             assert prompt.count("\n") == 1
             scheduled.focus()
-            scheduled.highlighted = 1
+            scheduled.highlighted = 2
             boards.append(
                 _board(
                     _card(WorkKind.JOB, "job-new", WorkColumn.SCHEDULED),
@@ -686,8 +671,8 @@ async def test_a_review_card_opens_memory_not_routines(
             chat.action_section("work")
             await app.refresh_background_status(notify_new=False)
             await pilot.pause()
-            listing = chat.query_one("#work-needs_you", OptionList)
-            assert "sales.orders" in str(listing.get_option_at_index(0).prompt)
+            listing = chat.query_one("#work-list", OptionList)
+            assert "sales.orders" in str(listing.get_option_at_index(1).prompt)
             listing.focus()
             await pilot.press("enter")
             for _ in range(100):
@@ -696,6 +681,51 @@ async def test_a_review_card_opens_memory_not_routines(
                     break
             assert opened == ["/memory"]
             assert not isinstance(app.screen, RoutinesScreen)
+            app.exit(0)
+    finally:
+        await agent.close()
+
+
+def test_home_leads_with_what_needs_the_person_and_is_empty_without_work():
+    from types import SimpleNamespace
+
+    from daita.tui.widgets.command_center import home_text
+
+    assert not home_text(_board(), ())
+    home = home_text(
+        _board(
+            _card(WorkKind.JOB, "job-running", WorkColumn.RUNNING, started_at=NOW),
+            _card(WorkKind.JOB, "job-blocked", WorkColumn.NEEDS_YOU, status="blocked"),
+        ),
+        (SimpleNamespace(display_name="Books", active=True),),
+    ).plain
+    assert home.startswith("Needs you")
+    assert home.index("Needs you") < home.index("Running") < home.index("Sources")
+    assert "Books" in home
+
+
+@pytest.mark.tui_driven
+async def test_text_sent_during_a_run_waits_and_returns_if_the_run_stops(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    app, agent = await _app_with_board(start_host, monkeypatch, [_board()])
+    try:
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app._show_chat()
+            chat = app.chat()
+            assert chat is not None
+            app._run_task = asyncio.create_task(asyncio.sleep(60))
+            await app.submit_composer("and by month")
+            await pilot.pause()
+            assert app._queued == ["and by month"]
+            assert "and by month" in str(chat.query_one("#queued", Static).content)
+            # A stopped run sends nothing unasked: the text comes back.
+            app._return_queued()
+            assert chat.composer().text == "and by month" and not app._queued
+            app._run_task.cancel()
+            app._run_task = None
             app.exit(0)
     finally:
         await agent.close()

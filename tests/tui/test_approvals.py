@@ -416,13 +416,16 @@ async def test_a_background_card_takes_the_keyboard_only_when_nobody_is_typing()
         assert chat.focused is composer
         assert not answer.done()
 
-        # Sending disables the message box; that must not hand keys to the card.
+        # The message box stays live while a run works: a key goes to the next
+        # message, never to the card.
         chat.set_submitting(True)
         composer.clear()
         await pilot.pause()
         await pilot.press("y")
         assert not answer.done()
+        assert composer.text == "y"
         chat.set_submitting(False)
+        composer.clear()
         await pilot.pause()
 
         # With nothing typed, the card takes the keyboard and y answers it.

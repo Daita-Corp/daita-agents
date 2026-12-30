@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -19,13 +20,6 @@ from daita.artifacts import ArtifactRef
 
 from ..models import HOST_GUIDANCE, source_type_label
 from ..sanitization import safe_display
-
-_WORK_COLUMNS = (
-    (WorkColumn.SCHEDULED, "Scheduled"),
-    (WorkColumn.RUNNING, "Running"),
-    (WorkColumn.NEEDS_YOU, "Needs you"),
-    (WorkColumn.DONE, "Done"),
-)
 
 
 class CommandCenterNavigate(Message):
@@ -102,9 +96,7 @@ def _ago(delta: timedelta) -> str:
     return f"{seconds // 86_400}d ago"
 
 
-def work_card_label(card: WorkCard, now: datetime) -> Text:
-    """Two sanitized lines: the title, then status, timing and summary."""
-
+def _card_timing(card: WorkCard, now: datetime) -> list[str]:
     details = [card.status.replace("_", " ")]
     if card.column is WorkColumn.RUNNING and card.started_at is not None:
         details.append(_elapsed(now - card.started_at))
@@ -114,6 +106,56 @@ def work_card_label(card: WorkCard, now: datetime) -> Text:
         details.append("finished " + _ago(now - card.updated_at))
     elif card.kind is not WorkKind.ROUTINE:
         details.append(_ago(now - card.updated_at))
+    return details
+
+
+# What waits for the person leads; the rest follows in the order it matters.
+_HOME_SECTIONS = (
+    (WorkColumn.NEEDS_YOU, "Needs you", "bold yellow"),
+    (WorkColumn.RUNNING, "Running", "bold"),
+    (WorkColumn.DONE, "Finished", "bold"),
+    (WorkColumn.SCHEDULED, "Coming up", "bold"),
+)
+_HOME_ROWS = 3
+
+
+def home_text(board: WorkBoard | None, sources: Sequence[Any]) -> Text:
+    """The agent's standing work for an empty chat; empty when there is none."""
+
+    text = Text()
+    for column, title, style in _HOME_SECTIONS:
+        cards = () if board is None else board.columns[column]
+        if board is None or not cards:
+            continue
+        more = len(cards) - _HOME_ROWS + board.truncated[column]
+        text.append(("\n\n" if text else "") + title, style=style)
+        if column is WorkColumn.NEEDS_YOU:
+            text.append(" · answer in the Work tab", style="dim")
+        for card in cards[:_HOME_ROWS]:
+            text.append("\n  " + safe_display(card.title, fallback="Work", maximum=60))
+            text.append(
+                " · " + " · ".join(_card_timing(card, board.generated_at)),
+                style="dim",
+            )
+        if more > 0:
+            text.append(f"\n  and {more} more", style="dim")
+    names = [
+        safe_display(source.display_name, fallback="source", maximum=40)
+        for source in sources
+        if source.active
+    ]
+    if names:
+        text.append(("\n\n" if text else "") + "Sources", style="bold")
+        text.append("\n  " + ", ".join(names[:4]))
+        if len(names) > 4:
+            text.append(f" and {len(names) - 4} more", style="dim")
+    return text
+
+
+def work_card_label(card: WorkCard, now: datetime) -> Text:
+    """Two sanitized lines: the title, then status, timing and summary."""
+
+    details = _card_timing(card, now)
     summary = safe_display(card.summary, fallback="", maximum=240)
     if summary:
         details.append(summary)
@@ -147,6 +189,33 @@ def source_detail(source: Any, type_label: str, unavailable: str = "") -> Text:
     )
 
 
+_WORK_KINDS = {
+    WorkKind.JOB: "Job",
+    WorkKind.ROUTINE: "Routine",
+    WorkKind.ROUTINE_RUN: "Routine run",
+    WorkKind.CATALOG_REVIEW: "Catalog review",
+}
+
+
+def work_detail(card: WorkCard, now: datetime) -> Text:
+    def when(value: datetime | None) -> str:
+        return "" if value is None else value.astimezone().strftime("%Y-%m-%d %H:%M")
+
+    return _detail(
+        card.title,
+        (
+            ("Kind", _WORK_KINDS[card.kind]),
+            ("Status", " · ".join(_card_timing(card, now))),
+            ("Started", when(card.started_at)),
+            ("Next run", when(card.due_at)),
+            ("Updated", when(card.updated_at)),
+            ("About", card.summary),
+        ),
+        "Enter opens it"
+        + (" · d dismisses this result" if card.delivery_id is not None else ""),
+    )
+
+
 def artifact_detail(item: ArtifactRef) -> Text:
     size = item.byte_size
     size_text = f"{size:,} B" if size < 1_024 else f"{size / 1_024:,.1f} KiB"
@@ -174,13 +243,13 @@ def _work_target(card: WorkCard) -> tuple[str, str | None]:
 
 
 class WorkBoardView(Widget):
-    """Four columns of live and recent work; enter opens and d dismisses."""
+    """All live and recent work in one list, grouped by what state it is in.
 
-    BINDINGS = [
-        Binding("left", "move(-1)", "Previous column", show=False),
-        Binding("right", "move(1)", "Next column", show=False),
-        Binding("d", "dismiss_card", "Dismiss"),
-    ]
+    What waits for the person comes first. Enter opens a card and d dismisses a
+    finished routine result.
+    """
+
+    BINDINGS = [Binding("d", "dismiss_card", "Dismiss")]
 
     class DismissRequested(Message):
         """Ask the app to dismiss one finished or failed routine result."""
@@ -192,69 +261,73 @@ class WorkBoardView(Widget):
     def __init__(self) -> None:
         super().__init__(id="work-board")
         self._cards: dict[str, WorkCard] = {}
-        self._column = 0
+        self._now = datetime.now().astimezone()
 
     def compose(self) -> ComposeResult:
-        for column, label in _WORK_COLUMNS:
-            with Vertical(classes="work-column"):
-                yield Static(
-                    label.upper(),
-                    id=f"work-header-{column.value}",
-                    classes="work-column-header",
-                    markup=False,
-                )
-                yield OptionList(id=f"work-{column.value}", classes="work-cards")
-
-    def on_mount(self) -> None:
-        self.query_one("#work-header-needs_you", Static).add_class("-attention")
-        self.on_resize()
-
-    def on_resize(self) -> None:
-        # Four columns need room; narrower terminals get a 2x2 grid.
-        self.set_class(self.app.size.width < 100, "-narrow")
+        yield OptionList(id="work-list", classes="work-cards")
+        yield Static("", id="detail-work", classes="section-detail", markup=False)
 
     def update_board(self, board: WorkBoard) -> None:
-        """Replace every column, keeping each column's selected card."""
+        """Replace the list, keeping the selected card selected."""
 
+        listing = self._listing()
+        selected = self._highlighted_key()
         self._cards = {}
-        for column, label in _WORK_COLUMNS:
+        self._now = board.generated_at
+        options: list[Option] = []
+        for column, title, style in _HOME_SECTIONS:
             cards = board.columns[column]
             hidden = board.truncated[column]
-            self.query_one(f"#work-header-{column.value}", Static).update(
-                f"{label.upper()} · {len(cards) + hidden}"
+            if not cards and not hidden:
+                continue
+            options.append(
+                Option(
+                    Text(
+                        ("\n" if options else "") + f"{title} · {len(cards) + hidden}",
+                        style=style,
+                    ),
+                    disabled=True,
+                )
             )
-            listing = self._listing(column)
-            selected = self._highlighted_key(listing)
-            keys = tuple(f"{card.kind.value}:{card.id}" for card in cards)
-            self._cards.update(zip(keys, cards, strict=True))
-            listing.clear_options()
-            listing.add_options(
-                [
+            for card in cards:
+                key = f"{card.kind.value}:{card.id}"
+                self._cards[key] = card
+                options.append(
                     Option(work_card_label(card, board.generated_at), id=key)
-                    for key, card in zip(keys, cards, strict=True)
-                ]
-                or [Option(Text("Nothing here", style="dim"), disabled=True)]
-            )
+                )
             if hidden:
-                listing.add_option(
+                options.append(
                     Option(Text(f"+{hidden} more", style="dim"), disabled=True)
                 )
-            listing.highlighted = (
-                keys.index(selected) if selected in keys else 0 if keys else None
-            )
+        listing.clear_options()
+        listing.add_options(
+            options
+            or [
+                Option(
+                    Text(
+                        "Nothing is scheduled, running or waiting. "
+                        "Ask for a job or use /schedule after an answer.",
+                        style="dim",
+                    ),
+                    disabled=True,
+                )
+            ]
+        )
+        keys = [option.id for option in options]
+        listing.highlighted = (
+            keys.index(selected)
+            if selected in self._cards
+            else next((i for i, key in enumerate(keys) if key is not None), None)
+        )
+        self._show_detail()
         self.refresh_bindings()
 
     def focus_board(self) -> None:
-        self._listing(_WORK_COLUMNS[self._column][0]).focus()
+        self._listing().focus()
 
     def selected_card(self) -> WorkCard | None:
-        listing = self._listing(_WORK_COLUMNS[self._column][0])
-        key = self._highlighted_key(listing)
+        key = self._highlighted_key()
         return None if key is None else self._cards.get(key)
-
-    def action_move(self, delta: int) -> None:
-        self._column = max(0, min(len(_WORK_COLUMNS) - 1, self._column + delta))
-        self.focus_board()
 
     def action_dismiss_card(self) -> None:
         card = self.selected_card()
@@ -267,16 +340,11 @@ class WorkBoardView(Widget):
             return card is not None and card.delivery_id is not None
         return True
 
-    def on_descendant_focus(self, event: Any) -> None:
-        for index, (column, _label) in enumerate(_WORK_COLUMNS):
-            if event.widget is self._listing(column):
-                self._column = index
-        self.refresh_bindings()
-
     def on_option_list_option_highlighted(
         self, event: OptionList.OptionHighlighted
     ) -> None:
         event.stop()
+        self._show_detail()
         self.refresh_bindings()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
@@ -285,11 +353,17 @@ class WorkBoardView(Widget):
         if card is not None:
             self.post_message(CommandCenterNavigate(*_work_target(card), card.title))
 
-    def _listing(self, column: WorkColumn) -> OptionList:
-        return self.query_one(f"#work-{column.value}", OptionList)
+    def _show_detail(self) -> None:
+        card = self.selected_card()
+        self.query_one("#detail-work", Static).update(
+            "" if card is None else work_detail(card, self._now)
+        )
 
-    @staticmethod
-    def _highlighted_key(listing: OptionList) -> str | None:
+    def _listing(self) -> OptionList:
+        return self.query_one("#work-list", OptionList)
+
+    def _highlighted_key(self) -> str | None:
+        listing = self._listing()
         if listing.highlighted is None:
             return None
         return listing.get_option_at_index(listing.highlighted).id
