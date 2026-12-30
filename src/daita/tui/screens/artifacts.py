@@ -73,6 +73,7 @@ class ArtifactsScreen(ModalScreen[None]):
         self._target_artifact_id = artifact_id
         self._newest_first = artifact_id is not None
         self._items: tuple[ArtifactRef, ...] = ()
+        self._previewed: str | None = None
         self._offset = 0
         self._has_next = False
         self._busy = False
@@ -181,7 +182,9 @@ class ArtifactsScreen(ModalScreen[None]):
     def on_option_list_option_highlighted(
         self, event: OptionList.OptionHighlighted
     ) -> None:
-        if not self._busy:
+        # The list reports its first highlight after loading: a preview already
+        # showing for that file must stay.
+        if not self._busy and event.option.id != self._previewed:
             self._render_selected()
             self._update_actions()
 
@@ -220,8 +223,13 @@ class ArtifactsScreen(ModalScreen[None]):
                     offset -= PAGE_SIZE
                 elif action == "next":
                     offset += PAGE_SIZE
+                opened_for = self._target_artifact_id
                 await self._load(offset, selected)
-                return
+                selected = self._selected()
+                # Opened for one file: show it, not a second list to choose from.
+                if selected is None or selected.artifact_id != opened_for:
+                    return
+                action = "preview"
             assert selected is not None
             controller = self.app.controller  # type: ignore[attr-defined]
             if action == "preview":
@@ -229,6 +237,7 @@ class ArtifactsScreen(ModalScreen[None]):
                 payload = await controller.read_artifact(selected.artifact_id)
                 preview = await asyncio.to_thread(render_artifact_preview, payload)
                 self.query_one("#artifacts-detail", Static).update(preview)
+                self._previewed = selected.artifact_id
                 self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_home(
                     animate=False
                 )
@@ -357,6 +366,7 @@ class ArtifactsScreen(ModalScreen[None]):
 
     def _render_selected(self) -> None:
         selected = self._selected()
+        self._previewed = None
         self.query_one("#artifacts-overview", Static).update(
             render_artifact_overview(selected) if selected else ""
         )

@@ -515,6 +515,44 @@ async def test_artifact_manager_gives_previews_space_and_supports_keyboard_brows
             app.exit(0)
 
 
+@pytest.mark.tui_driven
+async def test_a_file_opened_from_the_artifacts_tab_shows_its_preview(monkeypatch):
+    ref, _, _ = _surface_records()
+    content = b'{"kind":"data_profile"}'
+    items = tuple(
+        replace(
+            ref,
+            artifact_id=f"artifact-{index:032x}",
+            media_type="application/json",
+            byte_size=len(content),
+        )
+        for index in range(2)
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+
+    async def listing(*, limit, offset, newest_first=False):
+        return items[offset : offset + limit]
+
+    async def read(artifact_id):
+        return ArtifactPayload(
+            next(item for item in items if item.artifact_id == artifact_id), content
+        )
+
+    monkeypatch.setattr(app.controller, "list_artifacts", listing)
+    monkeypatch.setattr(app.controller, "read_artifact", read)
+    async with app.run_test(size=(100, 35)) as pilot:
+        try:
+            manager = ArtifactsScreen(artifact_id=items[1].artifact_id)
+            await app.push_screen(manager)
+            await _wait_for_actions(manager)
+            await pilot.pause()
+            assert manager.query_one("#artifacts-list", OptionList).highlighted == 1
+            preview = manager.query_one("#artifacts-detail", Static)
+            assert preview.render_line(1).text.startswith('  "kind":')
+        finally:
+            app.exit(0)
+
+
 @pytest.mark.parametrize(
     "media_type,content,expected",
     [
