@@ -51,6 +51,10 @@ CAPABILITY_LABELS = {
     "catalog_search": "Search catalog",
     "catalog_describe": "Describe catalog",
     "data_query": "Query data",
+    "data_write": "Write data",
+    "python_execute": "Run Python",
+    "api_fetch": "Fetch from API",
+    "api_read": "Read from API",
     "file_search": "Search files",
     "file_read": "Read file",
     "artifact_create": "Create artifact",
@@ -547,9 +551,18 @@ def step_label(call: object, source_names: Mapping[str, str]) -> str:
     source = source_names.get(getattr(call, "arguments", {}).get("source_id", ""))
     if name == "data_query" and source:
         return f"Query {safe_display(source, fallback='data', maximum=48)}"
-    return CAPABILITY_LABELS.get(
-        name,
-        sanitize_terminal_text(name, maximum=64, preserve_lines=False, fallback="tool"),
+    return capability_label(name)
+
+
+def capability_label(name: str) -> str:
+    """A tool's name for a person; one without a label is its name in plain words."""
+
+    words = name.replace("_", " ").strip()
+    return CAPABILITY_LABELS.get(name) or sanitize_terminal_text(
+        words[:1].upper() + words[1:],
+        maximum=64,
+        preserve_lines=False,
+        fallback="tool",
     )
 
 

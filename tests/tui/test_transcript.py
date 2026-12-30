@@ -901,6 +901,7 @@ async def test_the_same_command_notice_shows_each_time_it_is_asked_for(monkeypat
 
 
 def test_a_step_reads_as_one_line_and_signed_numbers_are_recognized():
+    from daita.tui.projection import capability_label
     from daita.tui.widgets.tool_card import NUMBER, step_line, steps_line
 
     line = step_line("Query Books", state="done", outcome="4 rows", duration_ms=120)
@@ -915,6 +916,9 @@ def test_a_step_reads_as_one_line_and_signed_numbers_are_recognized():
     )
     assert several.plain == "✓ 3 steps · Search catalog · Query Books ×2 · 1 failed"
     assert steps_line([ran("Query Books", "failed")] * 2).plain.startswith("✗ 2 steps")
+    # A step never shows a raw tool name: one without a label is put in plain words.
+    assert capability_label("data_write") == "Write data"
+    assert capability_label("job_start") == "Job start"
     assert line.plain == "✓ Query Books · 4 rows · 0.1s"
     assert NUMBER.fullmatch("-63,808") and NUMBER.fullmatch("+0.4%")
     assert not NUMBER.fullmatch("Europe")

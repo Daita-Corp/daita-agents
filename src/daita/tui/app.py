@@ -51,7 +51,7 @@ from .models import (
     UserInputError,
 )
 from .observer import ObserverEvent, RunObserver
-from .projection import CAPABILITY_LABELS, project_conversation
+from .projection import capability_label, project_conversation
 from .sanitization import render_model_answer, safe_display, sanitize_terminal_text
 from .screens.artifacts import ArtifactsScreen
 from .screens.catalog import CatalogScreen, SourceManagerAction
@@ -1872,6 +1872,7 @@ class DaitaApp(App[int]):
                 "catalog_search": "Searching catalog",
                 "catalog_describe": "Describing catalog",
                 "data_query": "Querying data source",
+                "data_write": "Writing data",
                 "python_execute": "Running Python",
                 "artifact_create": "Creating artifact",
                 "file_edit": "Editing local file",
@@ -1879,14 +1880,12 @@ class DaitaApp(App[int]):
                 "artifact_save_local": "Publishing local artifact",
             }.get(
                 tool_name,
-                f"Using {CAPABILITY_LABELS.get(tool_name, tool_name)}",
+                f"Using {capability_label(tool_name)}",
             )
             call_id = event.data.get("call_id")
             if isinstance(call_id, str):
                 self._foreground_tools[call_id] = activity
-                screen.step_started(
-                    call_id, CAPABILITY_LABELS.get(tool_name, tool_name)
-                )
+                screen.step_started(call_id, capability_label(tool_name))
             screen.set_activity(activity)
             await self._refresh_status(running=True, state=activity.casefold())
             return
