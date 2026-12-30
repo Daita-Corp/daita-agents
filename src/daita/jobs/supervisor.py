@@ -65,7 +65,6 @@ from .models import (
     MAX_GOAL_CHARACTERS,
     MAX_SUMMARY_CHARACTERS,
     UNANSWERED_APPROVAL_QUESTION,
-    UNCERTAIN_WRITE_QUESTION,
     Delegation,
     DelegationState,
     Job,
@@ -148,7 +147,9 @@ JOB_INSTRUCTION = (
     "that kind: for an external action, a call that keeps each fixed value in "
     "actions_without_asking and changes only what may_change names. A denial is "
     "an ordinary result. Never repeat a committed write: a sub-run's summary opens with what "
-    "it wrote, even if it then failed, so have only the rest done. When the "
+    "it wrote, even if it then failed, so have only the rest done. A write in "
+    "uncertain_writes may or may not have happened: read its target before you "
+    "write there again. When the "
     "objective is met and the result accounts for everything exploring turned up, "
     "mark every item done "
     "(or cancelled if it cannot be done) and reply with the result as ordinary "
@@ -494,10 +495,6 @@ class JobSupervisor:
         if job is None or job.state is not JobState.RUNNING:
             return
         receipts = await self._owner.committed_writes(job_id)
-        if any(receipt.unresolved for receipt in receipts):
-            # An uncertain write holds the job until a person resolves it.
-            await self._owner.ask(job_id, UNCERTAIN_WRITE_QUESTION)
-            return
         previous = await self._previous_message(job.current_run_id)
         saved = await self._saved_artifacts(job)
         run_id = self._id_factory("run")
@@ -864,9 +861,14 @@ class JobSupervisor:
         writes = await self._owner.write_totals(
             committed, grants=permissions.grants, limit=_WRITE_TOTALS
         )
+        unsettled = [item for item in receipts if item.unresolved]
+        uncertain = await self._owner.write_totals(
+            unsettled, grants=permissions.grants, limit=_WRITE_TOTALS
+        )
         payload = _fit(
             {
                 **_main_payload(job, writes, previous, saved),
+                **({"uncertain_writes": uncertain} if uncertain else {}),
                 **actions_to_tell(permissions.grants),
             }
         )
@@ -882,7 +884,7 @@ class JobSupervisor:
                 [
                     job.sensitivity,
                     permissions.sensitivity,
-                    *(item.sensitivity for item in committed),
+                    *(item.sensitivity for item in (*committed, *unsettled)),
                 ],
                 key=lambda value: value.routing_rank,
             ),

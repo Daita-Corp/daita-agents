@@ -110,8 +110,8 @@ what the source reports.
 
 External effects require exact permissions and a person's approval at the time,
 in scheduled and background runs too. Native writes use a preview from the current run and transactional
-checks. Daita records effect receipts and never silently retries an uncertain
-action.
+checks. Daita records effect receipts and never silently repeats an action that may
+already have gone through.
 
 See [relational writes](docs/RELATIONAL_WRITES.md),
 [remote MCP connectivity](docs/MCP_CONNECTIVITY.md), and

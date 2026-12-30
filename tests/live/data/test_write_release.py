@@ -454,7 +454,12 @@ async def test_driver_cancellation_preserves_database_truth_and_terminal_receipt
     outcome = (
         EffectOutcome.NOT_APPLIED
         if stage == "pause_after_mutation"
-        else EffectOutcome.UNCERTAIN
+        # PostgreSQL is asked what became of it; the others keep no record.
+        else (
+            EffectOutcome.SUCCEEDED
+            if database.server.engine == "postgresql"
+            else EffectOutcome.UNCERTAIN
+        )
     )
     receipt = await database.receipt(outcome)
     if stage == "pause_after_mutation":
@@ -470,37 +475,58 @@ async def test_driver_cancellation_preserves_database_truth_and_terminal_receipt
 @pytest.mark.parametrize(
     "stage", ["disconnect_before_commit", "disconnect_after_commit"]
 )
-@pytest.mark.parametrize("decision", list(EffectResolutionDecision))
-async def test_lost_commit_confirmation_blocks_replay_and_recovery_performs_no_action(
-    database: Fixture, operation: str, stage: str, decision: EffectResolutionDecision
+async def test_a_lost_commit_is_settled_by_the_server_or_by_the_person(
+    database: Fixture, operation: str, stage: str
 ) -> None:
+    def write() -> None:
+        (
+            database.update()
+            if operation == "update"
+            else database.upsert([row("different.test")])
+        )
+
     await database.permissions(operation)
     await database.seed()
     before = await database.rows()
     database.probe.mode = stage
     database.update() if operation == "update" else database.upsert([row()])
     await database.run()
-    receipt = await database.receipt(EffectOutcome.UNCERTAIN)
-    assert database.model.results["write"].is_error
+    committed = stage == "disconnect_after_commit"
+    assert (await database.rows() == before) is not committed
     assert database.probe.commit_attempts == 1
-    actual = await database.rows()
-    assert (actual == before) is (stage == "disconnect_before_commit")
-    assert database.probe.server_commits == int(stage == "disconnect_after_commit")
+    if database.server.engine == "postgresql":
+        await database.receipt(
+            EffectOutcome.SUCCEEDED if committed else EffectOutcome.NOT_APPLIED
+        )
+        assert database.model.results["write"].is_error is not committed
+    else:
+        await database.receipt(EffectOutcome.UNCERTAIN)
+        assert database.model.results["write"].is_error
     await database.reopen()
-    assert await database.agent.inspect_effect(receipt.receipt_id) == receipt
-    mutations = database.probe.mutations
-    # New intent/run/call identity still cannot bypass the unresolved receipt.
+
+    # The next write to the table is warned about only where nobody could say.
     database.probe.mode = None
-    (
-        database.update()
-        if operation == "update"
-        else database.upsert([row("different.test")])
-    )
+    write()
     await database.run()
-    assert database.model.results["write"].is_error
-    assert len(await database.agent.list_effects()) == 1
-    assert database.probe.mutations == mutations and await database.rows() == actual
-    # Recovery is allowed even after connector authority has been revoked.
+    assert not database.model.results["write"].is_error
+    warned = "already have gone through" in database.approvals[-1].reason
+    assert warned is (database.server.engine != "postgresql")
+    assert not await database.agent.list_effects(unresolved_only=True)
+
+
+@pytest.mark.parametrize("decision", list(EffectResolutionDecision))
+async def test_settling_a_lost_commit_by_hand_performs_no_action(
+    database: Fixture, decision: EffectResolutionDecision
+) -> None:
+    if database.server.engine == "postgresql":
+        pytest.skip("PostgreSQL settles a lost commit itself")
+    await database.permissions("upsert")
+    database.probe.mode = "disconnect_after_commit"
+    database.upsert([row()])
+    await database.run()
+    receipt = await database.receipt(EffectOutcome.UNCERTAIN)
+    actual, mutations = await database.rows(), database.probe.mutations
+    # Allowed even after the source's own write permission was taken away.
     await database.permissions("none")
     requests = len(database.model.requests)
     resolved = await database.agent.resolve_effect(
@@ -515,11 +541,7 @@ async def test_lost_commit_confirmation_blocks_replay_and_recovery_performs_no_a
         and resolved.payload == receipt.payload
     )
     assert len(database.model.requests) == requests
-    assert database.probe.mutations == mutations and database.probe.commit_attempts == 1
-    assert await database.rows() == actual
-    assert not (
-        await database.agent.inspect_source_permissions(database.source_id)
-    ).state.relational_write_scopes
+    assert database.probe.mutations == mutations and await database.rows() == actual
     await database.reopen()
     assert await database.agent.inspect_effect(receipt.receipt_id) == resolved
 

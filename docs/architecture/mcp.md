@@ -33,7 +33,8 @@ request classification. No remote annotation grants authority.
 The existing MCP executor preflights without dispatch, then sends exactly one
 `tools/call` after the runtime's reservation. Valid plain-text results without an
 output schema establish server-reported invocation evidence only. Partial errors,
-unusable output, response loss or explicit task acceptance produce uncertainty;
+unusable output, response loss or explicit task acceptance produce uncertainty,
+which concerns that tool of that binding only;
 positive local non-dispatch can establish non-application. Known asynchronous-only
 completion cannot execute, in any run. No task polling, custom
 remote receipts, status/idempotency extension, per-server action adapter or replay

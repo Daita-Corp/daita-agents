@@ -91,11 +91,14 @@ from .sqlite_codecs import (
 )
 from .sqlite_records import (
     EffectOutcome,
-    EffectUnresolvedError,
-    effect_receipt_text as _effect_receipt_text,
 )
 
 _logger = logging.getLogger(__name__)
+
+
+class RoutineBusyError(ValueError):
+    """The routine's run is still going, so a person cannot change it yet."""
+
 
 # The model provider was briefly unavailable; the same run may work later.
 _TRANSIENT_RUN_REASONS = frozenset(
@@ -382,32 +385,6 @@ def _reached_no_capability(name: str, answer: ToolResultBlock) -> bool:
         and isinstance(details, Mapping)
         and details.get("execution_disposition") == "not_dispatched"
     )
-
-
-def _require_effects_unblocked(
-    connection: SQLConnection,
-    agent_id: str,
-    *,
-    run_id: str | None = None,
-    routine_id: str | None = None,
-) -> None:
-    _effect_receipt_text(agent_id, "effect agent")
-    rows = connection.execute(
-        "SELECT id, run_id, data, EXISTS (SELECT 1 FROM runs WHERE runs.agent_id = effect_receipts.agent_id AND runs.id = effect_receipts.run_id AND runs.result IS NULL) FROM effect_receipts WHERE agent_id = ? AND unresolved = 1 AND (CAST(? AS TEXT) IS NULL OR routine_id = ? OR run_id = ?) ORDER BY id",
-        (agent_id, routine_id, routine_id, run_id),
-    ).fetchall()
-    # Another run's write still under way is not uncertain. A started receipt
-    # whose run has ended is: nothing is left to record its outcome.
-    blocking = tuple(
-        str(receipt_id)
-        for receipt_id, owner_run_id, data, run_open in rows
-        if not run_open
-        or owner_run_id == run_id
-        or routine_id is not None
-        or decode_receipt(data).outcome is not EffectOutcome.STARTED
-    )
-    if blocking:
-        raise EffectUnresolvedError(blocking[:20], len(blocking[20:]))
 
 
 def admit_routine(
@@ -851,7 +828,6 @@ def transition_routine(
     failures = current.consecutive_failures
     check = current.check
     if state is RoutineState.ACTIVE:
-        _require_effects_unblocked(connection, agent_id, routine_id=routine_id)
         due = next_slot(current.schedule, after=transitioned_at)
         # A person resumed it: the failure count starts again.
         failures = 0
@@ -900,7 +876,7 @@ def _end_waiting_retry(
         or loaded[0].disposition is not RoutineOccurrenceDisposition.RETRYABLE
         or _conclude_waiting_retry(connection, loaded[0], ended_at=ended_at) is None
     ):
-        raise ValueError("routine_has_active_occurrence")
+        raise RoutineBusyError("routine_has_active_occurrence")
     freed = _load_routine_row(connection, routine.agent_id, routine.routine_id)
     assert freed is not None
     return freed
@@ -1208,7 +1184,6 @@ def claim_manual_occurrence(
     if loaded is None:
         return None
     current, encoded = loaded
-    _require_effects_unblocked(connection, agent_id, routine_id=routine_id)
     if (
         current.revision != expected_revision
         or current.state is not RoutineState.ACTIVE
@@ -1561,11 +1536,15 @@ def finalize_occurrence(
         for receipt in receipts:
             if receipt.sensitivity.routing_rank > sensitivity.routing_rank:
                 sensitivity = receipt.sensitivity
-            if receipt.outcome in {
+            # Repeating it, as approved here, leaves only the repeat to judge.
+            uncertain = receipt.outcome in {
                 EffectOutcome.STARTED,
                 EffectOutcome.UNCERTAIN,
-            }:
-                uncertain_effect = True
+            } and (
+                receipt.resolution is None
+                or receipt.resolution.control_id not in effect_receipt_ids
+            )
+            uncertain_effect = uncertain_effect or uncertain
             if (
                 receipt.routine_id != current.routine_id
                 or receipt.routine_revision != current.routine_revision
@@ -1575,11 +1554,7 @@ def finalize_occurrence(
             ):
                 contract_failure_code = "outcome_effect_binding_invalid"
                 continue
-            if receipt.outcome in {
-                EffectOutcome.STARTED,
-                EffectOutcome.UNCERTAIN,
-            }:
-                uncertain_effect = True
+            if uncertain:
                 contract_failure_code = "outcome_effect_uncertain"
                 continue
             if receipt.outcome is not EffectOutcome.SUCCEEDED:
@@ -1812,9 +1787,6 @@ def finalize_occurrence(
         following = None
     else:
         next_state = RoutineState.ACTIVE
-    if uncertain_effect:
-        next_state = RoutineState.PAUSED
-        following = None
     if routine.state in {
         RoutineState.PAUSED,
         RoutineState.DISABLED,

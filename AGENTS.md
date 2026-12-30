@@ -157,9 +157,12 @@ These protect users. Each comes with the reason it exists.
    neither give itself one nor ask for one: only the person can, on a card.
    Approving one refused action allows it once; widening a grant is a
    separate choice the person sees. Every effect is receipted before dispatch
-   and never retried or replayed, and an uncertain outcome stays uncertain
-   until a person resolves it. A run that can neither ask a person nor rely on
-   a matching grant refuses the effect at once. *Why: duplicate or
+   and Daita never retries or replays one by itself. A lost outcome is settled
+   by the target system's own record where it keeps one. Otherwise it stays
+   uncertain until a person settles it, and holds back only its own target: the
+   agent may propose the action again, on a card that says the earlier one may
+   already have gone through and that no grant answers. A run that can neither
+   ask a person nor rely on a matching grant refuses the effect at once. *Why: duplicate or
    unexplained writes to a user's systems are the worst failure Daita can
    cause, and unattended work is where nobody would notice them; but a person
    approving the same write again and again stops reading the card.*

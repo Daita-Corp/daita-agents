@@ -60,6 +60,15 @@ upgraded home; it says the home is newer and leaves it unchanged.
   permissions` and `daita conversations revoke`, and
   `Agent.conversation_permissions` and `Agent.revoke_conversation_permission`.
   The agent cannot give itself a permission. Routines still use only their own.
+- **A write whose outcome is lost no longer stops the agent's other writes.** When the
+  connection drops during a PostgreSQL commit, Daita now reconnects and asks the server:
+  a committed write is recorded as done, and one that was rolled back can be made again.
+  Where nothing can be asked (MySQL, MCP actions, a crash, a server out of reach) only
+  that table or action is affected. Its next write asks you, even under "always allow",
+  on a card that says the earlier one may already have gone through, and approving it
+  settles the earlier one. Before, every write in the agent was refused until you ran
+  `daita effects resolve`. The job was held and the routine paused; now the job goes on,
+  told to check the table first, and only that run of the routine fails.
 - **A job's sub-runs can ask for approval.** Their card names the job and the
   sub-run's goal. While it is open, the time limits of the sub-run and the job stop
   and the job's other sub-runs keep working. Before, such a write was refused and the
@@ -88,7 +97,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   receipt id and a time for each write, and only the first 256. Now it gets rows
   and writes for each table, and calls for each MCP action, counting every write.
   A job with more than 256 writes also no longer misses one whose outcome is
-  unknown, and waits for you as it should. If a sub-run wrote anything, its
+  unknown. If a sub-run wrote anything, its
   summary opens with what it wrote, even when it failed or was cut off.
 - **The PostgreSQL approval card warns of a cascade only when the write can cause
   one.** An update to an ordinary column of a table others reference with

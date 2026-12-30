@@ -337,7 +337,6 @@ async def test_possible_dispatch_failures_are_uncertain_and_never_replayed(
     action.script(
         [
             ("action", {"destination": "fixed-room", "content": "first"}),
-            ("changed", {"destination": "another-room", "content": "changed"}),
         ]
     )
     result = await action.agent.run("Send the notification.")
@@ -354,10 +353,13 @@ async def test_possible_dispatch_failures_are_uncertain_and_never_replayed(
     assert not any(
         method.startswith("tasks/") for method in action.server.request_methods
     )
+    # Reopening repeats nothing; the next one says what is not known.
     await action.reopen()
+    assert len(action.server.calls) == 1
     action.script()
     await action.agent.run("Send a fresh notification.")
-    assert len(action.server.calls) == 1
+    assert "already have gone through" in action.approvals[-1].reason
+    assert len(action.server.calls) == len(action.approvals) == 2
 
 
 @pytest.mark.acceptance
@@ -587,7 +589,9 @@ async def test_runtime_owned_durable_boundaries_control_mcp_dispatch(
         await action.reopen()
         assert (await action.receipts())[0].outcome is EffectOutcome.UNCERTAIN
         action.script()
+        action.decision = ApprovalDecision.DENY
         await action.agent.run("Try another message after restart.")
+        assert "already have gone through" in action.approvals[-1].reason
         assert len(action.server.calls) == (1 if boundary == "finish" else 0)
 
 
@@ -934,7 +938,7 @@ async def test_guided_ui_explicit_action_permissions_reach_public_admission(
     ],
 )
 @pytest.mark.acceptance
-async def test_disconnect_blocks_restart_future_slots_controls_revision_clones_until_exact_recovery(
+async def test_a_lost_action_keeps_its_routine_running_and_asks_before_the_next(
     action, decision
 ):
     intent = await action.draft()
@@ -947,17 +951,8 @@ async def test_disconnect_blocks_restart_future_slots_controls_revision_clones_u
     assert receipt.outcome is EffectOutcome.UNCERTAIN
     assert receipt.receipt_id in delivery.delivery.outcome.effect_receipt_ids
     await action.reopen()
-    action.clock = datetime(2026, 9, 7, 14, tzinfo=UTC)
-    action.agent._embedded._routine_supervisor.wake()
     inspection = await action.agent.inspect_routine(routine.routine_id)
-    assert inspection.routine.state is RoutineState.PAUSED
-    revision = inspection.routine.revision
-    for control in (action.agent.resume_routine, action.agent.run_routine_now):
-        with pytest.raises((ValueError, RuntimeError, RoutineError)):
-            await control(routine.routine_id, expected_revision=revision)
-    action.script([("changed-run", {"destination": "changed-room", "content": "new"})])
-    await action.agent.run("Send a changed notification now.")
-    assert [name for name, _ in action.server.calls].count("notify") == 1
+    assert inspection.routine.state is RoutineState.ACTIVE
     with pytest.raises((ValueError, RuntimeError, RoutineError)):
         await action.agent.resolve_effect(
             receipt.receipt_id,
@@ -986,7 +981,7 @@ async def test_disconnect_blocks_restart_future_slots_controls_revision_clones_u
     assert [name for name, _ in action.server.calls].count("notify") == 1
     inspection = await action.agent.inspect_routine(routine.routine_id)
     assert inspection.routine.state is (
-        RoutineState.PAUSED
+        RoutineState.ACTIVE
         if decision is EffectResolutionDecision.ALLOW_FUTURE_WORK
         else RoutineState.DISABLED
     )
@@ -1003,11 +998,8 @@ async def test_disconnect_blocks_restart_future_slots_controls_revision_clones_u
                 )
             ]
         )
-        resumed = await action.agent.resume_routine(
-            routine.routine_id, expected_revision=inspection.routine.revision
-        )
         await action.agent.run_routine_now(
-            routine.routine_id, expected_revision=resumed.revision
+            routine.routine_id, expected_revision=inspection.routine.revision
         )
         await action.delivery(2)
         assert [name for name, _ in action.server.calls].count("notify") == 2

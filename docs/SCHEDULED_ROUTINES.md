@@ -319,9 +319,11 @@ From the CLI or Python, pass `allow_actions`:
 - **Some calls always ask:** one with an argument named like a password, key or
   token, one too large to show on a card, and any call by a sub-run.
 
-Receipts keep their recovery rules: an uncertain outcome pauses the routine
-until you resolve it (see [Effect receipts and recovery](EFFECT_RECEIPTS.md)),
-and resume and run-now are refused while such a receipt is unresolved.
+If the outcome of a write or action is lost, that run fails and the routine keeps
+its schedule. Its next write to that table, or call of that action, asks you even if
+it is allowed in advance, because the earlier one may already have gone through. The
+card waits 10 minutes like any other. See
+[When an outcome is lost](EFFECT_RECEIPTS.md#when-an-outcome-is-lost).
 
 A provider quota rejection fails that occurrence without counting toward the 3
 failures, and the host leaves due slots unclaimed for a hold that starts at

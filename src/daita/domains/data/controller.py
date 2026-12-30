@@ -832,6 +832,7 @@ class DataCapabilityDomain:
                     "intent_sha256": fingerprint["intent_sha256"],
                 }
             ),
+            effect_target=(source_id, write.resource_id),
             # A cascade reaches tables no grant names, so that write always asks.
             grant_facts=(
                 None

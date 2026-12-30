@@ -33,6 +33,7 @@ MAX_FINAL_SUMMARY_CHARACTERS = 16_384
 JOB_CONTEXT_THRESHOLD = 0.6
 INTERRUPTED_BY_RESTART = "Interrupted by restart."
 UPGRADED_JOB_SUMMARY = "Created by an older version of Daita; start it again."
+# Only jobs held by a version before 1.4.0 still carry this question.
 UNCERTAIN_WRITE_QUESTION = (
     "A write's outcome is uncertain. Resolve it under Effects; the job "
     "continues once nothing is uncertain."

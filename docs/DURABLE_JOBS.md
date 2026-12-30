@@ -67,8 +67,10 @@ reported. If a sub-run wrote anything, its summary opens with what it wrote,
 taken from the [receipts](EFFECT_RECEIPTS.md) and not from the model, however it
 ended, so the job can leave those rows out when it tries again. Daita tells the
 model this but does not block a repeat; an upsert is safer to run twice than a
-plain insert. A write from an earlier version whose outcome is uncertain holds the
-job until you resolve it under [Effects](EFFECT_RECEIPTS.md).
+plain insert. If the outcome of a write is lost, the job goes on: it is told to read
+the table before it writes there again, and that write asks you first, even under
+"always allow". See
+[When an outcome is lost](EFFECT_RECEIPTS.md#when-an-outcome-is-lost).
 
 ## Limits
 

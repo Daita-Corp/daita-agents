@@ -451,11 +451,12 @@ async def test_a_host_killed_after_a_scheduled_write_dispatches_never_replays_it
             )
 
         # The killed host's claim fences the occurrence until its lease ends;
-        # then it surfaces as Needs you, with the routine paused.
+        # then it surfaces as Needs you.
         await bounded(needs_you, timeout=ROUTINE_CLAIM_LEASE_SECONDS + 30)
         inspection = await remote.inspect_routine(routine.routine_id)
         assert inspection is not None
-        assert inspection.routine.state is RoutineState.PAUSED
+        # It was to run once and that run failed, so it waits for the person.
+        assert inspection.routine.state is RoutineState.NEEDS_ATTENTION
         assert value(await restarted.http.get(f"/v1/agents/{NAME}/interactions")) == ()
         assert _inserts(replay) == 0 and not replay.rows
         assert model.requests == []

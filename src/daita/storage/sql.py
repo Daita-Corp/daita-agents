@@ -104,7 +104,6 @@ from .sql_routines import (
     _datetime_us,
     _load_routine_occurrence_row,
     _load_routine_row,
-    _require_effects_unblocked,
 )
 from .sqlite_codecs import (
     decode_catalog_link,
@@ -1394,16 +1393,18 @@ class SQLStateStore:
 
         return await settled_thread(read)
 
-    async def require_effects_unblocked(
-        self, agent_id: str, *, run_id: str | None = None, routine_id: str | None = None
-    ) -> None:
-        def read() -> None:
+    async def unsettled_effect_receipts(
+        self, agent_id: str, *, target: str | None = None, run_id: str | None = None
+    ) -> tuple[EffectReceipt, ...]:
+        """Effects whose outcome nobody knows; with ``target``, those that may share it."""
+
+        def read() -> tuple[EffectReceipt, ...]:
             with _connect_read_only(self._database) as connection:
-                _require_effects_unblocked(
-                    connection, agent_id, run_id=run_id, routine_id=routine_id
+                return _effect_store.unsettled_receipts(
+                    connection, agent_id, target=target, run_id=run_id
                 )
 
-        await settled_thread(read)
+        return await settled_thread(read)
 
     async def start_effect_receipt(
         self,
@@ -1411,8 +1412,14 @@ class SQLStateStore:
         *,
         max_receipts_per_run: int = 64,
         grant_facts: Mapping[str, object] | None = None,
+        target: str | None = None,
+        settles: tuple[str, ...] = (),
     ) -> EffectReceipt:
-        """Reserve one effect; ``grant_facts`` describe one allowed in advance."""
+        """Reserve one effect; ``grant_facts`` describe one allowed in advance.
+
+        ``settles`` are the uncertain effects on the same ``target`` that a person
+        was told of when approving this one. Any other refuses it.
+        """
 
         if (
             not isinstance(receipt, EffectReceipt)
@@ -1427,7 +1434,12 @@ class SQLStateStore:
         return await run_sql_transaction(
             self._database,
             lambda connection: _effect_store.start_receipt(
-                connection, receipt, max_receipts_per_run, grant_facts
+                connection,
+                receipt,
+                max_receipts_per_run,
+                grant_facts,
+                target,
+                settles,
             ),
         )
 
@@ -1442,9 +1454,7 @@ class SQLStateStore:
             )
         return await run_sql_transaction(
             self._database,
-            lambda connection: _effect_store.finish_receipt(
-                connection, receipt, self._clock
-            ),
+            lambda connection: _effect_store.finish_receipt(connection, receipt),
         )
 
     async def resolve_effect_receipt(

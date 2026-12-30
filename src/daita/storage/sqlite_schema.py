@@ -230,8 +230,16 @@ CREATE TABLE events (
 );
 CREATE INDEX events_by_time ON events(agent_id, noticed_at_us);
 """
+# What each effect acted on, as JSON: a source and table, or a server and tool.
+# Null when Daita did not record it, as in every row from before this column.
+EFFECT_TARGETS_SQL = """
+ALTER TABLE effect_receipts ADD COLUMN target TEXT;
+"""
 CURRENT_DATABASE_SQL = (
-    REVISION_4_DATABASE_SQL + CONVERSATION_PERMISSIONS_SQL + EVENTS_SQL
+    REVISION_4_DATABASE_SQL
+    + CONVERSATION_PERMISSIONS_SQL
+    + EVENTS_SQL
+    + EFFECT_TARGETS_SQL
 )
 SCHEMA_REVISION_5 = schema_from_sql(CURRENT_DATABASE_SQL)
 CURRENT_SCHEMA = SCHEMA_REVISION_5
@@ -242,6 +250,7 @@ __all__ = [
     "CONVERSATION_PERMISSIONS_SQL",
     "CURRENT_DATABASE_SQL",
     "CURRENT_SCHEMA",
+    "EFFECT_TARGETS_SQL",
     "EVENTS_SQL",
     "JOBS_SQL",
     "RETIRE_GRAPH_SQL",

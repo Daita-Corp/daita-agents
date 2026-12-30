@@ -80,8 +80,8 @@ schema/discovery calls or grounded value-read/load calls can share a model step;
 loaded execution schemas become callable only on the next step. A write is one
 call: Daita builds its own preview and shows it on the approval card.
 
-Foreground preparation also reads the existing durable external-effect blocking
-check. If blocked, mandatory context includes up to 20 receipt IDs and an omitted
+Foreground preparation also reads the external effects whose outcome is unknown.
+If there are any, mandatory context includes up to 20 receipt IDs and an omitted
 count, classified as internal operational metadata. It includes no receipt
 payloads or action arguments. Current row values cannot resolve an earlier
 operation's uncertainty. This context is frozen for the run, refreshed for the
@@ -210,7 +210,8 @@ tool is a prepared candidate but is not loaded, guidance names the exact load an
 requires invocation on a later step. Missing access is a scope limitation; search
 cannot grant it. Missing columns and keys remain unknown. Current source evidence
 can be reused without a redundant schema call. Denied, failed or uncertain effects
-are reported without retry or replacement; recovery performs no action.
+are reported. A denied one is never retried; a failed or uncertain one is made again
+only after finding out that it did not happen. Recovery performs no action.
 
 When routine creation or revision is callable, the context adds one line:
 a routine's run asks the person before each write to a source or external

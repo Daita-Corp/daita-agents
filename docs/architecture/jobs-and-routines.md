@@ -160,9 +160,10 @@ run's stop (step, total and lease deadline) and other sub-runs keep working. A c
 that closes unanswered, normally after the host's 24 hours, ends the main run as
 `approval_unanswered` once its current step ends, and holds the job as **Needs you**.
 A receipt is reserved only after approval, and a job receipt requires its job
-to be running. An uncertain receipt holds the job as **Needs you** until a
-person resolves it, and resolving the job's last uncertain write lets it
-continue.
+to be running. An uncertain receipt does not hold the job: its next run gets it
+under `uncertain_writes`, with the instruction to read the target before making
+that write again. A job an earlier version held as **Needs you** for one is
+released when its last uncertain receipt is resolved.
 
 `job_cancel` stops the main run and its sub-runs at once; a cancelled job never
 restarts. Agent identity is the job authorization boundary; the originating
@@ -276,8 +277,8 @@ expired claim with a new token, and skips routines whose run is going in this
 host, so a run that waited long for a slot still binds and nothing runs twice.
 Once a run is bound, recovery never rebinds it, and a run with no recorded
 result is never given another; the routine stays active, so its next slot skips
-rather than overlapping. An uncertain receipt pauses the routine until a person
-resolves it.
+rather than overlapping. An uncertain receipt fails its occurrence, unless a
+repeat approved in the same run settled it, and leaves the routine active.
 
 A routine's grants (invariant 5) live on its record. A `TableWriteGrant`
 names a source, a table, its operations and the fingerprint of the table's

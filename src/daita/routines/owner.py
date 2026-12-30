@@ -137,10 +137,6 @@ _SavingCheck = Callable[
 
 
 class RoutineStore(Protocol):
-    async def require_effects_unblocked(
-        self, agent_id: str, *, run_id: str | None = None, routine_id: str | None = None
-    ) -> None: ...
-
     async def admit_scheduled_routine(
         self,
         routine: ScheduledRoutine,
@@ -798,11 +794,6 @@ class RoutineOwner:
                 "The routine changed or is no longer owned by this agent.",
             )
         now = self._clock()
-        if action in {RoutineControlAction.RUN_NOW, RoutineControlAction.RESUME}:
-            # An uncertain write stays unresolved until a person decides.
-            await self._store.require_effects_unblocked(
-                self.agent_id, routine_id=routine_id
-            )
         if action is RoutineControlAction.RUN_NOW:
             if current.state is not RoutineState.ACTIVE:
                 raise RoutineError(

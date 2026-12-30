@@ -443,7 +443,7 @@ Lost responses, `isError=true` (which may follow partial application), malformed
 oversized output, timeout and cancellation after possible dispatch yield uncertainty.
 Positive local non-dispatch can establish `NOT_APPLIED / LOCAL_NOT_DISPATCHED`.
 Missing/invalid observations use runtime uncertainty. Failed receipt persistence
-leaves a blocking reservation; reopening recovers it as uncertain.
+leaves the reservation open; reopening recovers it as uncertain.
 
 `MCPCompletionSemantics.ASYNCHRONOUS_ONLY` records a locally known limitation and
 cannot execute through this release. Protocol `execution.taskSupport="required"`
@@ -457,12 +457,14 @@ MCP invocation evidence cannot satisfy an `ADAPTER_VERIFIED` requirement. Option
 no-action paths are explicit; uncertainty still prevents successful completion.
 Research and valid partial artifacts remain available when a required action fails.
 
-Unresolved effects block potentially duplicating work across restart, future slots,
-run-now, resume, changed arguments, revision and new effectful clones. Exact human
-recovery records a receipt-linked decision without invoking anything. See
+While an outcome is unknown, every further call of that action asks a person, across
+restarts, later slots, changed arguments and permissions given in advance. The card
+says that the earlier call may already have gone through. Other actions are not
+affected. Exact human recovery records a receipt-linked decision without invoking
+anything. See
 [effect receipts and recovery](EFFECT_RECEIPTS.md) and
 [scheduled assignments](SCHEDULED_ROUTINES.md). A background job's MCP action
-asks for approval unless its conversation allows it, and an uncertain receipt holds the job until it is resolved. This implementation and
+asks for approval unless its conversation allows it. This implementation and
 its deterministic fake-I/O acceptance are not production release approval.
 
 The [offline assignment and recovery walkthrough](../examples/03_offline_assignments_and_recovery.py)
