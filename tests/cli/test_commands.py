@@ -2305,3 +2305,24 @@ def test_cli_routines_create_and_update_round_trip_one_routine_intent() -> None:
     # Fields the update omitted keep their stored values.
     for kept in ("title", "prompt", "source_ids", "conversation_id"):
         assert updated[kept] == created[kept]
+
+
+def test_a_host_command_accepts_the_home_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from daita import LocalFileAccess, LocalWorkspace
+    from daita.cli import _host_workspace
+    from daita.llm import ModelSensitivity
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    # Was refused with "the user home directory cannot be a workspace".
+    _host_workspace(LocalWorkspace(tmp_path, access=LocalFileAccess.COMPUTER))
+    with pytest.raises(ValueError, match="needs --no-host"):
+        _host_workspace(
+            LocalWorkspace(
+                tmp_path,
+                sensitivity=ModelSensitivity.CONFIDENTIAL,
+                access=LocalFileAccess.COMPUTER,
+            )
+        )

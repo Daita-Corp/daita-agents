@@ -151,6 +151,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
   default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are
   180 and may not exceed the attempt. Set both to 90 or less.
+- **`daita demo`, `create`, `run` and other one-shot commands work from your home
+  folder.** They stopped with "the user home directory cannot be a workspace"; the
+  terminal chat was not affected.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.
