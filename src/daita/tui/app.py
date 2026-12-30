@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import sys
 import traceback
 from collections.abc import Awaitable, Collection
@@ -156,6 +157,7 @@ class DaitaApp(App[int]):
         # Set by ChatScreen whenever it becomes the shown, mounted screen.
         self.chat_resumed = asyncio.Event()
         self._pending_user_identity: str | None = None
+        self._notice_numbers = itertools.count()
         self._pending_question: str | None = None
         self._partial_identity = "assistant.partial"
         self._partial_text = ""
@@ -1008,7 +1010,10 @@ class DaitaApp(App[int]):
         if outcome.kind == "notice":
             screen.append_block(
                 TranscriptBlock(
-                    "notice", f"notice-{len(command)}-{id(outcome)}", outcome.message
+                    "notice",
+                    # Counted: a freed outcome's id() is reused, which crashed here.
+                    f"notice-{next(self._notice_numbers)}",
+                    outcome.message,
                 )
             )
             return

@@ -11,6 +11,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.strip import Strip
+from textual.widget import Widget
 from textual.widgets import Button, Input, Label, SelectionList, Static
 
 from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
@@ -299,6 +300,7 @@ class ApprovalPanel(Vertical):
             ("close", not self._reviewable),
         ):
             self.query_one(f"#approval-inline-{name}").display = shown
+        self.call_after_refresh(self._fit_details)
 
     def review(self) -> bool:
         """Move to the open card; False when the window is too short to read it."""
@@ -338,6 +340,33 @@ class ApprovalPanel(Vertical):
             self.display = self._fits
         elif self.active and not self._fits:
             self._decide(None)
+        self.call_after_refresh(self._fit_details)
+
+    def _fit_details(self) -> None:
+        """Cap the details at the rows left over, so the answer keys stay in view."""
+
+        pane = self.parent
+        if not self.display or not isinstance(pane, Widget):
+            return
+        details = self.query_one(
+            "#approval-inline-arguments"
+            if self._choosing
+            else "#approval-inline-document"
+        )
+        rest = (
+            self.outer_size.height
+            + self.styles.margin.height
+            - details.outer_size.height
+        )
+        below = sum(
+            widget.outer_size.height
+            for widget in pane.children[pane.children.index(self) + 1 :]
+            if widget.display
+        )
+        # The conversation above the card never takes less than one row.
+        room = pane.size.height - 1 - below - rest
+        # A routine's or job's card leaves the conversation it interrupts in view.
+        details.styles.max_height = max(1, min(room, 11) if self._background else room)
 
     def on_unmount(self) -> None:
         self._decide(None)

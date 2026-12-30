@@ -136,7 +136,8 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
             )
             yield Static("", id="source-connection", markup=False)
             yield Static("", id="source-catalog-status", markup=False)
-            with ItemGrid(id="source-actions", min_column_width=14):
+            # 15: with the 1-column gutter no column is too narrow for "Keep current".
+            with ItemGrid(id="source-actions", min_column_width=15):
                 yield Button("Add source", id="source-add", variant="primary")
                 yield Button("Check now", id="source-refresh")
                 yield Button("Keep current", id="source-keep-current")
@@ -676,6 +677,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
     def _apply_responsive_layout(self) -> None:
         if not self.is_mounted:
             return
+        self.set_class(self.size.height < 30, "-compact")
         self.query_one("#catalog-graph-view", Horizontal).set_class(
             self.size.width < 82,
             "-compact",

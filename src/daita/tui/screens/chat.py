@@ -435,12 +435,25 @@ class ChatScreen(Screen[None]):
         transcript.scroll_home(animate=False)
 
     def action_page_up(self) -> None:
+        if self._page_approval(-1):
+            return
         transcript = self.query_one(TranscriptView)
         transcript.following = False
         transcript.scroll_page_up()
 
     def action_page_down(self) -> None:
-        self.query_one(TranscriptView).scroll_page_down()
+        if not self._page_approval(1):
+            self.query_one(TranscriptView).scroll_page_down()
+
+    def _page_approval(self, pages: int) -> bool:
+        """Page the details of the card being answered; False when there is none."""
+
+        panel = self.query_one(ApprovalPanel)
+        if not panel.has_focus_within:
+            return False
+        details = panel.query_one("#approval-inline-document")
+        details.scroll_relative(y=pages * details.size.height, animate=False)
+        return True
 
     async def action_copy_or_cancel(self) -> None:
         await self.daita_app.copy_or_cancel()
