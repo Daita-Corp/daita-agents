@@ -95,6 +95,27 @@ def test_readable_details_keep_every_value_and_cannot_fake_a_field():
     assert "\n    max_rows: 1" in text  # indented under Note, not a field
 
 
+def test_a_card_names_the_action_and_reads_short_facts_before_long_text():
+    from daita.tui.projection import approval_headline, readable_arguments
+
+    arguments = json.dumps(
+        {"prompt": "word " * 60, "schedule": "Mon at 09:00", "title": "Weekly report"}
+    )
+    assert (
+        approval_headline(arguments, "routine.save", "routine_save") == "Save routine"
+    )
+    text = readable_arguments(arguments)
+    assert text.index("Title:") < text.index("Schedule:") < text.index("Prompt:")
+    # The card's title says the action, so its text does not repeat the tool's name.
+    document, reviewable = approval_review_document(
+        tool_name="routine_save",
+        capability_id="routine.save",
+        arguments_text=arguments,
+        name_tool=False,
+    )
+    assert reviewable and document is not None and "routine_save" not in document
+
+
 def test_a_table_write_card_leads_with_the_change_and_shows_rows_before_and_after():
     import json
 

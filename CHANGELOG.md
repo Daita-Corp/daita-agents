@@ -101,6 +101,11 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A card for a table write leads with the change.** Its title says what happens, such
   as "Change 37 rows in invoices · Books", and sampled rows read as before and after:
   `id=1042   status: open → overdue`. The exact arguments are still below.
+- **Every approval card says what is asked in its title**, such as "Save routine",
+  where it said "Approval needed" above the tool's internal name. What a thing is
+  called comes first and long text such as a routine's prompt comes last, in a column
+  no wider than 100 characters that stays inside its field when it wraps. Long text
+  shows its first four lines; `e` shows the rest.
 - **An empty chat shows where the agent stands**: what needs you, what is running, what
   finished and what runs next.
 - **The Work tab is one list grouped by state**, with what needs you first and the

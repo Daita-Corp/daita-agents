@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import textwrap
 from collections.abc import Mapping
 
 from rich.segment import Segment
@@ -25,6 +26,10 @@ Answer = ApprovalDecision | AlwaysAllow | SecretApproval
 # A routine's or job's card takes the keyboard of an idle chat only after this
 # long with nothing typed, so a key meant for a message never answers it.
 KEYS_AFTER_SECONDS = 0.5
+# The widest line of a review: long text is easier to read in a column than edge to edge.
+_MEASURE = 100
+# A longer text value shows this many lines until the person opens it.
+_FOLD = 4
 
 
 class _ArgumentList(SelectionList[str]):
@@ -63,6 +68,7 @@ class ApprovalPanel(Vertical):
         Binding("a", "always_allow", "Always allow", show=True),
         Binding("escape", "later", "Later", show=True),
         Binding("escape", "cancel", "Cancel", show=True),
+        Binding("e", "expand", "Show all", show=True),
     ]
 
     def __init__(self) -> None:
@@ -77,6 +83,10 @@ class ApprovalPanel(Vertical):
         self._choosing = False
         self._background = False
         self._key = ("", "")
+        self._document: str | None = None
+        # Long text is cut to its first lines until the person opens it.
+        self._folded = False
+        self._expanded = False
         # Cards put aside with Esc; they no longer take the keyboard by themselves.
         self._later: set[tuple[str, str]] = set()
 
@@ -148,6 +158,8 @@ class ApprovalPanel(Vertical):
             return self._background == (action == "later")
         if self._choosing and action in ("approve", "deny", "always_allow"):
             return False
+        if action == "expand":
+            return self._folded and not self._choosing
         if action == "always_allow":
             return self._offers_always
         return super().check_action(action, parameters)
@@ -160,8 +172,8 @@ class ApprovalPanel(Vertical):
         if not self._background and not self._fits:
             return None
         rendered = request.render_arguments_for_review()
-        # A table write leads with what changes; who asked follows for a routine.
-        headline = approval_headline(rendered, request.capability_id)
+        # The card leads with what is asked; who asked follows for a routine.
+        headline = approval_headline(rendered, request.capability_id, request.tool_name)
         self.query_one("#approval-inline-title", Label).update(
             headline or "Approval needed"
             if request.requester is None
@@ -182,6 +194,7 @@ class ApprovalPanel(Vertical):
             reason=request.reason,
             always_allow=request.always_allow,
             always_allow_scope=request.always_allow_scope,
+            name_tool=not headline,
         )
         self.query_one("#approval-inline-always", Button).label = (
             "a always allow"
@@ -194,9 +207,9 @@ class ApprovalPanel(Vertical):
         self._list_arguments(request)
         if headline and self._background and document is not None:
             document = headline + "\n" + document
-        self.query_one("#approval-inline-text", Static).update(
-            self._document_text(document)
-        )
+        self._document = document
+        self._expanded = False
+        self._show_document()
         self.query_one("#approval-inline-unreviewable", Label).display = (
             not self._reviewable
         )
@@ -348,8 +361,64 @@ class ApprovalPanel(Vertical):
         self.call_after_refresh(self._fit_details)
 
     def on_resize(self) -> None:
+        self._show_document()
         # The first fit can run before the card is laid out; this one cannot.
         self._fit_details()
+
+    def _show_document(self) -> None:
+        """Wrap the review at a readable width and cut long text to its first lines.
+
+        Only a value's text is cut, never the card's own lines or a list of values,
+        and what is cut is one key away.
+        """
+
+        # The card's own width less the text's padding and a scrollbar; before the
+        # card is laid out, the window's.
+        room = (self.size.width or self.app.size.width - 6) - 4
+        width = max(24, min(_MEASURE, room))
+        rows: list[str] = []
+        # The value being read: its rows, how many to keep, where its text starts,
+        # and for text of several lines the indent those lines have at least.
+        value: list[str] = []
+        keep, pad, block = _FOLD, "", -1
+        folded = False
+
+        def close() -> None:
+            nonlocal folded
+            hidden = len(value) - keep
+            if hidden > 1 and pad and not self._expanded:
+                rows.extend(value[:keep])
+                rows.append(f"{pad}… {hidden} more lines · e shows all")
+                folded = True
+            else:
+                rows.extend(value)
+            value.clear()
+
+        for line in self._document_text(self._document).split("\n"):
+            indent = len(line) - len(line.lstrip(" "))
+            if not (0 <= block and (indent >= block or not line.strip())):
+                close()
+                # Text of several lines: its label ends in a bar, its lines sit deeper.
+                block = indent + 4 if indent and line.endswith(" |") else -1
+                keep = _FOLD + (block >= 0)
+                pad = " " * (block if block >= 0 else indent + 2) if indent else ""
+            # A long value stays inside its field: it never wraps back to the edge,
+            # where the card's own lines sit and it could read as one of them.
+            # shortcut: counts characters, not cells; wide scripts may wrap once more.
+            value += textwrap.wrap(
+                line,
+                width,
+                subsequent_indent=" " * (indent + 2) if indent else "",
+                replace_whitespace=False,
+            ) or [""]
+        close()
+        if folded != self._folded:
+            self._folded = folded
+            self.refresh_bindings()
+        text = self.query_one("#approval-inline-text", Static)
+        wrapped = "\n".join(rows)
+        if str(text.content) != wrapped:
+            text.update(wrapped)
 
     def _fit_details(self) -> None:
         """Cap the details at the rows left over, so the answer keys stay in view."""
@@ -396,6 +465,11 @@ class ApprovalPanel(Vertical):
         if event.input.id == "approval-inline-secret":
             event.stop()
             self.action_approve()
+
+    def action_expand(self) -> None:
+        self._expanded = True
+        self._show_document()
+        self.call_after_refresh(self._fit_details)
 
     def action_deny(self) -> None:
         if self._reviewable:

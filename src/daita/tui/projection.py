@@ -923,10 +923,12 @@ def approval_review_document(
     requester: str | None = None,
     always_allow: str | None = None,
     always_allow_scope: str = "routine",
+    name_tool: bool = True,
 ) -> tuple[str | None, bool]:
     """Return the review document and whether it is reviewable.
 
     ``requester`` names the routine or job that asked; a person's own run has none.
+    ``name_tool`` is False where a title above the document already says the action.
     """
 
     if arguments_text is None:
@@ -978,8 +980,7 @@ def approval_review_document(
         asked_by
         + said
         + lead
-        + tool
-        + "\n"
+        + (tool + "\n" if name_tool else "")
         + readable_arguments(arguments_text, indent="  ")
     )
     if looks_secret_shaped(arguments_text):
@@ -997,6 +998,10 @@ def _plain(value: object) -> str:
             if value == value.strip() and value:
                 return value
     return json.dumps(value, ensure_ascii=True)
+
+
+# A value longer than this is prose (a prompt, a message); it reads last.
+_LONG_VALUE = 120
 
 
 def readable_arguments(arguments_text: str, indent: str = "") -> str:
@@ -1019,7 +1024,17 @@ def readable_arguments(arguments_text: str, indent: str = "") -> str:
 
     def lines(value: dict[str, object] | list[object], indent: str) -> list[str]:
         items = (
-            [(label(key), child) for key, child in value.items()]
+            [
+                (label(key), child)
+                # What it is called first, long text last: short facts stay together.
+                for key, child in sorted(
+                    value.items(),
+                    key=lambda item: (
+                        item[0] not in ("title", "name"),
+                        isinstance(item[1], str) and len(item[1]) > _LONG_VALUE,
+                    ),
+                )
+            ]
             if isinstance(value, dict)
             else [("-", child) for child in value]
         )
@@ -1140,13 +1155,19 @@ def _changed_rows(preview: dict[str, object]) -> list[str]:
     return lines
 
 
-def approval_headline(arguments_text: str | None, capability_id: str) -> str:
-    """Say a table write in one line: what changes, how much, and where."""
+def approval_headline(
+    arguments_text: str | None, capability_id: str, tool_name: str = ""
+) -> str:
+    """Say what is asked in one line; a table write says how much changes and where.
 
+    Empty for a tool without a display name: its exact name stays in the document.
+    """
+
+    label = CAPABILITY_LABELS.get(tool_name, "")
     try:
         document = json.loads(arguments_text or "")
     except ValueError:
-        return ""
+        return label
     target = document.get("target") if isinstance(document, dict) else None
     preview = document.get("preview") if isinstance(document, dict) else None
     if (
@@ -1154,7 +1175,7 @@ def approval_headline(arguments_text: str | None, capability_id: str) -> str:
         or not isinstance(target, dict)
         or not isinstance(preview, dict)
     ):
-        return ""
+        return label
     table = f"{target.get('name')} · {target.get('source_name')}"
     schema_change = {
         "create_table": "Create table",

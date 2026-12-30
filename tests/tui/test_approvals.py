@@ -589,6 +589,48 @@ async def test_always_allow_is_offered_and_answered_only_when_the_card_has_it():
 
 
 @pytest.mark.tui_driven
+async def test_a_card_is_titled_by_its_action_and_long_text_wraps_inside_its_field():
+    request = ApprovalRequest(
+        run_id="run-1",
+        call_id="call-1",
+        tool_name="routine_save",
+        capability_id="routine.save",
+        arguments=FrozenJsonObject.from_mapping(
+            {"prompt": "report the open invoices " * 20, "title": "Weekly report"}
+        ),
+        reason="Save this routine?",
+    )
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    async with app.run_test(size=(70, 30)) as pilot:
+        chat = ChatScreen()
+        await app.push_screen(chat)
+        answer = asyncio.create_task(app.handle_approval(request))
+        panel = chat.query_one(ApprovalPanel)
+        text = panel.query_one("#approval-inline-text", Static)
+        await settle_until(pilot, lambda: panel.display and text.size.width > 0)
+
+        assert str(panel.query_one("#approval-inline-title", Static).content) == (
+            "Save routine"
+        )
+        lines = str(text.content).split("\n")
+        assert lines[0] == "Save this routine?"
+        # What it is called first, then the prompt, cut to its first four lines.
+        assert lines[1] == "  Title: Weekly report"
+        assert len(lines) == 7 and "more lines · e shows all" in lines[-1]
+
+        await pilot.press("e")
+        await pilot.pause()
+        opened = str(text.content).split("\n")
+        assert len(opened) > 7 and "more lines" not in opened[-1]
+        # No line of the prompt reaches the edge, where the card's own lines sit.
+        assert all(line.startswith("  ") for line in opened[1:])
+        assert max(map(len, opened)) <= text.size.width
+
+        await pilot.press("n")
+        assert await answer is ApprovalDecision.DENY
+
+
+@pytest.mark.tui_driven
 async def test_a_long_review_in_a_short_window_keeps_its_answer_keys_in_view():
     request = ApprovalRequest(
         run_id="run-1",

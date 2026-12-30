@@ -172,7 +172,7 @@ class ChatScreen(Screen[None]):
         running = composer.running and composer.has_focus
         menu = composer.completion_active and composer.has_focus
         leading = (
-            ("y", "n", "escape")
+            ("y", "n", "e", "escape")
             if "y" in bindings
             else (
                 ("tab", "enter", "escape")
