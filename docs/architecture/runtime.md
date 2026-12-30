@@ -315,15 +315,19 @@ Reservations are never automatically refunded or replayed. Native commit evidenc
 is adapter-verified; server invocation evidence is server-reported. Unusable
 server output, missing evidence, and ambiguous failures become uncertain. Startup
 recovers leftover started receipts before effects are admitted. A started receipt
-whose run is still open is work under way and blocks only that run and its routine;
-other runs queue for the effect lane and repeat the blocking check inside it.
+whose run is still open is work under way and concerns only that run; other runs
+queue for the effect lane and repeat the check inside it.
 
-Unresolved receipts block new foreground external effects and their originating
-routine. `Agent.inspect_effect`, bounded `Agent.list_effects`, and the human-only
+A receipt keeps its target in the `target` column, a digest of
+`SideEffectPlan.effect_target`: the source and table, or the MCP binding and tool.
+An unresolved receipt concerns new effects on that target only, or on any when it
+has none (an older row). Such an effect ignores grants and asks on a card that says
+so; approving it resolves the earlier receipt (`settles`) in the transaction that
+reserves the new one. `Agent.inspect_effect`, bounded `Agent.list_effects`, and the human-only
 `Agent.resolve_effect` expose evidence and exact foreground-approved recovery.
 One immutable resolution is retained separately from the original observation;
 resolution performs no retry and grants no connector permission.
-Foreground context reads this same durable blocking check at preparation and
+Foreground context reads the unresolved receipts at preparation and
 retains bounded receipt IDs/counts as internal operational metadata, without
 receipt payloads. Current row values do not resolve prior operation uncertainty.
 The frozen context informs reporting; execution still rechecks the store.

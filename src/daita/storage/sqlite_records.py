@@ -450,14 +450,12 @@ class EffectReceiptConflictError(RuntimeError):
 
 
 class EffectUnresolvedError(RuntimeError):
-    """External work is blocked by durable unresolved evidence."""
+    """An effect shares its target with one whose outcome nobody knows."""
 
     def __init__(self, receipt_ids: tuple[str, ...], omitted_count: int) -> None:
         self.receipt_ids = receipt_ids
         self.omitted_count = omitted_count
-        super().__init__(
-            "Unresolved external effects require explicit foreground recovery."
-        )
+        super().__init__("An earlier action on this target has no known outcome.")
 
 
 # Consecutive unexpected errors a background supervisor retries before it stops.
@@ -469,12 +467,12 @@ MAX_UNEXPECTED_FAILURES = 5
 def unexpected_is_retryable(error: BaseException) -> bool:
     """Whether a supervisor may retry this unexpected error.
 
-    Typed storage errors (unknown commit, lost ownership) and unresolved
-    effects mean a write may have happened or work must not continue, so they
-    stop the supervisor instead of being repeated.
+    Typed storage errors (unknown commit, lost ownership) mean a write may have
+    happened or work must not continue, so they stop the supervisor instead of
+    being repeated.
     """
 
-    return not isinstance(error, (StorageError, EffectUnresolvedError))
+    return not isinstance(error, StorageError)
 
 
 def effect_receipt_text(value: str, name: str, *, maximum: int = 512) -> str:
@@ -564,6 +562,10 @@ class EffectResolution:
             maximum_characters=512,
         )
         object.__setattr__(self, "evidence_references", references)
+
+    @property
+    def allows_future_work(self) -> bool:
+        return self.decision is EffectResolutionDecision.ALLOW_FUTURE_WORK
 
 
 @dataclass(frozen=True, slots=True)

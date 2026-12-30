@@ -3781,7 +3781,7 @@ class EmbeddedAgent:
                         "consequence": (
                             "Disable the producing routine without retrying the operation."
                             if decision is EffectResolutionDecision.CLOSE_WITHOUT_RETRY
-                            else "Accept possible duplication in future authorized work; leave the producing routine paused until explicit resume or run-now."
+                            else "Accept possible duplication in future authorized work; leave the producing routine as it is."
                         ),
                         "observation_unchanged": True,
                     }

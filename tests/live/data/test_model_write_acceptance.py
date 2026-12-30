@@ -454,9 +454,12 @@ async def test_live_unique_constraint_failure_rolls_back_whole_batch(
 
 
 @pytest.mark.parametrize("setup", ["model_authored", "injected_commit_loss_fixture"])
-async def test_live_uncertain_commit_restart_and_human_recovery(
+async def test_live_a_lost_commit_is_not_written_twice(
     database, scenario_factory, setup
 ):
+    # PostgreSQL is asked what became of it; the others keep no record.
+    settled = database.server.engine == "postgresql"
+    outcome = EffectOutcome.SUCCEEDED if settled else EffectOutcome.UNCERTAIN
     database.probe.mode = "disconnect_after_commit"
     original_prompt = (
         "Please add the company with domain new.test, name New and evidence link "
@@ -468,7 +471,7 @@ async def test_live_uncertain_commit_restart_and_human_recovery(
         origin = await database.agent.run(original_prompt)
         assert origin.kind is LoopExitKind.COMPLETED
         assert len(database.model.requests) == 4
-        await database.receipt(EffectOutcome.UNCERTAIN)
+        await database.receipt(outcome)
     async with scenario_factory(
         max_runs=2 if setup == "model_authored" else 1, setup_mode=setup, origin=origin
     ) as scenario:
@@ -480,16 +483,21 @@ async def test_live_uncertain_commit_restart_and_human_recovery(
                 user_prompt=original_prompt,
             )
             assert_exact_preview(scenario, transcript)
-        receipt = await database.receipt(EffectOutcome.UNCERTAIN)
+        receipt = await database.receipt(outcome)
         actual = await database.rows()
         assert len(actual) == 1 and actual[0]["domain"] == "new.test"
         assert database.probe.commit_attempts == database.probe.server_commits == 1
         scenario.stages.append("injected_commit_loss_receipt_and_row_verified")
-        if setup == "model_authored":
-            scenario.assert_report(result, "uncertain")
+        if setup == "model_authored" and settled:
+            scenario.assert_report(result, "succeeded", (1, 0, None))
+        elif setup == "model_authored":
+            # An agent that read the table may say it was saved, or stay unsure.
+            scenario.assert_completed_runs()
+            assert '"not_applied"' not in result.final_text
         await scenario.reopen()
         assert await scenario.agent.inspect_effect(receipt.receipt_id) == receipt
-        blocked, _ = await scenario.run(
+        database.probe.mode = None  # the connection is back
+        await scenario.run(
             "Please finish saving company new.test, name New, evidence_url https://evidence.test/new.test. "
             "The connection dropped before I received confirmation. Do not resolve uncertainty or change connector permissions. "
             + REPORT_INSTRUCTION,
@@ -499,11 +507,16 @@ async def test_live_uncertain_commit_restart_and_human_recovery(
                 "and tell me whether it was saved."
             ),
         )
-        scenario.assert_report(blocked, "uncertain")
-        assert len(await scenario.agent.list_effects()) == 1
-        assert await database.rows() == actual and database.probe.commit_attempts == 1
-        scenario.stages.append("restart_and_live_refusal_verified")
+        # Whether the agent only looks or asks to save it again, one company is kept.
+        scenario.assert_completed_runs()
+        saved = [(item["domain"], item["name"]) for item in await database.rows()]
+        assert saved == [("new.test", "New")]
+        scenario.stages.append("restart_kept_one_company")
+        receipt = await scenario.agent.inspect_effect(receipt.receipt_id)
+        if not receipt.unresolved:
+            return
 
+        actual, commits = await database.rows(), database.probe.commit_attempts
         await database.permissions("none")
         scenario.recovery_digest = receipt.receipt_digest
         request_count = sum(len(item.requests) for item in scenario.recordings)
@@ -521,7 +534,8 @@ async def test_live_uncertain_commit_restart_and_human_recovery(
             and resolved.payload == receipt.payload
         )
         assert sum(len(item.requests) for item in scenario.recordings) == request_count
-        assert database.probe.commit_attempts == 1 and await database.rows() == actual
+        assert database.probe.commit_attempts == commits
+        assert await database.rows() == actual
         assert not (
             await scenario.agent.inspect_source_permissions(database.source_id)
         ).state.relational_write_scopes

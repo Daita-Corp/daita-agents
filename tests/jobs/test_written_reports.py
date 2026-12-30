@@ -22,7 +22,7 @@ from daita.capabilities import (
     EffectOutcome,
 )
 from daita.jobs import DelegationState, JobState
-from daita.jobs.models import MAX_SUMMARY_CHARACTERS, UNCERTAIN_WRITE_QUESTION
+from daita.jobs.models import MAX_SUMMARY_CHARACTERS
 from daita.llm.models import ModelRequest, ModelResponse, ModelSensitivity, ToolCall
 from daita.storage.sqlite_records import EffectReceipt, effect_receipt_id
 from tests.support.jobs import (
@@ -189,7 +189,11 @@ async def test_a_job_with_more_than_256_writes_continues_with_all_of_them_counte
         await record_write(opened[0], run_id, "lost", outcome=None)
         return ask
 
-    model.script(main=[write_many, write_many, write_one_left_open])
+    async def finish(request: ModelRequest) -> ModelResponse:
+        seen.append(job_payload(request))
+        return reply(text="One write may not have happened.")
+
+    model.script(main=[write_many, write_many, write_one_left_open, finish])
     agent = await open_job_agent(tmp_path, model)
     opened.append(agent)
     try:
@@ -210,11 +214,9 @@ async def test_a_job_with_more_than_256_writes_continues_with_all_of_them_counte
         assert (total["table"], total["operation"]) == ("public.daily", "insert")
         assert (total["rows"], total["writes"]) == (800, 400)
 
-        # The one unresolved write, past the first 256, still holds the job.
-        held = await wait_for_job(
-            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
-        )
-        assert held.question == UNCERTAIN_WRITE_QUESTION
-        assert len(seen) == 3
+        # The next run is told of the one unresolved write, past the first 256.
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        (uncertain,) = seen[3]["uncertain_writes"]
+        assert uncertain["writes"] == 1
     finally:
         await agent.close()

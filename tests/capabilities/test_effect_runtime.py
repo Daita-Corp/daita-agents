@@ -37,7 +37,8 @@ class _EffectDomain(StaticTestDomain):
         return SideEffectPlan(
             effect_intent=FrozenJsonObject.from_mapping(
                 {"arguments": execution.arguments}
-            )
+            ),
+            effect_target=(execution.arguments["target"],),
         )
 
 
@@ -144,26 +145,54 @@ async def test_invalid_tool_output_preserves_only_independent_adapter_commit_evi
         await store.close()
 
 
-async def test_disconnect_blocks_changed_arguments_and_later_calls_with_ordered_recovery_references(
+async def test_a_lost_outcome_asks_again_for_its_target_and_leaves_others_alone(
     tmp_path,
 ):
     store, runtime, executor, run, approvals = await _runtime_fixture(
         tmp_path, mode="disconnect"
     )
+
+    async def result(call):
+        return (await execute_projected(runtime, run, (call,))).ordered_results[0]
+
     try:
-        results = (
-            await execute_projected(runtime, run, (_call(), _call("second", "other")))
+        assert (await result(_call())).is_error
+        lost = await store.load_effect_receipt_for_call(run.agent_id, run.id, "first")
+        assert lost is not None and lost.unresolved
+        executor.mode = "success"
+
+        assert not (await result(_call("second", "other"))).is_error
+        assert "already have gone through" not in approvals[-1].reason
+        assert await store.unsettled_effect_receipts(run.agent_id) == (lost,)
+
+        # The same action again: the person is told, and approving it runs it.
+        assert not (await result(_call("again"))).is_error
+        assert "already have gone through" in approvals[-1].reason
+        assert await store.unsettled_effect_receipts(run.agent_id) == ()
+        assert executor.calls == len(approvals) == 3
+
+        # It is known to have happened now, so it is not made once more.
+        assert (await result(_call("more"))).is_error and executor.calls == 3
+    finally:
+        await store.close()
+
+
+async def test_denying_a_repeat_leaves_the_lost_outcome_unsettled(tmp_path):
+    store, runtime, executor, run, _ = await _runtime_fixture(
+        tmp_path, mode="disconnect"
+    )
+    try:
+        await execute_projected(runtime, run, (_call(),))
+
+        async def deny(request):
+            return ApprovalDecision.DENY
+
+        runtime._approval_handler = deny
+        again = (
+            await execute_projected(runtime, run, (_call("again"),))
         ).ordered_results
-        assert [result.call_id for result in results] == ["first", "second"]
-        assert all(result.is_error for result in results)
-        assert executor.calls == 1 and len(approvals) == 1
-        receipt = await store.load_effect_receipt_for_call(
-            run.agent_id, run.id, "first"
-        )
-        assert receipt is not None and receipt.unresolved
-        assert results[1].output["error"]["details"]["receipt_ids"] == (
-            receipt.receipt_id,
-        )
+        assert again[0].is_error and executor.calls == 1
+        assert len(await store.unsettled_effect_receipts(run.agent_id)) == 1
     finally:
         await store.close()
 

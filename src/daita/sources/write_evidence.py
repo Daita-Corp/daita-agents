@@ -179,7 +179,7 @@ def conclude_write(
         raise RelationalWriteError(
             code,
             (
-                f"{label} commit certainty was lost; do not retry automatically."
+                f"{label} could not confirm whether the approved write was applied."
                 if outcome is EffectOutcome.UNCERTAIN
                 else f"{label} did not commit the approved write.{detail}"
             ),

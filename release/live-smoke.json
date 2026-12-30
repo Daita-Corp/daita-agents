@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:c675abf1da96d24252a0b211f42ee87706868b6fbf20de9fef614a756df891a1",
+  "surface_digest": "sha256:be8dae97ef57ea5aeae2c86093d927771eabec587d9669237aa5eab8e77c22a1",
   "recorded_on": "2026-12-30",
   "billing": "subscription",
   "cases": {
@@ -28,7 +28,7 @@
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed",
-    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed",
+    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed_on_rerun",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[each-new-row]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[new-file]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed",

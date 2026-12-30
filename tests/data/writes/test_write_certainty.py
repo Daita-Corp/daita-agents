@@ -172,6 +172,53 @@ async def test_commit_certainty_is_classified_from_the_failure(
         await agent.close()
 
 
+async def test_a_lost_commit_the_server_confirms_is_a_success(tmp_path, monkeypatch):
+    agent, backend, db, source_id, write, preview = await _prepared(
+        tmp_path, monkeypatch
+    )
+    db.commit_error, db.transaction_status = ConnectionError("lost"), "committed"
+    try:
+        result = await _execute(agent, backend, source_id, write, preview)
+        assert result.affected_rows == 1
+        assert result.effect_observation.outcome is EffectOutcome.SUCCEEDED
+    finally:
+        await agent.close()
+
+
+async def test_a_lost_commit_the_server_dropped_is_known_not_applied(
+    tmp_path, monkeypatch
+):
+    agent, backend, db, source_id, write, preview = await _prepared(
+        tmp_path, monkeypatch
+    )
+    db.commit_error, db.transaction_status = ConnectionError("lost"), "aborted"
+    try:
+        with pytest.raises(RelationalWriteError) as refused:
+            await _execute(agent, backend, source_id, write, preview)
+        assert refused.value.error_code == "write_not_committed"
+        assert _outcome(refused.value) is EffectOutcome.NOT_APPLIED
+        # Known not to have happened, so the same write may be made again.
+        db.commit_error = None
+        db.rows.clear()  # the fake keeps what a real server would have dropped
+        await _execute(agent, backend, source_id, write, preview)
+    finally:
+        await agent.close()
+
+
+async def test_a_commit_the_server_never_settles_stays_uncertain(tmp_path, monkeypatch):
+    agent, backend, db, source_id, write, preview = await _prepared(
+        tmp_path, monkeypatch
+    )
+    monkeypatch.setattr(native, "_OUTCOME_CHECK_SECONDS", 0.05)
+    db.commit_error, db.transaction_status = ConnectionError("lost"), "in progress"
+    try:
+        with pytest.raises(RelationalWriteError) as refused:
+            await _execute(agent, backend, source_id, write, preview)
+        assert _outcome(refused.value) is EffectOutcome.UNCERTAIN
+    finally:
+        await agent.close()
+
+
 @pytest.mark.parametrize(
     ("planned", "code"),
     (

@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 
 import pytest
 
@@ -171,17 +172,16 @@ async def test_reservation_requires_owned_live_run_and_prevents_call_and_operati
         await store.close()
 
 
-async def test_a_write_under_way_blocks_its_own_run_until_its_outcome_is_lost(
-    tmp_path,
-):
+async def test_a_write_under_way_is_unsettled_for_others_once_its_run_ends(tmp_path):
     store = await _store(tmp_path / "state.db")
     started = _started()
     agent_id = started.agent_id
     try:
         await store.start_effect_receipt(started)
-        await store.require_effects_unblocked(agent_id, run_id="run-other")
-        with pytest.raises(EffectUnresolvedError):
-            await store.require_effects_unblocked(agent_id, run_id=started.run_id)
+        assert await store.unsettled_effect_receipts(agent_id, run_id="other") == ()
+        assert await store.unsettled_effect_receipts(
+            agent_id, run_id=started.run_id
+        ) == (started,)
 
         # Its run ended without recording an outcome, so nobody knows it now.
         await store.finish(
@@ -193,31 +193,47 @@ async def test_a_write_under_way_blocks_its_own_run_until_its_outcome_is_lost(
                 created_at=COMPLETED_AT,
             )
         )
-        with pytest.raises(EffectUnresolvedError) as stranded:
-            await store.require_effects_unblocked(agent_id, run_id="run-other")
-        assert stranded.value.receipt_ids == (started.receipt_id,)
+        assert await store.unsettled_effect_receipts(agent_id, run_id="other") == (
+            started,
+        )
     finally:
         await store.close()
 
 
-async def test_an_uncertain_write_blocks_other_runs_while_its_run_goes_on(tmp_path):
+async def test_an_uncertain_write_holds_back_only_its_own_target(tmp_path):
     store = await _store(tmp_path / "state.db")
-    started = _started()
+
+    def on(call_id: str) -> EffectReceipt:
+        return _started(
+            call_id, operation_key="sha256:" + sha256(call_id.encode()).hexdigest()
+        )
+
     try:
-        await store.start_effect_receipt(started)
-        await store.finish_effect_receipt(
+        started = on("lost")
+        await store.start_effect_receipt(started, target="table-a")
+        lost = await store.finish_effect_receipt(
             started.finish(
                 EffectObservation(EffectOutcome.UNCERTAIN, EffectEvidenceBasis.UNKNOWN),
                 finished_at=COMPLETED_AT,
             )
         )
-        with pytest.raises(EffectUnresolvedError):
-            await store.require_effects_unblocked(started.agent_id, run_id="run-other")
+        await store.start_effect_receipt(on("other"), target="table-b")
+        with pytest.raises(EffectUnresolvedError) as refused:
+            await store.start_effect_receipt(on("unasked"), target="table-a")
+        assert refused.value.receipt_ids == (lost.receipt_id,)
+
+        # Approved by a person who was told of it, which settles it for good.
+        await store.start_effect_receipt(
+            on("approved"), target="table-a", settles=(lost.receipt_id,)
+        )
+        settled = await store.load_effect_receipt(lost.agent_id, lost.receipt_id)
+        assert settled is not None and not settled.unresolved
+        assert settled.outcome is EffectOutcome.UNCERTAIN
     finally:
         await store.close()
 
 
-async def test_started_recovery_blocks_after_restart_and_history_clear_then_preserves_human_resolution(
+async def test_started_recovery_stays_unsettled_after_history_clear_then_preserves_human_resolution(
     tmp_path,
 ):
     path = tmp_path / "state.db"
@@ -241,10 +257,10 @@ async def test_started_recovery_blocks_after_restart_and_history_clear_then_pres
             recovered.finished_at == COMPLETED_AT and recovered.started_at == STARTED_AT
         )
         await reopened.clear_conversations(started.agent_id)
-        with pytest.raises(EffectUnresolvedError) as caught:
-            await reopened.require_effects_unblocked(started.agent_id)
-        assert caught.value.receipt_ids == (started.receipt_id,)
-        assert caught.value.omitted_count == 0
+        # It named no target, so it may share one with anything.
+        assert await reopened.unsettled_effect_receipts(
+            started.agent_id, target="table-a"
+        ) == (recovered,)
         assert await reopened.load_effect_receipt("foreign", started.receipt_id) is None
         resolution = EffectResolution(
             receipt_id=recovered.receipt_id,
@@ -267,7 +283,7 @@ async def test_started_recovery_blocks_after_restart_and_history_clear_then_pres
             await reopened.resolve_effect_receipt(started.agent_id, resolution)
             == resolved
         )
-        await reopened.require_effects_unblocked(started.agent_id)
+        assert await reopened.unsettled_effect_receipts(started.agent_id) == ()
         with pytest.raises(EffectReceiptConflictError, match="immutable"):
             await reopened.resolve_effect_receipt(
                 started.agent_id,
@@ -448,8 +464,7 @@ async def test_reopened_foreground_context_reports_bounded_durable_effect_block(
                     operation_key=original.operation_key,
                 ),
             )
-            # Fixture insertion models existing evidence; production admission correctly
-            # forbids a new effect while an earlier one is unresolved.
+            # Fixture insertion models existing evidence, as an earlier version left it.
             if index == 0:
                 await store.start(
                     RunInput(

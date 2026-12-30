@@ -5,14 +5,15 @@ records a durable receipt before dispatching a native PostgreSQL change or an
 admitted MCP action so an uncertain result can be investigated without
 silently repeating it. The receipt binds the exact capability, run, call, and
 normalized operation. A repeated operation in the same run or occurrence is
-not dispatched again, including after definite non-application.
+not dispatched again, unless the earlier one is known not to have been applied or
+a person approved repeating it.
 
 Saving a file to your own computer (`file_write` with a path, `file_edit`) is
 not one of these effects. It asks with a card, except a new file in Downloads or
 a saved export folder, and is recorded after the write by a delivery receipt:
 where the file went, its hash, and whether its outcome is uncertain. An
-uncertain save is reported to the run and does not hold a job, pause a routine
-or block other actions; open the folder to see what happened.
+uncertain save is reported to the run and holds back nothing; open the folder to
+see what happened.
 
 A write or MCP action that matches a permission of its routine, or of the
 conversation it works for, runs without a card; its receipt names that permission (`capability_grant_digest`, and
@@ -36,22 +37,43 @@ it does not independently verify downstream business completion. `NOT_APPLIED`
 requires positive evidence of rollback or local non-dispatch. `UNCERTAIN` means
 an effect may have happened. A lost response is never proof of failure.
 
-A started receipt left by interruption is recovered as uncertain when the agent
-reopens. Unresolved evidence survives conversation clearing and blocks new
-foreground external effects. Read-only investigation and receipt inspection
-remain available. If terminal evidence cannot be persisted, the current host
-blocks further effects; reopen the agent to recover the reserved receipt.
+## When an outcome is lost
 
-An agent's effects are dispatched one at a time. One that is still under way
-blocks only its own run and routine: another run's effect can be approved
-meanwhile, then waits its turn and checks again before it is dispatched, so it
-is refused if the one before it turned out uncertain.
+**PostgreSQL is asked first.** If the connection drops during a commit, Daita
+reconnects and asks the server what became of that transaction, for up to 10
+seconds. Committed is recorded as `SUCCEEDED`, and rolled back as `NOT_APPLIED`:
+the agent is told that nothing changed and it may make the write again under the
+ordinary rules. The answer is used only from the same running server, so a restart
+or a failover leaves the outcome uncertain.
 
-An uncertain routine effect pauses the routine. An uncertain job effect holds
-the job as Needs you; resolving its last uncertain receipt lets it continue.
-Neither path replays the action.
+**Everything else stays uncertain:** MySQL and MariaDB, MCP actions, a SQLite commit
+that fails and cannot be rolled back, a PostgreSQL server that cannot be reached, and
+a write cut off by a crash. A started receipt left by interruption is recovered as
+uncertain when the agent reopens, and this evidence survives conversation clearing.
 
-The Python control plane provides bounded inspection and explicit recovery:
+**It holds back only its own target,** the same table or the same MCP action. Other
+work goes on: jobs are not held and routines are not paused, though the routine
+occurrence that lost the outcome fails, since Daita cannot say its work was done.
+The agent is told which outcomes are unknown and to find out by reading the target
+before it makes the write again.
+
+**The next effect on that target asks a person,** even under "always allow". The
+card says that an earlier one may already have gone through. Approving it settles
+the earlier receipt and dispatches the new action once; denying it leaves both as
+they were. Where nobody can answer, the effect is refused at once with
+`effect_unresolved`. A receipt from an earlier version, which does not record its
+target, asks once for the next effect on any target.
+
+If the outcome cannot be saved (a full disk, for example), the open agent refuses all
+further effects; reopen it to recover the reserved receipt.
+
+An agent's effects are dispatched one at a time. Another run's effect can be
+approved while one is under way; it then waits its turn and checks again before it
+is dispatched, so it is refused if the one before it lost its outcome on the same
+target.
+
+You can also settle a receipt yourself, without making another write. The Python
+control plane provides bounded inspection and explicit recovery:
 
 ```python
 from daita import EffectResolutionDecision
@@ -75,7 +97,7 @@ references must identify exact agent-owned terminal receipts or committed
 artifacts; references and the original observation do not become new authority.
 
 `CLOSE_WITHOUT_RETRY` disables a producing routine. `ALLOW_FUTURE_WORK` leaves it
-paused and still requires ordinary explicit resume/run-now and current authority.
+as it is. After either, the next effect on that target follows the ordinary rules.
 Both decisions preserve the original uncertain observation. Neither retries the
 operation, changes its evidence basis, grants connector access, or proves that the
 original action failed or succeeded. Resolution is a human control, unavailable to

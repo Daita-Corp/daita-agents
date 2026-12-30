@@ -195,9 +195,9 @@ class CapabilityEffectCoordinator(Protocol):
 
 
 class EffectReceiptStore(Protocol):
-    async def require_effects_unblocked(
-        self, agent_id: str, *, run_id: str | None = None, routine_id: str | None = None
-    ) -> None: ...
+    async def unsettled_effect_receipts(
+        self, agent_id: str, *, target: str | None = None, run_id: str | None = None
+    ) -> tuple[EffectReceipt, ...]: ...
     async def load_effect_receipt_for_call(
         self, agent_id: str, run_id: str, call_id: str
     ) -> EffectReceipt | None: ...
@@ -210,6 +210,8 @@ class EffectReceiptStore(Protocol):
         *,
         max_receipts_per_run: int = 64,
         grant_facts: Mapping[str, object] | None = None,
+        target: str | None = None,
+        settles: tuple[str, ...] = (),
     ) -> EffectReceipt: ...
     async def finish_effect_receipt(self, receipt: EffectReceipt) -> EffectReceipt: ...
     async def load_scheduled_routine(
@@ -317,6 +319,10 @@ class SideEffectPlan:
     approval_reason: str = DEFAULT_APPROVAL_REASON
     recheck_after_approval: bool = True
     effect_intent: FrozenJsonObject | None = None
+    # What the effect acts on (a source and table, a server and tool): one whose
+    # outcome was lost makes the next on the same target ask first. None may
+    # share a target with any.
+    effect_target: tuple[str, ...] | None = None
     # What a grant must cover for this write to need no card. None
     # means no grant can cover it, so it always asks.
     grant_facts: FrozenJsonObject | None = None
@@ -667,6 +673,14 @@ APPROVED_TARGET_CHANGED = ToolRecovery(
     "The approved target changed while approval was pending; nothing was "
     "written. Report the conflict and the target's current value to the user. "
     "Do not preview again or request approval again unless the user asks.",
+)
+# A lost outcome is worth checking, and the action may be made again: the
+# runtime then asks a person, whatever was allowed in advance.
+_UNCERTAIN_EFFECT = ToolRecovery(
+    RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+    "It may or may not have happened. Read the target if you can. If it "
+    "happened, report that; if it did not, make the call again: the person is "
+    "asked first. Tell the user if you cannot find out. Other work can go on.",
 )
 _UNCERTAIN_OUTCOME = ToolRecovery(
     RecoveryKind.TERMINAL,
@@ -2901,7 +2915,7 @@ class CapabilityRuntime:
                 ToolBatchCertainty.DEFINITE,
             )
         if capability.effect_receipt_policy is not None:
-            effect_receipts = await self._require_effects_unblocked(run)
+            effect_receipts = self._require_effect_receipts()
             existing = await effect_receipts.load_effect_receipt_for_call(
                 run.agent_id, run.id, call.id
             )
@@ -2931,6 +2945,10 @@ class CapabilityRuntime:
             self._validate_effect_plan(run, capability, domain, plan)
         approval_secret: str | None = None
         facts = plan.grant_facts
+        unsettled = await self._unsettled_effects(run, capability, plan)
+        if unsettled:
+            # The earlier one may have happened, so only a person may repeat it.
+            facts = None
         routine = None if facts is None else await self._routine_with_grants(run)
         conversation = (
             None
@@ -2965,7 +2983,8 @@ class CapabilityRuntime:
                     _error(
                         call,
                         APPROVAL_UNAVAILABLE,
-                        local_refusal or rule.refusal,
+                        (local_refusal or rule.refusal)
+                        + (f" {_unsettled_notice(unsettled)}" if unsettled else ""),
                         recovery_details(
                             ToolRecovery(
                                 RecoveryKind.TERMINAL,
@@ -2982,6 +3001,11 @@ class CapabilityRuntime:
                     ToolBatchCertainty.DEFINITE,
                 )
             reason, always_allow = plan.approval_reason, None
+            if unsettled:
+                reason = (
+                    f"{_unsettled_notice(unsettled)} Approving makes this one "
+                    f"too and settles the earlier one. {reason}"
+                )
             allow_arguments: tuple[str, ...] = ()
             if facts is not None:
                 # First, because a long reason is cut at the end.
@@ -3182,6 +3206,7 @@ class CapabilityRuntime:
             sensitivity=sensitivity,
             approval_secret=approval_secret,
             grant_digest=grant_digest,
+            settles=tuple(item.receipt_id for item in unsettled),
             catalog_entry=catalog_entry,
             session=session,
             dispatch=dispatch,
@@ -3272,6 +3297,7 @@ class CapabilityRuntime:
         dispatch: _DispatchState | None = None,
         approval_secret: str | None = None,
         grant_digest: str | None = None,
+        settles: tuple[str, ...] = (),
     ) -> tuple[
         ToolResultBlock,
         ToolBatchInterruption | None,
@@ -3392,6 +3418,7 @@ class CapabilityRuntime:
                     sensitivity=sensitivity,
                     session=session,
                     grant_digest=grant_digest,
+                    settles=settles,
                 )
             if session is not None:
                 session.evidence.record_outer_dispatch(call.id)
@@ -3526,19 +3553,26 @@ class CapabilityRuntime:
         if not plan.approval_required:
             raise ValueError("external effects require a person's approval")
 
-    async def _require_effects_unblocked(self, run: RunInput) -> EffectReceiptStore:
+    async def _unsettled_effects(
+        self, run: RunInput, capability: Capability, plan: SideEffectPlan
+    ) -> tuple[EffectReceipt, ...]:
+        """Uncertain effects that may have done what this one is about to do."""
+
+        if capability.effect_receipt_policy is None:
+            return ()
+        found = await self._require_effect_receipts().unsettled_effect_receipts(
+            run.agent_id, target=_effect_target(plan), run_id=run.id
+        )
+        # One with no recorded end cannot be settled: reserving refuses it.
+        return tuple(item for item in found if item.finished_at is not None)
+
+    def _require_effect_receipts(self) -> EffectReceiptStore:
         store = self._effect_receipts
         if store is None or self._effect_receipts_unavailable:
             raise CapabilityInputError(
                 "effect_receipt_unavailable",
                 "Durable external-effect evidence is unavailable; no action was dispatched.",
             )
-        scope = run.start.execution_scope if run.start is not None else None
-        await store.require_effects_unblocked(
-            run.agent_id,
-            run_id=run.id,
-            routine_id=None if scope is None else scope.routine_id,
-        )
         return store
 
     async def _execute_reserved_effect(
@@ -3555,6 +3589,7 @@ class CapabilityRuntime:
         sensitivity: ModelSensitivity,
         session: RunSession | None,
         grant_digest: str | None,
+        settles: tuple[str, ...],
     ) -> tuple[ToolResultBlock, ToolBatchInterruption | None, ToolBatchCertainty]:
         from .storage.errors import StorageError
         from .storage.sqlite_records import EffectReceipt, effect_receipt_id
@@ -3564,34 +3599,42 @@ class CapabilityRuntime:
         self._validate_effect_plan(run, capability, domain, plan)
         scope = run.start.execution_scope if run.start is not None else None
         routine_id = None if scope is None else scope.routine_id
-        # Again: another run's effect may have gone wrong while this one waited.
-        store = await self._require_effects_unblocked(run)
-        operation_key = _sha256_digest(
-            {
-                "agent_id": run.agent_id,
-                "run_id": run.id if routine_id is None else None,
-                "routine_id": routine_id,
-                "routine_revision": None if scope is None else scope.routine_revision,
-                "occurrence_id": None if scope is None else scope.occurrence_id,
-                "graph_task_binding": (
-                    None
-                    if scope is None or scope.graph_task_binding is None
-                    else scope.graph_task_binding.digest
-                ),
-                "capability_contract_digest": self._registry.contract_digest(
-                    capability.id
-                ),
-                "effect_intent": plan.effect_intent,
-            }
-        )
-        existing = await store.load_effect_receipt_for_operation(
-            run.agent_id, operation_key
-        )
-        if existing is not None:
-            return (
-                _effect_duplicate_result(call, existing),
-                None,
-                ToolBatchCertainty.DEFINITE,
+        store = self._require_effect_receipts()
+        operation: dict[str, object] = {
+            "agent_id": run.agent_id,
+            "run_id": run.id if routine_id is None else None,
+            "routine_id": routine_id,
+            "routine_revision": None if scope is None else scope.routine_revision,
+            "occurrence_id": None if scope is None else scope.occurrence_id,
+            "graph_task_binding": (
+                None
+                if scope is None or scope.graph_task_binding is None
+                else scope.graph_task_binding.digest
+            ),
+            "capability_contract_digest": self._registry.contract_digest(capability.id),
+            "effect_intent": plan.effect_intent,
+        }
+        operation_key = _sha256_digest(operation)
+        while (
+            existing := await store.load_effect_receipt_for_operation(
+                run.agent_id, operation_key
+            )
+        ) is not None:
+            resolution = existing.resolution
+            if not (
+                existing.outcome is EffectOutcome.NOT_APPLIED
+                or existing.receipt_id in settles
+                or (resolution is not None and resolution.allows_future_work)
+            ):
+                return (
+                    _effect_duplicate_result(call, existing),
+                    None,
+                    ToolBatchCertainty.DEFINITE,
+                )
+            # It did not happen, or a person approved making it again: one more
+            # attempt, with its own identity.
+            operation_key = _sha256_digest(
+                {**operation, "after_receipt": existing.receipt_id}
             )
         receipt = EffectReceipt(
             receipt_id=effect_receipt_id(
@@ -3624,6 +3667,8 @@ class CapabilityRuntime:
             receipt,
             max_receipts_per_run=min(self._limits.max_tool_calls_per_run, 256),
             grant_facts=plan.grant_facts,
+            target=_effect_target(plan),
+            settles=settles,
         )
         execution = replace(execution, effect_receipt_id=receipt.receipt_id)
         observation: EffectObservation | None = None
@@ -3738,9 +3783,9 @@ class CapabilityRuntime:
             result = _error(
                 call,
                 "effect_outcome_uncertain",
-                "The external operation may have acted. It will not be dispatched again; explicit foreground recovery is required.",
+                "The answer was lost, so the external operation may have acted.",
                 recovery_details(
-                    _UNCERTAIN_OUTCOME, {"execution_disposition": "unknown"}
+                    _UNCERTAIN_EFFECT, {"execution_disposition": "unknown"}
                 ),
             )
         elif observation.outcome is not EffectOutcome.SUCCEEDED and not result.is_error:
@@ -3892,9 +3937,10 @@ class CapabilityRuntime:
                 str(error),
                 recovery_details(
                     ToolRecovery(
-                        RecoveryKind.TERMINAL,
-                        "An earlier effect has no confirmed outcome; a person "
-                        "must resolve its receipt before new effects run.",
+                        RecoveryKind.REQUIRES_HUMAN_PERMISSION,
+                        "An earlier action on the same target lost its outcome "
+                        "while this one waited, so this one was not made. Make "
+                        "the call again: the person is asked first.",
                     ),
                     {
                         "receipt_ids": error.receipt_ids,
@@ -4206,6 +4252,21 @@ def _validate_step_projection(
         raise ValueError("step projection activation digest is invalid")
     if projection.projection_digest != _step_projection_digest(projection):
         raise ValueError("step projection digest is invalid")
+
+
+def _effect_target(plan: SideEffectPlan) -> str | None:
+    return None if plan.effect_target is None else canonical_json(plan.effect_target)
+
+
+def _unsettled_notice(unsettled: tuple[EffectReceipt, ...]) -> str:
+    """Why this action asks a person, whatever was allowed in advance."""
+
+    latest = max(item.started_at for item in unsettled).astimezone(UTC)
+    return (
+        f"An earlier action on this target, started {latest:%Y-%m-%d %H:%M} UTC, "
+        "lost its connection before the answer came, so it may already have gone "
+        "through."
+    )
 
 
 async def _execute_definitely(

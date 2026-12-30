@@ -280,7 +280,7 @@ async def run() -> None:
             assert second[0].conclusion_state.value == "failed"
             receipt = (await agent.list_effects(unresolved_only=True))[0]
             inspection = await agent.inspect_routine(routine.routine_id)
-            assert inspection is not None and inspection.routine.state.value == "paused"
+            assert inspection is not None and inspection.routine.state.value == "active"
             calls_before_recovery = len(service.calls)
             resolved = await agent.resolve_effect(
                 receipt.receipt_id,
@@ -293,7 +293,7 @@ async def run() -> None:
                 and len(service.calls) == calls_before_recovery
             )
             print(
-                "Weekly response loss retained partial research/artifact evidence and paused the assignment."
+                "Weekly response loss retained partial research/artifact evidence and failed only that run."
             )
             print(
                 f"Receipt {receipt.receipt_id}: {resolved.outcome.value}; recovery recorded without another call."

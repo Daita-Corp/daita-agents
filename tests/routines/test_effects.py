@@ -560,17 +560,15 @@ async def test_uncertain_or_unusable_required_effect_never_reports_success(
         )
         assert receipt is not None and receipt.outcome is receipt_outcome
         if receipt_outcome is EffectOutcome.UNCERTAIN:
-            assert inspection.routine.state is RoutineState.PAUSED
+            # The next run goes on; only this one failed.
+            assert inspection.routine.state is RoutineState.ACTIVE
     finally:
         await store.close()
 
 
-@pytest.mark.parametrize(
-    "mode, state",
-    (("success", RoutineState.ACTIVE), ("disconnect", RoutineState.PAUSED)),
-)
+@pytest.mark.parametrize("mode", ("success", "disconnect"))
 async def test_a_run_that_wrote_or_may_have_is_not_retried_after_an_outage(
-    tmp_path, mode, state
+    tmp_path, mode
 ):
     store, owner, runtime, executor, model, inspection, proposal, supervisor = (
         await _assignment(tmp_path, mode=mode, outage=True)
@@ -579,7 +577,7 @@ async def test_a_run_that_wrote_or_may_have_is_not_retried_after_an_outage(
         (occurrence,) = inspection.recent_occurrences
         assert occurrence.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
         assert executor.calls == 1
-        assert inspection.routine.state is state
+        assert inspection.routine.state is RoutineState.ACTIVE
         assert len(await store.list_deliveries("agent-effect")) == 1
     finally:
         await store.close()
@@ -619,123 +617,6 @@ async def test_a_denial_stops_the_other_writes_in_its_step(tmp_path):
         occurrence = inspection.recent_occurrences[0]
         assert occurrence.disposition is RoutineOccurrenceDisposition.TERMINAL_FAILED
         assert occurrence.failure_code == "routine_run_approval_denied"
-    finally:
-        await store.close()
-
-
-async def test_uncertainty_blocks_resume_after_reopen(
-    tmp_path,
-):
-    from daita.routines.models import RoutineControlAction
-    from daita.storage.sqlite import SQLiteStateStore
-    from daita.storage.sqlite_records import EffectUnresolvedError
-
-    store, owner, runtime, executor, model, inspection, proposal, supervisor = (
-        await _assignment(tmp_path, mode="disconnect")
-    )
-    routine = inspection.routine
-    with pytest.raises(EffectUnresolvedError):
-        await owner.control(
-            routine.routine_id,
-            expected_revision=routine.revision,
-            action=RoutineControlAction.RESUME,
-            authorized_control_call_id="explicit-resume",
-        )
-    await store.close()
-    reopened = await SQLiteStateStore.open(
-        tmp_path / "state.db", clock=lambda: STARTED_AT
-    )
-    try:
-        with pytest.raises(EffectUnresolvedError) as blocked:
-            await reopened.transition_scheduled_routine(
-                "agent-effect",
-                routine.routine_id,
-                expected_revision=routine.revision,
-                state=RoutineState.ACTIVE,
-                transitioned_at=STARTED_AT,
-            )
-        assert (
-            blocked.value.receipt_ids
-            == inspection.recent_occurrences[0].effect_receipt_ids
-        )
-        assert len(await reopened.list_effect_receipts("agent-effect")) == 1
-        assert executor.calls == 1
-    finally:
-        await reopened.close()
-
-
-async def test_existing_unrelated_routine_can_finish_while_uncertain_routine_stays_blocked(
-    tmp_path,
-):
-    from daita.routines.models import RoutineControlAction
-    from daita.storage.sqlite_records import EffectUnresolvedError
-
-    store, owner, runtime, executor, model, inspection, proposal, supervisor = (
-        await _assignment(tmp_path, mode="disconnect", defer=True)
-    )
-    try:
-        independent = await store.admit_scheduled_routine(
-            replace(
-                proposal,
-                routine_id="routine-earlier-independent",
-                schedule=IntervalSchedule(3600, STARTED_AT + timedelta(hours=1)),
-            )
-        )
-        await supervisor._run_claimed(inspection.recent_occurrences[0])
-        failed = await owner.inspect(inspection.routine.routine_id)
-        assert failed is not None and failed.routine.state is RoutineState.PAUSED
-        with pytest.raises(EffectUnresolvedError):
-            await owner.control(
-                failed.routine.routine_id,
-                expected_revision=failed.routine.revision,
-                action=RoutineControlAction.RUN_NOW,
-                authorized_control_call_id="blocked-run-now",
-            )
-        executor.mode = "success"
-        usage = ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0")))
-        model.replace_script(
-            (
-                ModelResponse(
-                    usage=usage,
-                    finish_reason=FinishReason.TOOL_CALLS,
-                    tool_calls=(
-                        ToolCall(
-                            "independent-action",
-                            "test_action",
-                            {"target": "admitted-target"},
-                        ),
-                    ),
-                ),
-                ModelResponse(
-                    usage=usage,
-                    finish_reason=FinishReason.STOP,
-                    text="The independent action completed.",
-                ),
-            )
-        )
-        independent = await owner.control(
-            independent.routine_id,
-            expected_revision=independent.revision,
-            action=RoutineControlAction.RUN_NOW,
-            authorized_control_call_id="independent-run-now",
-        )
-        assert independent.active_occurrence_id is not None
-        occurrence = await store.load_routine_occurrence(
-            "agent-effect", independent.active_occurrence_id
-        )
-        assert occurrence is not None
-        await supervisor._run_claimed(occurrence)
-        completed = await owner.inspect(independent.routine_id)
-        assert (
-            completed is not None
-            and completed.recent_occurrences[0].disposition
-            is RoutineOccurrenceDisposition.COMPLETED
-        )
-        assert executor.calls == 2
-        assert (
-            len(await store.list_effect_receipts("agent-effect", unresolved_only=True))
-            == 1
-        )
     finally:
         await store.close()
 
@@ -994,7 +875,7 @@ async def test_only_a_result_that_matches_its_receipt_satisfies_an_effect_requir
         await store.close()
 
 
-async def test_human_resolution_keeps_observation_and_requires_explicit_future_work(
+async def test_human_resolution_keeps_observation_and_the_routine_running(
     tmp_path,
 ):
     from daita.routines.models import RoutineControlAction
@@ -1026,19 +907,8 @@ async def test_human_resolution_keeps_observation_and_requires_explicit_future_w
             and not resolved.unresolved
         )
         current = await owner.inspect(proposal.routine_id)
-        assert current is not None and current.routine.state is RoutineState.PAUSED
+        assert current is not None and current.routine.state is RoutineState.ACTIVE
         assert executor.calls == 1 and current.routine.active_occurrence_id is None
-        resumed = await owner.control(
-            proposal.routine_id,
-            expected_revision=current.routine.revision,
-            action=RoutineControlAction.RESUME,
-            authorized_control_call_id="explicit-resume",
-        )
-        assert (
-            resumed.state is RoutineState.ACTIVE
-            and resumed.active_occurrence_id is None
-        )
-        assert executor.calls == 1
         usage = ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0")))
         model.replace_script(
             (
@@ -1063,7 +933,7 @@ async def test_human_resolution_keeps_observation_and_requires_explicit_future_w
         executor.mode = "success"
         claimed = await owner.control(
             proposal.routine_id,
-            expected_revision=resumed.revision,
+            expected_revision=current.routine.revision,
             action=RoutineControlAction.RUN_NOW,
             authorized_control_call_id="new-explicit-run",
         )

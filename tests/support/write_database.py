@@ -99,6 +99,8 @@ class Database:
         self.mutation_error: BaseException | None = None
         self.commit_error: BaseException | None = None
         self.rollback_error: BaseException | None = None
+        # What the server says became of a write transaction; None: it cannot say.
+        self.transaction_status: str | None = None
         self.bad_count = False
         self.bad_key = False
         self.not_an_insert = False
@@ -200,6 +202,13 @@ class Connection:
 
     async def fetch(self, sql: str, *parameters: object, **_options: object) -> object:
         self.db.log.append(("fetch", sql, parameters))
+        if "daita:postgresql.write_transaction_status" in sql:
+            assert parameters == ("77", "1.5")
+            return [{"status": self.db.transaction_status}]
+        if "daita:postgresql.write_transaction" in sql:
+            if self.db.transaction_status is None:
+                return ()
+            return [{"transaction_id": "77", "server_started": "1.5"}]
         if "daita:postgresql.write_grants" in sql:
             guardrails = self.db.guardrails
             return [

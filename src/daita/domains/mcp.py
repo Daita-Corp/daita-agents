@@ -737,7 +737,7 @@ class MCPCapabilityDomain:
         shown = render_approval_arguments(approval_arguments)
         return SideEffectPlan(
             approval_arguments=approval_arguments,
-            approval_reason="Approve this exact MCP action once? A valid response proves only server-reported invocation, not verified downstream business completion. Ambiguous outcomes block further effects until explicit recovery; no automatic replay.",
+            approval_reason="Approve this exact MCP action once? A valid response proves only server-reported invocation, not verified downstream business completion. If the outcome is lost, calling this tool again asks you first.",
             effect_intent=FrozenJsonObject.from_mapping(
                 {
                     "binding_id": binding.binding_id,
@@ -747,6 +747,7 @@ class MCPCapabilityDomain:
                     "argument_fingerprint": fingerprint["argument_fingerprint"],
                 }
             ),
+            effect_target=(binding.binding_id, tool.remote_name),
             # What no card could show a person, no advance approval covers.
             grant_facts=(
                 None

@@ -214,18 +214,17 @@ and `data.upsert_rows`, still decode, list and resolve.
 - **Refused before commit**: drift, constraint violations, permission changes or
   timeouts. Nothing was applied. Correct the issue and ask again; a new call shows a new
   preview.
+- **`write_not_committed`**: the write did not happen. After a connection lost during a
+  commit, Daita asks PostgreSQL what became of it, so this can be an answer rather than
+  a guess. The same write may be made again.
 - **`write_outcome_unknown`**: a commit was attempted and its result is unknown. This
   does not mean zero rows changed.
 
-When an outcome is unknown:
-
-1. Remove write access for the table.
-2. Keep the receipt ID and the run and call identity.
-3. Do not retry and do not ask the model to repeat it.
-4. Read the rows again and compare them with the intended result.
-5. Review PostgreSQL logs through the authorized DBA process.
-6. Use the [recovery controls](EFFECT_RECEIPTS.md) to record a human decision. Recovery
-   performs no action; a corrective write needs its own preview and approval.
+When an outcome is unknown, only that table is affected. The agent reads the rows and
+compares them with the intended result. If the write is missing it may propose it again,
+on a card that says the earlier one may already have gone through, even under "always
+allow". Approving it settles the earlier receipt. You can also settle it yourself with
+the [recovery controls](EFFECT_RECEIPTS.md), which perform no action.
 
 ## MySQL and MariaDB
 

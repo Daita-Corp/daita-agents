@@ -19,7 +19,7 @@ from daita.capabilities import (
     EffectOutcome,
 )
 from daita.jobs import DelegationState, JobState
-from daita.jobs.models import APPROVAL_REFUSED_QUESTION
+from daita.jobs.models import APPROVAL_REFUSED_QUESTION, UNCERTAIN_WRITE_QUESTION
 from daita.llm.models import ModelRequest, ModelResponse, ToolCall
 from daita.storage.sqlite_records import EffectResolutionDecision
 from tests.support.job_writes import open_write_agent, write_steps
@@ -89,7 +89,7 @@ async def test_a_job_write_asks_commits_once_and_is_not_replayed_on_resume(
         await agent.close()
 
 
-async def test_a_write_cut_off_by_a_close_holds_the_job_after_the_reopen(
+async def test_a_job_goes_on_after_a_close_cut_off_its_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     committing, lost = asyncio.Event(), asyncio.Event()
@@ -116,14 +116,14 @@ async def test_a_write_cut_off_by_a_close_holds_the_job_after_the_reopen(
         lost.set()
         await closing
     written = db.inserts()
+    model.script(main=[reply(text="The write may not have committed.")])
 
     agent = await open_job_agent(
         tmp_path, model, name="native-acceptance", reopen=True, approval_handler=approve
     )
     try:
-        await wait_for_job(
-            agent, job.job_id, in_state(JobState.WAITING_FOR_YOU), model=model
-        )
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        assert len(job_payload(model.requests[-1][1])["uncertain_writes"]) == 1
         (receipt,) = await agent.list_effects(unresolved_only=True)
         assert receipt.outcome is EffectOutcome.UNCERTAIN
         assert db.inserts() == written
@@ -202,7 +202,62 @@ async def test_a_job_with_no_approval_handler_refuses_and_waits_for_you(
         await agent.close()
 
 
-async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
+async def test_a_job_makes_a_lost_write_again_once_the_person_agrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        return ApprovalDecision.ALWAYS_ALLOW
+
+    async def approve_once(request: ApprovalRequest) -> ApprovalDecision:
+        asked.append(request)
+        # What was allowed for good does not cover a write that may repeat one.
+        return ApprovalDecision.APPROVE
+
+    model = JobModel()
+    agent, db, batch = await open_write_agent(
+        tmp_path,
+        monkeypatch,
+        model,
+        lambda request: (approve_once if asked else approve)(request),
+    )
+
+    other = {
+        **batch,
+        "parameters": ("other.test", "Other Co", "https://source.test/other"),
+    }
+
+    def server_is_back(request: ModelRequest) -> ModelResponse:
+        assert tool_result(request, "write").is_error
+        db.commit_error = None
+        return reply(ToolCall("again", "data_write", dict(batch)))
+
+    model.script(
+        main=[
+            *write_steps(batch),
+            server_is_back,
+            reply(ToolCall("next", "data_write", other)),
+            reply(text="Both companies are recorded."),
+        ]
+    )
+    db.commit_error = ConnectionError("lost")
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
+        # The first write, then the repeat; the third is covered as before.
+        assert ["already have gone through" in item.reason for item in asked] == [
+            False,
+            True,
+        ]
+        assert db.inserts() == 3
+        assert await agent.list_effects(unresolved_only=True) == ()
+    finally:
+        await agent.close()
+
+
+async def test_resolving_the_write_releases_a_job_an_earlier_version_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def approve(request: ApprovalRequest) -> ApprovalDecision:
@@ -213,7 +268,8 @@ async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
     model.script(
         main=[
             *write_steps(batch),
-            reply(text="The write may not have committed."),
+            # An earlier version held the job with this same question.
+            reply(ToolCall("q", "ask_user", {"question": UNCERTAIN_WRITE_QUESTION})),
             reply(text="Checked by hand."),
         ]
     )
@@ -230,10 +286,7 @@ async def test_resolving_an_uncertain_job_write_relaunches_the_job_promptly(
             decision=EffectResolutionDecision.CLOSE_WITHOUT_RETRY,
             note="Checked the table by hand.",
         )
-        # An idle supervisor waits minutes; only the resolution's wake gets here.
-        await wait_for_job(
-            agent, job.job_id, in_state(JobState.DONE), model=model, timeout=0.5
-        )
+        await wait_for_job(agent, job.job_id, in_state(JobState.DONE), model=model)
     finally:
         await agent.close()
 

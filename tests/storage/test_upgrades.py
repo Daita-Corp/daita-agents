@@ -433,6 +433,8 @@ async def test_populated_prior_mcp_home_preserves_binding_routine_and_receipt(
     # whose routine carried a standing grant. Conversion keeps identities,
     # receipts and all unrelated rows and returns the routine to its current shape.
     with sqlite3.connect(home / "state.db") as connection:
+        # An earlier home did not record what a receipt's effect acted on.
+        connection.execute("UPDATE effect_receipts SET target = NULL")
         preserved = {
             table: tuple(connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid'))
             for table in ("scheduled_routines", "effect_receipts")

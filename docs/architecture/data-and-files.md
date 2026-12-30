@@ -554,8 +554,11 @@ values as computed, since the runtime rechecks the whole preflight after approva
 updated row's sample carries `key`, the old values of the key `shown_row_key` picks for
 both sources; with none it can show, the preview warns `updated_rows_not_identified`.
 Receipt reservation and
-finalization stay in `CapabilityRuntime`; an uncertain commit stays uncertain, and
-nothing is retried or replayed.
+finalization stay in `CapabilityRuntime`, and nothing is retried or replayed. Just
+before the statement, apply notes the transaction's id and the server's start time.
+When the commit's answer is lost it reconnects and reads `txid_status`: committed is
+a success, aborted is `write_not_committed` (`not_applied`), and an unreachable or
+restarted server leaves it uncertain.
 
 The derived `SELECT` is rendered from a parse tree, so it is a claim, and a wrong one
 fails preview or fails verification. sqlglot cannot render `E'...'` faithfully, so those
@@ -587,7 +590,8 @@ before it, and an upsert with no fully listed unique key are refused, since
 the preview could not be exact. When the account cannot see triggers or every
 foreign key, the card warns without names (`triggers_not_previewed`,
 `cascades_not_previewed`). A server-rejected commit (errno below 2000) is
-`not_applied`; a lost connection during commit is uncertain. Persisted names
+`not_applied`; a lost connection during commit is uncertain, as the server keeps no
+record to ask. Persisted names
 stay as they are: the admission shape `preview_bound_postgresql_write` and the
 remediation `attach_active_postgresql_source` are stored values, not engine
 claims.

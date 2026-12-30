@@ -111,30 +111,10 @@ def finish_job(connection: SQLConnection, job: Job, delivery: Delivery | None) -
     return job
 
 
-def wait_for_uncertain_write(
-    connection: SQLConnection, agent_id: str, job_id: str, at: datetime
-) -> None:
-    """An uncertain receipt holds its job for a person, atomically with it."""
-
-    job = load_job(connection, agent_id, job_id)
-    if job is None or job.state is not JobState.RUNNING:
-        return
-    replace_job(
-        connection,
-        replace(
-            job,
-            state=JobState.WAITING_FOR_YOU,
-            question=UNCERTAIN_WRITE_QUESTION,
-            revision=job.revision + 1,
-            updated_at=max(at, job.updated_at),
-        ),
-    )
-
-
 def release_uncertain_write(
     connection: SQLConnection, agent_id: str, job_id: str, at: datetime
 ) -> None:
-    """Resolving the job's last uncertain write lets it continue."""
+    """Let a job an earlier version held for its uncertain write continue."""
 
     job = load_job(connection, agent_id, job_id)
     if (
@@ -168,5 +148,4 @@ __all__ = [
     "load_job",
     "release_uncertain_write",
     "replace_job",
-    "wait_for_uncertain_write",
 ]

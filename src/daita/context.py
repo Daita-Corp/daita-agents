@@ -441,11 +441,10 @@ class AgentContextBuilder:
         tools = tool_context.initial_provider_definitions
         effect_context = ""
         if self._effect_receipts is not None and run.origin in USER_ORIGINS:
-            from .storage.sqlite_records import EffectUnresolvedError
-
-            try:
-                await self._effect_receipts.require_effects_unblocked(run.agent_id)
-            except EffectUnresolvedError as error:
+            unsettled = await self._effect_receipts.unsettled_effect_receipts(
+                run.agent_id
+            )
+            if unsettled:
                 # Use the same bounded authority read as execution. Receipt bodies,
                 # source values and action arguments are not context metadata.
                 effect_context = (
@@ -453,15 +452,18 @@ class AgentContextBuilder:
                     + canonical_json(
                         {
                             "unresolved_effects": {
-                                "receipt_ids": error.receipt_ids,
-                                "omitted_count": error.omitted_count,
+                                "receipt_ids": [
+                                    item.receipt_id for item in unsettled[:20]
+                                ],
+                                "omitted_count": len(unsettled[20:]),
                             }
                         }
                     )
-                    + ". External effects are blocked pending human operator recovery. "
-                    "Report that unresolved status separately from any fresh read evidence. "
+                    + ". Nobody knows whether these earlier actions happened. They hold "
+                    "nothing back: a new action on the same target asks the person "
+                    "first, and all others go on as usual. "
                     "Current values do not resolve an earlier operation or verify its receipt. "
-                    "Do not replay, resolve or infer which operation these IDs represent."
+                    "Do not infer which operation these IDs represent."
                 )
         capability_ids = frozenset(
             capability.id
@@ -2427,8 +2429,8 @@ def _system_prompt(
         "Correct arguments/references using returned schemas/current choices within "
         "limits. Missing permission requires foreground admission; "
         "search cannot expand scope. Stale reads/previews require fresh admitted evidence. "
-        "Report denied, failed or uncertain effects; never retry or replace them. "
-        "Human recovery performs no action. At budget pressure report completed "
+        "Report denied, failed or uncertain effects. Never retry a denied one; "
+        "repeat another only if it did not happen. At budget pressure report completed "
         "evidence and unfinished work.",
         "Do not invent rows, columns, relationships, or query results.",
         (

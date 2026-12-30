@@ -48,7 +48,6 @@ from ..storage.errors import (
 )
 from ..storage.sqlite_records import (
     MAX_UNEXPECTED_FAILURES,
-    EffectUnresolvedError,
     unexpected_is_retryable,
 )
 from .models import (
@@ -485,8 +484,6 @@ class RoutineSupervisor:
                     claimed_at=now,
                     claim_token=self._id_factory("routine-claim"),
                 )
-            except EffectUnresolvedError:
-                continue
             except ValueError:
                 self._claim_refused = True
                 continue

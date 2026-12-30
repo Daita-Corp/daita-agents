@@ -6,7 +6,7 @@ Every function runs inside a caller-owned transaction or read connection;
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 
@@ -17,10 +17,11 @@ from ..routines.models import RoutineOccurrenceDisposition, RoutineState
 from . import sql_conversations as _conversation_store, sql_jobs as _job_store
 from .sql_connection import SQLConnection, required_row
 from .sql_routines import (
+    RoutineBusyError,
     _load_routine_occurrence_row,
     _load_routine_row,
     _replace_routine_row,
-    _require_effects_unblocked,
+    transition_routine,
 )
 from .sqlite_codecs import (
     decode_identity,
@@ -34,6 +35,12 @@ from .sqlite_records import (
     EffectReceiptConflictError,
     EffectResolution,
     EffectResolutionDecision,
+    EffectUnresolvedError,
+)
+
+_SETTLED_BY_APPROVAL = (
+    "A person approved a new action on the same target after its card said this "
+    "one may already have gone through."
 )
 
 
@@ -42,16 +49,16 @@ def recover_started(
 ) -> None:
     rows = tuple(
         connection.execute(
-            "SELECT agent_id, id, data, job_id FROM effect_receipts WHERE agent_id = ?",
+            "SELECT agent_id, id, data FROM effect_receipts WHERE agent_id = ?",
             (agent_id,),
         )
     )
     started = tuple(
-        (agent_id, receipt_id, receipt, job_id)
-        for (agent_id, receipt_id, data, job_id) in rows
+        (agent_id, receipt_id, receipt)
+        for (agent_id, receipt_id, data) in rows
         if (receipt := decode_receipt(data)).outcome is EffectOutcome.STARTED
     )
-    for agent_id, receipt_id, receipt, job_id in started:
+    for agent_id, receipt_id, receipt in started:
         recovered = receipt.finish(
             EffectObservation(EffectOutcome.UNCERTAIN, EffectEvidenceBasis.UNKNOWN),
             finished_at=completed_at,
@@ -68,11 +75,30 @@ def recover_started(
         )
         if result.rowcount != 1:
             raise RuntimeError("effect receipt changed during startup recovery")
-        _pause_routine(connection, recovered, completed_at)
-        if job_id is not None:
-            _job_store.wait_for_uncertain_write(
-                connection, agent_id, str(job_id), completed_at
-            )
+
+
+def unsettled_receipts(
+    connection: SQLConnection,
+    agent_id: str,
+    *,
+    target: str | None = None,
+    run_id: str | None = None,
+) -> tuple[EffectReceipt, ...]:
+    """Receipts whose outcome nobody knows; with ``target``, those that may share it."""
+
+    rows = connection.execute(
+        "SELECT run_id, data, EXISTS (SELECT 1 FROM runs WHERE runs.agent_id = effect_receipts.agent_id AND runs.id = effect_receipts.run_id AND runs.result IS NULL) FROM effect_receipts WHERE agent_id = ? AND unresolved = 1 AND (CAST(? AS TEXT) IS NULL OR target IS NULL OR target = ?) ORDER BY id",
+        (agent_id, target, target),
+    ).fetchall()
+    # Another run's write still under way is not uncertain. A started receipt
+    # whose run has ended is: nothing is left to record its outcome.
+    return tuple(
+        receipt
+        for owner_run_id, data, run_open in rows
+        if (receipt := decode_receipt(data)).outcome is not EffectOutcome.STARTED
+        or not run_open
+        or owner_run_id == run_id
+    )
 
 
 def job_receipts(
@@ -194,6 +220,8 @@ def start_receipt(
     receipt: EffectReceipt,
     max_receipts_per_run: int,
     grant_facts: Mapping[str, object] | None,
+    target: str | None,
+    settles: tuple[str, ...],
 ) -> EffectReceipt:
     identity = connection.execute(
         "SELECT data FROM metadata WHERE key = 'identity'"
@@ -212,12 +240,31 @@ def start_receipt(
             "receipt requires its current owned nonterminal run"
         )
     run = decode_run_input(run_row[0])
-    _require_effects_unblocked(
-        connection,
-        receipt.agent_id,
-        run_id=receipt.run_id,
-        routine_id=receipt.routine_id,
+    unsettled = unsettled_receipts(
+        connection, receipt.agent_id, target=target, run_id=receipt.run_id
     )
+    unseen = tuple(
+        item.receipt_id
+        for item in unsettled
+        if item.receipt_id not in settles or item.finished_at is None
+    )
+    if unseen:
+        raise EffectUnresolvedError(unseen[:20], len(unseen[20:]))
+    for item in unsettled:
+        assert item.finished_at is not None
+        resolve_receipt(
+            connection,
+            receipt.agent_id,
+            EffectResolution(
+                receipt_id=item.receipt_id,
+                receipt_digest=item.receipt_digest,
+                decision=EffectResolutionDecision.ALLOW_FUTURE_WORK,
+                approving_principal_id=run.caller_principal_id or receipt.agent_id,
+                control_id=receipt.receipt_id,
+                resolved_at=max(receipt.started_at, item.finished_at),
+                note=_SETTLED_BY_APPROVAL,
+            ),
+        )
     existing = connection.execute(
         "SELECT id FROM effect_receipts WHERE agent_id = ? AND (id = ? OR (run_id = ? AND call_id = ?) OR operation_key = ?)",
         (
@@ -310,7 +357,7 @@ def start_receipt(
                 "the routine no longer holds a grant for this; nothing was written",
             )
     connection.execute(
-        "INSERT INTO effect_receipts(agent_id, id, run_id, call_id, operation_key, routine_id, occurrence_id, grant_digest, unresolved, job_id, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+        "INSERT INTO effect_receipts(agent_id, id, run_id, call_id, operation_key, routine_id, occurrence_id, grant_digest, unresolved, job_id, target, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
         (
             receipt.agent_id,
             receipt.receipt_id,
@@ -321,19 +368,16 @@ def start_receipt(
             receipt.occurrence_id,
             receipt.capability_grant_digest,
             job_id,
+            target,
             encode_receipt(receipt),
         ),
     )
     return receipt
 
 
-def finish_receipt(
-    connection: SQLConnection,
-    receipt: EffectReceipt,
-    clock: Callable[[], datetime],
-) -> EffectReceipt:
+def finish_receipt(connection: SQLConnection, receipt: EffectReceipt) -> EffectReceipt:
     row = connection.execute(
-        "SELECT data, job_id FROM effect_receipts WHERE agent_id = ? AND id = ?",
+        "SELECT data FROM effect_receipts WHERE agent_id = ? AND id = ?",
         (receipt.agent_id, receipt.receipt_id),
     ).fetchone()
     if row is None:
@@ -356,15 +400,6 @@ def finish_receipt(
             receipt.receipt_id,
         ),
     )
-    if receipt.unresolved:
-        _pause_routine(connection, receipt, receipt.finished_at or clock())
-        if row[1] is not None:
-            _job_store.wait_for_uncertain_write(
-                connection,
-                receipt.agent_id,
-                str(row[1]),
-                receipt.finished_at or clock(),
-            )
     return receipt
 
 
@@ -393,43 +428,38 @@ def resolve_receipt(
         "UPDATE effect_receipts SET data = ?, unresolved = 0 WHERE agent_id = ? AND id = ?",
         (encode_receipt(resolved), agent_id, receipt.receipt_id),
     )
-    if receipt.routine_id is not None:
+    if (
+        receipt.routine_id is not None
+        and resolution.decision is EffectResolutionDecision.CLOSE_WITHOUT_RETRY
+    ):
         loaded = _load_routine_row(connection, agent_id, receipt.routine_id)
         if loaded is None:
             raise EffectReceiptConflictError("the producing routine is unavailable")
-        routine, data = loaded
-        state = (
-            RoutineState.DISABLED
-            if resolution.decision is EffectResolutionDecision.CLOSE_WITHOUT_RETRY
-            else RoutineState.PAUSED
-        )
-        _replace_routine_row(
-            connection,
-            data,
-            replace(routine, state=state, updated_at=resolution.resolved_at),
-        )
+        routine, encoded = loaded
+        closed_at = max(resolution.resolved_at, routine.updated_at)
+        try:
+            transition_routine(
+                connection,
+                agent_id,
+                receipt.routine_id,
+                expected_revision=routine.revision,
+                state=RoutineState.DISABLED,
+                transitioned_at=closed_at,
+            )
+        except RoutineBusyError:
+            # Its run is still going; whatever finishes that keeps this state.
+            _replace_routine_row(
+                connection,
+                encoded,
+                replace(
+                    routine,
+                    state=RoutineState.DISABLED,
+                    next_due_at=None,
+                    updated_at=closed_at,
+                ),
+            )
     if row[1] is not None:
         _job_store.release_uncertain_write(
             connection, agent_id, str(row[1]), resolution.resolved_at
         )
     return resolved
-
-
-def _pause_routine(
-    connection: SQLConnection, receipt: EffectReceipt, changed_at: datetime
-) -> None:
-    if receipt.routine_id is None:
-        return
-    loaded = _load_routine_row(connection, receipt.agent_id, receipt.routine_id)
-    if loaded is None:
-        raise EffectReceiptConflictError("the producing routine is unavailable")
-    routine, encoded = loaded
-    _replace_routine_row(
-        connection,
-        encoded,
-        replace(
-            routine,
-            state=RoutineState.PAUSED,
-            updated_at=max(changed_at, routine.updated_at),
-        ),
-    )

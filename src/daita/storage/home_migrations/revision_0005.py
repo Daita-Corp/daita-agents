@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..sqlite_schema import (
     CONVERSATION_PERMISSIONS_SQL,
+    EFFECT_TARGETS_SQL,
     EVENTS_SQL,
     SCHEMA_REVISION_5,
 )
@@ -109,6 +110,8 @@ def _apply_revision_5(home: Path, source_shape: str | None) -> None:
         # Empty: no conversation could be allowed anything before.
         connection.executescript(CONVERSATION_PERMISSIONS_SQL)
         connection.executescript(EVENTS_SQL)
+        # Null on earlier receipts: an unknown target matches every new effect.
+        connection.executescript(EFFECT_TARGETS_SQL)
         for agent_id, routine_id, encoded in connection.execute(
             "SELECT agent_id, routine_id, data FROM scheduled_routines"
         ).fetchall():
@@ -145,6 +148,7 @@ REVISION_5 = HomeMigration(
         "A new, empty table holds what a person allows in one conversation. "
         "Each routine gains an empty check state, and a new, empty table holds the events "
         "that start routines: no earlier routine starts on an event. "
+        "Each effect receipt gains what it acted on, unknown for earlier ones. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it. "
         "The model configuration gains a list of saved connections, one per provider, that "

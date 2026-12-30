@@ -79,7 +79,29 @@ from .postgresql_write_sql import (
 _MAX_SAMPLE_ROWS = 5
 _MAX_SAMPLE_BYTES = 64 * 1_024
 _MAX_LISTED_NAMES = 16
+# How long to keep asking what a lost commit did: long enough for a dropped
+# connection to come back and for the server to notice the old one is gone.
+_OUTCOME_CHECK_SECONDS = 10.0
+_OUTCOME_CHECK_INTERVAL_SECONDS = 0.25
 _DESCRIBE = "/* daita:postgresql.write_describe */ EXPLAIN (FORMAT JSON, VERBOSE)\n"
+
+# A transaction ID means something only to the server run that assigned it: a
+# standby promoted in between may give the same ID to another transaction.
+_TRANSACTION_SQL = """
+/* daita:postgresql.write_transaction */
+SELECT
+    pg_catalog.txid_current()::pg_catalog.text AS transaction_id,
+    pg_catalog.date_part(
+        'epoch', pg_catalog.pg_postmaster_start_time()
+    )::pg_catalog.text AS server_started
+"""
+_TRANSACTION_STATUS_SQL = """
+/* daita:postgresql.write_transaction_status */
+SELECT pg_catalog.txid_status($1::pg_catalog.text::pg_catalog.int8) AS status
+WHERE pg_catalog.date_part(
+    'epoch', pg_catalog.pg_postmaster_start_time()
+)::pg_catalog.text = $2::pg_catalog.text
+"""
 
 _LIVE_TABLE_SQL = """
 /* daita:postgresql.write_table */
@@ -455,6 +477,71 @@ class PostgreSQLWriteBackend:
                 f"PostgreSQL does not read this as one {facts.operation} of "
                 f"{facts.table}.",
             )
+
+    async def _transaction_identity(self, connection: Any) -> tuple[str, str] | None:
+        """This transaction's ID and its server run, or None where there is none."""
+
+        savepoint = connection.transaction()
+        try:
+            await savepoint.start()
+            try:
+                rows = await connection.fetch(
+                    _TRANSACTION_SQL, timeout=self._statement_timeout_seconds
+                )
+            finally:
+                await savepoint.rollback()
+        except Exception:
+            # Nothing is written yet: a connection that is really broken fails
+            # the statement itself, and a server without these functions only
+            # leaves a lost commit uncertain.
+            return None
+        if not rows:
+            return None
+        return (
+            str(_record_value(rows[0], "transaction_id")),
+            str(_record_value(rows[0], "server_started")),
+        )
+
+    async def _lost_outcome(
+        self, registration: SourceRegistration, identity: tuple[str, str]
+    ) -> EffectOutcome:
+        """Ask the server what became of a transaction whose answer was lost."""
+
+        try:
+            async with asyncio.timeout(_OUTCOME_CHECK_SECONDS):
+                while True:
+                    status = await self._transaction_status(registration, identity)
+                    if status == "committed":
+                        return EffectOutcome.SUCCEEDED
+                    if status == "aborted":
+                        return EffectOutcome.NOT_APPLIED
+                    if status != "in progress":
+                        return EffectOutcome.UNCERTAIN
+                    await asyncio.sleep(_OUTCOME_CHECK_INTERVAL_SECONDS)
+        except TimeoutError:
+            return EffectOutcome.UNCERTAIN
+
+    async def _transaction_status(
+        self, registration: SourceRegistration, identity: tuple[str, str]
+    ) -> str | None:
+        connection = None
+        try:
+            connection = await _connect(registration, self._secret_provider)
+            rows = await connection.fetch(
+                _TRANSACTION_STATUS_SQL,
+                *identity,
+                timeout=self._statement_timeout_seconds,
+            )
+            return str(_record_value(rows[0], "status")) if rows else None
+        except (OSError, PostgreSQLSourceError):
+            return "in progress"  # Unreachable for now, so not known yet.
+        except Exception:
+            return None
+        finally:
+            if connection is not None:
+                await _close_postgresql_connection(
+                    connection, timeout_seconds=self._cleanup_timeout_seconds
+                )
 
     async def _live_table(
         self,
@@ -836,6 +923,7 @@ class PostgreSQLWriteBackend:
         transaction_finished = False
         commit_attempted = False
         mutation_attempted = False
+        identity: tuple[str, str] | None = None
         locked: WritePreview | None = None
         terminal_outcome = EffectOutcome.NOT_APPLIED
         terminal_code: str | None = "write_not_committed"
@@ -886,6 +974,7 @@ class PostgreSQLWriteBackend:
                 connection, text, timeout=self._statement_timeout_seconds
             )
             arguments = _bound_parameters(statement, written.parameters)
+            identity = await self._transaction_identity(connection)
             mutation_attempted = True
             touched_rows, effect_sha256 = await self._touched_rows(
                 statement, arguments, facts, expected_affected_rows
@@ -967,6 +1056,17 @@ class PostgreSQLWriteBackend:
                     except asyncio.CancelledError as error:
                         cancelled = cancelled or error
 
+        if terminal_outcome is EffectOutcome.UNCERTAIN and identity is not None:
+            try:
+                found = await self._lost_outcome(registration, identity)
+            except asyncio.CancelledError as error:
+                cancelled = cancelled or error
+                found = EffectOutcome.UNCERTAIN
+            if found is EffectOutcome.SUCCEEDED and commit_attempted:
+                terminal_outcome, terminal_code = found, None
+            elif found is EffectOutcome.NOT_APPLIED:
+                terminal_outcome, terminal_code = found, "write_not_committed"
+
         return conclude_write(
             label="PostgreSQL",
             source_id=source_id,
@@ -980,6 +1080,11 @@ class PostgreSQLWriteBackend:
             code=terminal_code,
             finished_at=self._clock(),
             cancelled=cancelled,
+            detail=(
+                " Nothing changed, so it is safe to make it again."
+                if terminal_code == "write_not_committed"
+                else ""
+            ),
         )
 
 

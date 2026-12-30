@@ -17,6 +17,7 @@ from daita.domains.data.sql import SqlValidationIssue, WriteFacts
 from daita.llm.models import ToolCall
 from daita.sources.errors import RelationalWriteError
 from daita.sources.registry import SourceOperation
+from daita.sources.types.sqlite import sqlite_write
 from daita.sources.types.sqlite.sqlite_write import SQLiteWriteBackend
 from daita.sources.types.sqlite.sqlite_write_sql import describe_write
 from daita.storage.sqlite_records import RelationalWriteScope, SourceReadMode
@@ -394,3 +395,32 @@ async def test_a_drop_sqlite_refuses_to_commit_says_the_permission_ended(
 
     assert refused["is_error"] and "/sources" in str(refused["error"]), refused
     assert chat.rows("SELECT doi FROM papers") == [("10/a",)]
+
+
+async def test_a_lost_commit_asks_again_for_that_table_only(
+    chat: _Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paper = "INSERT INTO papers (doi) VALUES ('{}')"
+    note = "INSERT INTO notes (id) VALUES ({})"
+    await chat.write(CREATE, "CREATE TABLE notes (id INTEGER)")
+    chat.answer = ApprovalDecision.ALWAYS_ALLOW
+    await chat.write(paper.format("10/a"), note.format(1))
+
+    def lost(connection: sqlite3.Connection) -> None:
+        connection.execute("COMMIT")
+        raise sqlite_write._CommitUnknown
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite_write, "_commit", lost)
+        (unknown,) = await chat.write(paper.format("10/b"))
+    assert unknown["is_error"]
+    chat.cards.clear()
+
+    await chat.write(note.format(2))
+    assert chat.cards == []
+    chat.answer = ApprovalDecision.APPROVE  # The card offers no "always allow".
+    await chat.write(paper.format("10/c"))
+    (card,) = chat.cards
+    assert "already have gone through" in card.reason
+    assert chat.rows("SELECT count(*) FROM papers") == [(3,)]
+    assert chat.rows("SELECT count(*) FROM notes") == [(2,)]

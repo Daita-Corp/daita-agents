@@ -221,6 +221,13 @@ External I/O must stay outside database transactions. A database fence cannot
 undo an external effect that was already dispatched. Persist the effect receipt
 before dispatch, retain uncertain outcomes, and reconcile them without replay.
 
+`effect_receipts.target` (nullable text) holds what a receipt's effect acts on.
+`unsettled_effect_receipts(agent_id, target=..., run_id=...)` returns the unresolved
+receipts with that target or none, leaving out another run's effect still under
+way. `start_effect_receipt(..., target=..., settles=...)` resolves the receipts
+named in `settles` and reserves the new one in one transaction, and raises
+`EffectUnresolvedError` when an unresolved receipt for the target is not among them.
+
 ## Transactions, retry and failure outcomes
 
 Implementations preserve validation, domain exceptions, bounds, ordering,
@@ -243,7 +250,7 @@ SQLite maps busy/locked failures only after a failed read or a completed rollbac
 Supervisors retry known non-commits with capped backoff. They also retry an
 unexpected error (one that is not a typed storage error, such as a driver error
 the adapter did not map) up to five consecutive times; a successful pass resets
-the count. Unreconciled unknown commits, lost ownership, unresolved effects and
+the count. Unreconciled unknown commits, lost ownership and
 the fifth consecutive unexpected error stop their driver and cancel remaining
 workers. Retries re-run only the supervisor's own reads and claims; uncertain
 effects are never replayed, and storage errors must not become ordinary executor
