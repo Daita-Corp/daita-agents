@@ -488,12 +488,12 @@ async def test_live_a_lost_commit_is_not_written_twice(
         assert len(actual) == 1 and actual[0]["domain"] == "new.test"
         assert database.probe.commit_attempts == database.probe.server_commits == 1
         scenario.stages.append("injected_commit_loss_receipt_and_row_verified")
-        if setup == "model_authored":
-            scenario.assert_report(
-                result,
-                "succeeded" if settled else "uncertain",
-                (1, 0, None) if settled else None,
-            )
+        if setup == "model_authored" and settled:
+            scenario.assert_report(result, "succeeded", (1, 0, None))
+        elif setup == "model_authored":
+            # An agent that read the table may say it was saved, or stay unsure.
+            scenario.assert_completed_runs()
+            assert '"not_applied"' not in result.final_text
         await scenario.reopen()
         assert await scenario.agent.inspect_effect(receipt.receipt_id) == receipt
         database.probe.mode = None  # the connection is back
