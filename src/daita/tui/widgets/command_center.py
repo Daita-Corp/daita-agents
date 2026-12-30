@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -119,7 +118,7 @@ _HOME_SECTIONS = (
 _HOME_ROWS = 3
 
 
-def home_text(board: WorkBoard | None, sources: Sequence[Any]) -> Text:
+def home_text(board: WorkBoard | None) -> Text:
     """The agent's standing work for an empty chat; empty when there is none."""
 
     text = Text()
@@ -139,16 +138,6 @@ def home_text(board: WorkBoard | None, sources: Sequence[Any]) -> Text:
             )
         if more > 0:
             text.append(f"\n  and {more} more", style="dim")
-    names = [
-        safe_display(source.display_name, fallback="source", maximum=40)
-        for source in sources
-        if source.active
-    ]
-    if names:
-        text.append(("\n\n" if text else "") + "Sources", style="bold")
-        text.append("\n  " + ", ".join(names[:4]))
-        if len(names) > 4:
-            text.append(f" and {len(names) - 4} more", style="dim")
     return text
 
 

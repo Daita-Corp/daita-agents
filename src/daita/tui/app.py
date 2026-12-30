@@ -21,7 +21,6 @@ from daita import (
     LoopExit,
     LoopExitKind,
     SecretApproval,
-    WorkBoard,
     WorkCard,
     WorkColumn,
     WorkKind,
@@ -181,8 +180,6 @@ class DaitaApp(App[int]):
         self._modal_future: asyncio.Future[Any] | None = None
         self._start_bootstrap = start_bootstrap
         self._startup_error: Exception | None = None
-        self._board: WorkBoard | None = None
-        self._sources: tuple[Any, ...] = ()
         self._work_counts: dict[WorkColumn, int] = {}
         self._job_cards: tuple[WorkCard, ...] = ()
         self._foreground_state = "ready"
@@ -557,8 +554,6 @@ class DaitaApp(App[int]):
         await self.refresh_background_status(notify_new=False)
 
     def _reset_background_status(self) -> None:
-        self._board = None
-        self._sources = ()
         self._work_counts = {}
         self._job_cards = ()
         self._source_count = 0
@@ -603,13 +598,11 @@ class DaitaApp(App[int]):
             return  # the host is unreachable for now: keep the last view
         self._source_count = sum(item.active for item in sources)
         self._source_summary = summarize_sources(sources)
-        self._sources = tuple(sources)
         screen = self.chat()
         if screen is not None:
             screen.query_one(CommandSections).update_sources(
                 sources, self.controller.source_types()
             )
-            screen.set_home(home_text(self._board, self._sources))
 
     async def refresh_background_status(self, *, notify_new: bool) -> None:
         """Refresh bounded read-only background indicators for the open TUI."""
@@ -636,13 +629,13 @@ class DaitaApp(App[int]):
                 pass
             new_work: dict[WorkColumn, int] = {}
             if board is not None:
-                self._board = board
                 self._work_counts = {
                     column: len(board.columns[column]) + board.truncated[column]
                     for column in WorkColumn
                 }
                 if screen is not None:
                     screen.query_one(CommandSections).update_work(board)
+                    screen.set_home(home_text(board))
                 # Waiting jobs first: only the first few lines show.
                 self._job_cards = tuple(
                     card

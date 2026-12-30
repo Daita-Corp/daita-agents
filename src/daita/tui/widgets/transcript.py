@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from itertools import groupby
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
@@ -15,10 +16,10 @@ from textual.widgets._markdown import MarkdownTable, MarkdownTableContent
 from textual.worker import Worker
 
 from ..commands import NEXT_STEPS
-from ..models import TranscriptBlock
+from ..models import ToolCardState, TranscriptBlock
 from ..sanitization import sanitize_markdown, sanitize_terminal_text
 from .status import ActivityBar
-from .tool_card import NUMBER, ToolCard, step_line
+from .tool_card import NUMBER, ToolCard, step_line, steps_line
 
 
 class _TableContent(MarkdownTableContent):
@@ -107,6 +108,11 @@ class TranscriptView(VerticalScroll):
         self._partials: dict[str, tuple[asyncio.Event, Worker[None]]] = {}
         # call_id -> (label, started_at) of a step that is running now.
         self._live_steps: dict[str, tuple[str, float]] = {}
+        # The running run's finished steps, and the one line that sums them up.
+        self._live_done: list[ToolCardState] = []
+        self._live_line: Static | None = None
+        # Steps next to each other share one line: its steps, then the line.
+        self._step_group: tuple[list[ToolCardState], Static] | None = None
 
     def compose(self) -> ComposeResult:
         yield self._activity
@@ -191,9 +197,10 @@ class TranscriptView(VerticalScroll):
             pass
 
     def toggle_tools(self) -> None:
-        """Open or close every step's query, rows and raw record."""
+        """Swap each line of steps for the steps themselves, opened, and back."""
 
         self._steps_open = not self._steps_open
+        self.set_class(self._steps_open, "-steps-open")
         for card in self.query(ToolCard):
             card.expanded = self._steps_open
         self._maybe_follow()
@@ -219,7 +226,10 @@ class TranscriptView(VerticalScroll):
 
         self._activity.stop()
         self._live_steps.clear()
-        self.query(".-live").remove()
+        self._live_done.clear()
+        if self._live_line is not None:
+            self._live_line.remove()
+            self._live_line = None
 
     def step_started(self, call_id: str, label: str) -> None:
         self._live_steps[call_id] = (label, time.monotonic())
@@ -232,32 +242,39 @@ class TranscriptView(VerticalScroll):
             return
         if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool):
             duration_ms = max(0.0, time.monotonic() - step[1]) * 1000
-        self.mount(
-            Static(
-                step_line(
-                    step[0],
-                    state="done" if success else "failed",
-                    duration_ms=duration_ms,
-                ),
-                classes="tool-line -live",
-            ),
-            before=self._activity,
+        self._live_done.append(
+            ToolCardState(
+                run_id="",
+                call_id=call_id,
+                capability_id=None,
+                label=step[0],
+                state="done" if success else "failed",
+                duration_ms=round(duration_ms),
+            )
         )
+        line = steps_line(self._live_done)
+        if self._live_line is None:
+            self._live_line = Static(line, classes="tool-line -live")
+            self.mount(self._live_line, before=self._activity)
+        else:
+            self._live_line.update(line)
         self._maybe_follow()
 
     def copy_text(self) -> str:
         parts: list[str] = []
-        for block in self._blocks:
-            if block.kind == "tool" and block.tool_card is not None:
-                card = block.tool_card
+        for _, blocks in groupby(self._blocks, key=lambda block: block.kind == "tool"):
+            group = list(blocks)
+            cards = [block.tool_card for block in group if block.tool_card is not None]
+            if cards and not self._steps_open:
+                parts.append(steps_line(cards).plain)
+                continue
+            for card in cards:
                 parts.append(
                     step_line(card.label, state=card.state, outcome=card.outcome).plain
                 )
-                if self._steps_open and card.details is not None:
+                if card.details is not None:
                     parts.append(card.details.summary)
-                continue
-            if block.text:
-                parts.append(block.text)
+            parts.extend(block.text for block in group if block.text)
         return "\n\n".join(parts)
 
     def follow_latest(self) -> None:
@@ -267,6 +284,8 @@ class TranscriptView(VerticalScroll):
     async def _rebuild(self) -> None:
         blocks = list(self._blocks)
         self._drop_partials()
+        # Both lines go with the children below; the next step mounts them again.
+        self._step_group = self._live_line = None
         # Removal finishes later; remounting the same block IDs first raises DuplicateIds.
         await self.remove_children(
             [child for child in self.children if child is not self._activity]
@@ -282,10 +301,17 @@ class TranscriptView(VerticalScroll):
         if block.kind == "tool":
             if block.tool_card is None:
                 return
+            if self._step_group is None:
+                self._step_group = ([], Static(classes="tool-line steps-line"))
+                self._mount(self._step_group[1])
+            cards, line = self._step_group
+            cards.append(block.tool_card)
+            line.update(steps_line(cards))
             card = ToolCard(block.tool_card)
             card.expanded = self._steps_open or block.tool_card.expanded
             self._mount(card)
             return
+        self._step_group = None
         classes = "transcript-user" if block.kind == "user" else "transcript-assistant"
         if block.kind == "summary":
             self.mount(

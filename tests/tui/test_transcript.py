@@ -368,12 +368,10 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             )
             await app.on_observer_event(ObserverEvent(tool_completed))
             assert "Reading file" in str(activity.content)
-            # A finished step stays in the conversation as one line with its outcome.
+            # The run's finished steps share one line in the conversation.
             await pilot.pause()
-            assert "✓ Query data · 0.0s" in [
-                str(line.content)
-                for line in chat.query(".tool-line.-live").results(Static)
-            ]
+            (steps,) = chat.query(".tool-line.-live").results(Static)
+            assert str(steps.content).endswith("· Query data")
             await app.on_observer_event(
                 ObserverEvent(
                     AgentEvent(
@@ -393,10 +391,9 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             )
             assert "Waiting for model" in str(activity.content)
             await pilot.pause()
-            assert any(
-                str(line.content).startswith("✗ Read file")
-                for line in chat.query(".tool-line.-live").results(Static)
-            )
+            # A later step joins that line, which also says what failed.
+            (steps,) = chat.query(".tool-line.-live").results(Static)
+            assert str(steps.content).endswith("· 1 failed")
 
             run_completed = AgentEvent(
                 kind=AgentEventKind.RUN_COMPLETED,
@@ -705,6 +702,17 @@ async def test_ctrl_o_opens_and_closes_the_steps_without_exiting_chat():
                             details=ToolCardDetails(summary="Returned one record"),
                         ),
                     ),
+                    TranscriptBlock(
+                        "tool",
+                        "tool-two",
+                        tool_card=ToolCardState(
+                            run_id="run-one",
+                            call_id="call-two",
+                            capability_id="data.query",
+                            label="Query records",
+                            state="done",
+                        ),
+                    ),
                     TranscriptBlock("assistant", "assistant-one", "Done"),
                 )
             )
@@ -712,11 +720,11 @@ async def test_ctrl_o_opens_and_closes_the_steps_without_exiting_chat():
             composer.focus()
             await pilot.pause()
             cards = list(chat.query(ToolCard))
-            assert len(cards) == 1
-            # A step is always one line in the conversation; its details are closed.
-            assert "Query records" in str(
-                cards[0].query_one(".tool-line", Static).content
-            )
+            assert len(cards) == 2
+            # Steps that ran together are one line; the steps themselves are closed.
+            steps = chat.query_one(".steps-line", Static)
+            assert str(steps.content) == "✓ 2 steps · Query records ×2"
+            assert steps.region.height == 1
             detail = cards[0].query_one("#tool-detail-call-one", Static)
             assert detail.region.height == 0
 
@@ -727,6 +735,7 @@ async def test_ctrl_o_opens_and_closes_the_steps_without_exiting_chat():
             assert "Returned one record" in str(detail.content)
             assert detail.region.height > 0
             assert detail.styles.color.ansi == -1
+            assert steps.region.height == 0
 
             await pilot.press("ctrl+o")
             await pilot.pause()
@@ -892,9 +901,20 @@ async def test_the_same_command_notice_shows_each_time_it_is_asked_for(monkeypat
 
 
 def test_a_step_reads_as_one_line_and_signed_numbers_are_recognized():
-    from daita.tui.widgets.tool_card import NUMBER, step_line
+    from daita.tui.widgets.tool_card import NUMBER, step_line, steps_line
 
     line = step_line("Query Books", state="done", outcome="4 rows", duration_ms=120)
+
+    def ran(label: str, state: str = "done") -> ToolCardState:
+        return ToolCardState("run", "call", None, label, state=state, outcome="4 rows")
+
+    # One step reads as itself; several read as what ran, how often and what failed.
+    assert steps_line([ran("Query Books")]).plain == "✓ Query Books · 4 rows"
+    several = steps_line(
+        [ran("Search catalog"), ran("Query Books"), ran("Query Books", "failed")]
+    )
+    assert several.plain == "✓ 3 steps · Search catalog · Query Books ×2 · 1 failed"
+    assert steps_line([ran("Query Books", "failed")] * 2).plain.startswith("✗ 2 steps")
     assert line.plain == "✓ Query Books · 4 rows · 0.1s"
     assert NUMBER.fullmatch("-63,808") and NUMBER.fullmatch("+0.4%")
     assert not NUMBER.fullmatch("Europe")

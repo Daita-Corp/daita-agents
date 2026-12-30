@@ -82,9 +82,11 @@ upgraded home; it says the home is newer and leaves it unchanged.
   waits for your approval, and its cards name the conversation (`WorkCard.conversation_id`,
   also in `daita work show`). A job that failed now shows its notice in the chat at once;
   before, it appeared only after your next message.
-- **The terminal chat is quieter and shows more of the answer.** Each step the agent
-  takes is one line with what came back and how long it took, such as
-  `✓ Query sales · 4 rows · 0.1s`; Ctrl+O opens the queries and rows behind them. Tables
+- **The terminal chat is quieter and shows more of the answer.** The steps the agent
+  takes between two pieces of text are one line, such as
+  `✓ 10 steps · Search catalog ×2 · Describe catalog ×5 · Query sales ×3`; a single step
+  shows what came back and how long it took. Ctrl+O opens each step with its query and
+  rows. Tables
   in an answer are as wide as their content, with numbers right-aligned and gains and
   losses in green and red, and an answer is formatted while it is still being written.
   Under the answer one line offers `/save`, `/schedule` and `/learn` beside the time and
@@ -100,7 +102,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   as "Change 37 rows in invoices · Books", and sampled rows read as before and after:
   `id=1042   status: open → overdue`. The exact arguments are still below.
 - **An empty chat shows where the agent stands**: what needs you, what is running, what
-  finished, what runs next and which sources are connected.
+  finished and what runs next.
 - **The Work tab is one list grouped by state**, with what needs you first and the
   selected item's details beside it in a wide window. Before, four narrow columns cut
   titles short.

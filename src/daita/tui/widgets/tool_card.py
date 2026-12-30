@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Sequence
 
 from rich.text import Text
 from textual import events
@@ -40,6 +42,41 @@ def step_line(
             "dim",
         ),
     )
+
+
+def steps_line(cards: Sequence[ToolCardState]) -> Text:
+    """Steps that ran together on one line: one as itself, several as what ran."""
+
+    if len(cards) == 1:
+        card = cards[0]
+        return step_line(
+            card.label,
+            state=card.state,
+            outcome=card.outcome,
+            duration_ms=card.duration_ms,
+        )
+    states = {card.state for card in cards}
+    kinds = Counter(card.label for card in cards)
+    line = step_line(
+        " · ".join(
+            [
+                f"{len(cards)} steps",
+                *(
+                    label if count == 1 else f"{label} ×{count}"
+                    for label, count in kinds.items()
+                ),
+            ]
+        ),
+        state=(
+            states.pop()
+            if len(states) == 1
+            else "done" if "done" in states else "unknown"
+        ),
+    )
+    failed = sum(card.state == "failed" for card in cards)
+    if failed:
+        line.append(f" · {failed} failed", style="red")
+    return line
 
 
 class ToolCard(Vertical):

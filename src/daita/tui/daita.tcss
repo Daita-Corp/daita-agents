@@ -447,9 +447,19 @@ MarkdownTableContent > .-down {
     border-left: solid $border;
 }
 
-/* A step is one line; opened, its query and rows sit indented under it. */
+/* Steps that ran together are one line. Ctrl+O swaps that line for each step,
+   with its query and rows indented under it. */
 ToolCard {
     height: auto;
+    display: none;
+}
+
+#transcript.-steps-open ToolCard {
+    display: block;
+}
+
+#transcript.-steps-open .steps-line {
+    display: none;
 }
 
 .tool-line,

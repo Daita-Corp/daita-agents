@@ -687,21 +687,17 @@ async def test_a_review_card_opens_memory_not_routines(
 
 
 def test_home_leads_with_what_needs_the_person_and_is_empty_without_work():
-    from types import SimpleNamespace
-
     from daita.tui.widgets.command_center import home_text
 
-    assert not home_text(_board(), ())
+    assert not home_text(_board())
     home = home_text(
         _board(
             _card(WorkKind.JOB, "job-running", WorkColumn.RUNNING, started_at=NOW),
             _card(WorkKind.JOB, "job-blocked", WorkColumn.NEEDS_YOU, status="blocked"),
-        ),
-        (SimpleNamespace(display_name="Books", active=True),),
+        )
     ).plain
     assert home.startswith("Needs you")
-    assert home.index("Needs you") < home.index("Running") < home.index("Sources")
-    assert "Books" in home
+    assert home.index("Needs you") < home.index("Running")
 
 
 @pytest.mark.tui_driven
