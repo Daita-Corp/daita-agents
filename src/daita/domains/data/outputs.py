@@ -11,9 +11,9 @@ artifact store stays the owner of the bytes.
 from __future__ import annotations
 
 import asyncio
-from fnmatch import fnmatchcase
 from typing import cast
 
+from ..._filenames import filename_matches, filename_patterns
 from ...artifacts.models import ArtifactError, ArtifactRef
 from ...artifacts.renderers import (
     HTML_MEDIA_TYPE,
@@ -193,9 +193,15 @@ async def prepare_output_call(
                 {"media_type": ref.media_type},
             )
         return {**arguments, "_artifact_id": ref.artifact_id}
+    try:
+        filename_patterns(name)
+    except ValueError as error:
+        raise CapabilityInputError(
+            "artifact_missing", f"That name is too broad: {error}.", {"name": name}
+        ) from None
     newest: dict[str, ArtifactRef] = {}
     for ref in await artifacts.list_outputs(run):
-        if fnmatchcase(ref.filename, name):
+        if filename_matches(ref.filename, name):
             newest.setdefault(ref.filename, ref)
     selected = tuple(newest.values())
     return {

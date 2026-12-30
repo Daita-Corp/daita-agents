@@ -32,7 +32,12 @@ from ....domains.data.export_capabilities import (
     resolved_exact_export_sensitivity,
 )
 from ....domains.data.results import project_result_rows
-from ....domains.data.sql import CheckedRead, denied_relations, sqlite_identifier_key
+from ....domains.data.sql import (
+    CheckedRead,
+    denied_relations,
+    sqlite_declared_type_affinity,
+    sqlite_identifier_key,
+)
 from ....errors import DaitaError
 from ....run_modes import MAX_QUERY_STATEMENT_SECONDS
 from ....storage.sqlite_records import (
@@ -52,6 +57,9 @@ from .sqlite import SQLiteSourceError, close_source_descriptor
 
 _T = TypeVar("_T")
 _LOOKUP_SECONDS = 5.0
+# Short, because a query's join check describes its tables within its own budget.
+_TEXT_CHECK_SECONDS = 0.5
+_TEXT_CHECK_ROWS = 100_000
 _RELATIONS_SQL = """SELECT name, type FROM sqlite_schema
 WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
 ORDER BY name LIMIT 10000"""
@@ -375,7 +383,14 @@ def _table_columns(
 def _search(
     connection: sqlite3.Connection, words: tuple[str, ...], limit: int
 ) -> tuple[Mapping[str, object], ...]:
-    scored: list[tuple[tuple[int, int, int, str], Mapping[str, object]]] = []
+    scored: list[
+        tuple[
+            tuple[int, int, int, str],
+            dict[str, object],
+            str,
+            list[tuple[object, ...]],
+        ]
+    ] = []
     for table, kind in connection.execute(_RELATIONS_SQL).fetchall():
         folded = sqlite_identifier_key(table)
         columns = _table_columns(connection, table)
@@ -396,9 +411,19 @@ def _search(
                     "columns": column_summary(shown, len(columns)),
                     "row_estimate": None,
                 },
+                table,
+                columns[:SUMMARY_MAX_COLUMNS],
             )
         )
-    return tuple(hit for _, hit in sorted(scored, key=lambda item: item[0])[:limit])
+    best = sorted(scored, key=lambda item: item[0])[:limit]
+    # A hit's columns are often all a run reads before a write, so it is noted here too.
+    deadline = time.monotonic() + _TEXT_CHECK_SECONDS
+    for _, hit, table, columns in best if words else ():
+        if hit["kind"] == "table" and (
+            notes := _text_notes(connection, table, columns, deadline)
+        ):
+            hit["note"] = "; ".join(f"{name}: {note}" for name, note in notes.items())
+    return tuple(hit for _, hit, _, _ in best)
 
 
 def _describe(connection: sqlite3.Connection, name: str) -> Mapping[str, object] | None:
@@ -451,6 +476,11 @@ def _describe(connection: sqlite3.Connection, name: str) -> Mapping[str, object]
         (table,),
     ):
         keys.setdefault(row[0], (row[1], []))[1].append([row[2], row[3]])
+    shown = columns[:DESCRIBE_MAX_COLUMNS]
+    # Last, because it replaces the lookup's time limit with its own. A view is
+    # skipped: checking one would run its query over other tables.
+    deadline = time.monotonic() + _TEXT_CHECK_SECONDS
+    notes = _text_notes(connection, table, shown, deadline) if kind == "table" else {}
     return {
         "name": f"main.{sqlite_identifier_key(table)}",
         "kind": kind,
@@ -462,8 +492,9 @@ def _describe(connection: sqlite3.Connection, name: str) -> Mapping[str, object]
                 "name": row[0],
                 "type": row[1] or "UNKNOWN",
                 "nullable": not row[2] and not row[3],
+                **({"note": notes[row[0]]} if row[0] in notes else {}),
             }
-            for row in columns[:DESCRIBE_MAX_COLUMNS]
+            for row in shown
         ],
         "columns_truncated": len(columns) > DESCRIBE_MAX_COLUMNS,
         "primary_key": [row[0] for row in primary],
@@ -477,6 +508,55 @@ def _describe(connection: sqlite3.Connection, name: str) -> Mapping[str, object]
             for target, pairs in keys.values()
         ],
     }
+
+
+def _text_notes(
+    connection: sqlite3.Connection,
+    table: str,
+    columns: list[tuple[object, ...]],
+    deadline: float,
+) -> dict[object, str]:
+    """Say which number columns hold text, which SQLite allows and SUM misreads.
+
+    ``SUM`` counts '1,250' as 1 without an error, and the declared type hides it.
+    A check that fails or runs out of time says nothing.
+    """
+
+    numbers = [row[0] for row in columns if _is_number_type(str(row[1] or ""))]
+    if not numbers:
+        return {}
+    inner = ", ".join(f"{_quoted(str(name))} AS c{i}" for i, name in enumerate(numbers))
+    counts = ", ".join(
+        f"sum(typeof(c{i}) = 'text'), "
+        f"max(CASE WHEN typeof(c{i}) = 'text' THEN substr(c{i}, 1, 40) END)"
+        for i in range(len(numbers))
+    )
+    connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 500)
+    try:
+        rows, *found = connection.execute(
+            f"SELECT count(*), {counts} FROM "
+            f"(SELECT {inner} FROM main.{_quoted(table)} LIMIT {_TEXT_CHECK_ROWS})"
+        ).fetchone()
+    except sqlite3.Error:
+        return {}
+    total = f"{rows:,}" if rows < _TEXT_CHECK_ROWS else f"the first {rows:,}"
+    return {
+        name: f"{texts:,} of {total} rows hold text, such as {example!r}"
+        for name, texts, example in zip(numbers, found[::2], found[1::2], strict=True)
+        if texts
+    }
+
+
+def _is_number_type(declared: str) -> bool:
+    # SQLite calls DATE, BOOLEAN and any unknown type numeric too; text is normal there.
+    return sqlite_declared_type_affinity(declared) in {
+        "integer",
+        "real",
+    } or declared.strip().upper().startswith(("NUM", "DEC", "MONEY"))
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _regular_unaliased_path(value: str) -> _AdmittedSQLiteFile:

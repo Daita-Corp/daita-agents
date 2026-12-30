@@ -184,6 +184,18 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **The agent works out totals with a tool, not in its head.** Totals, averages,
   percentages and differences now come from SQL or Python, even for a few numbers.
   A model could read the right figures from an API and still add them up wrong.
+- **The agent notices messy values before it adds them up.** SQLite lets text such as
+  `1,250` sit in a number column, and a total counts it as 1 without an error. The agent
+  is now told which number columns hold text, and is asked to look at values it has not
+  seen before it totals, filters, joins or copies them. It looks for text in number
+  columns, one category spelled several ways and missing values, and says what it did.
+- **File search understands `*.{csv,json}`.** It took the braces literally and answered
+  that no files matched, so the agent could say a folder held no data files when it did.
+  This works for folders and for saved outputs.
+- **The agent designs a new table from the data you already have.** Ask for "a schema to
+  track my lab experiments" and it first searches your sources and the working folder,
+  uses the fields it finds and says where they came from, or that it found none. Before,
+  it made a general schema and did not look unless told to.
 - **Python can compute on a page `api_fetch` read without a source.** The tool told the
   model to pass the page to `python_execute`, but that always failed and closed the
   Python session. Code in a cell still cannot fetch a URL itself, so every new host

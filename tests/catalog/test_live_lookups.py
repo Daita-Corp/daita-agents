@@ -386,6 +386,9 @@ async def test_search_returns_compact_capped_hits(tmp_path: Path) -> None:
 
 async def test_selected_scope_limits_what_lookups_show(tmp_path: Path) -> None:
     database = _database(tmp_path / "shop.sqlite")
+    with sqlite3.connect(database) as connection:
+        connection.execute("INSERT INTO secrets VALUES (1, 'private,1')")
+        connection.execute("INSERT INTO orders VALUES (1, 'shared,1', 'open')")
     agent, _provider = await _agent(
         tmp_path,
         _search("orders secrets customers"),
@@ -412,7 +415,12 @@ async def test_selected_scope_limits_what_lookups_show(tmp_path: Path) -> None:
         )
         search, denied, listing, described = await _results(agent)
         assert set(_hits(search)) == {"main.orders"}
+        assert "private,1" not in canonical_json(_data(search))
+        assert "shared,1" in canonical_json(_data(search))
         assert denied.is_error
+        # A note on a column shows one of its values, so it follows the same scope.
+        assert "private,1" not in canonical_json(denied.output)
+        assert "shared,1" in canonical_json(_data(described))
         assert "secrets" not in canonical_json(_data(listing))
         assert [
             cast(Mapping[str, object], table)["name"]
