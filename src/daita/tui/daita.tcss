@@ -1076,20 +1076,18 @@ ModelSetupScreen #model-help {
 #artifacts-list-heading,
 #artifacts-overview,
 #artifacts-notice,
-#artifacts-error,
-#artifacts-help {
+#artifacts-error {
     height: auto;
 }
 
 #artifacts-summary,
-#artifacts-list-heading,
-#artifacts-help {
+#artifacts-list-heading {
     color: $text-muted;
 }
 
 #artifacts-list {
-    height: 7;
-    min-height: 3;
+    height: auto;
+    max-height: 7;
     padding: 0;
     border: none;
     scrollbar-gutter: stable;
@@ -1107,7 +1105,7 @@ ModelSetupScreen #model-help {
 #artifacts-detail-scroll {
     height: 1fr;
     min-height: 3;
-    padding: 1 0;
+    padding: 1 0 0 0;
     border-top: solid $border;
 }
 
@@ -1117,7 +1115,6 @@ ModelSetupScreen #model-help {
 
 #artifacts-overview {
     padding-top: 1;
-    text-style: bold;
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
@@ -1134,62 +1131,35 @@ ModelSetupScreen #model-help {
     color: $text-muted;
 }
 
+/* Plain until it has the keyboard: the default looks like a selected row. */
 #artifacts-details > CollapsibleTitle {
     padding: 0;
     color: $text-muted;
+    background: transparent;
+    text-style: none;
 }
 
-#artifacts-help {
-    padding-top: 1;
-}
-
-#artifacts-actions,
-#artifacts-navigation {
-    height: auto;
-}
-
-#artifacts-actions Button,
-#artifacts-navigation Button {
-    width: auto;
-    min-width: 8;
-    margin-right: 1;
-    color: $foreground;
-    border: solid $border;
-}
-
-#artifacts-actions Button:hover,
-#artifacts-actions Button:focus,
-#artifacts-navigation Button:hover,
-#artifacts-navigation Button:focus {
-    color: $foreground;
-    border: solid $primary;
+#artifacts-details > CollapsibleTitle:focus {
     text-style: bold reverse;
 }
 
-#artifacts-actions #artifacts-delete {
-    color: $error;
-    border: solid $error;
-    text-style: bold;
+/* Opened for one file, the screen is that file. */
+ArtifactsScreen.-file #artifacts-manager > .title,
+ArtifactsScreen.-file #artifacts-summary,
+ArtifactsScreen.-file #artifacts-list-heading,
+ArtifactsScreen.-file #artifacts-list {
+    display: none;
 }
 
-#artifacts-actions #artifacts-delete:hover,
-#artifacts-actions #artifacts-delete:focus {
-    color: $error;
-    border: solid $error;
-    text-style: bold reverse;
+ArtifactsScreen.-file #artifacts-manager {
+    width: 100%;
+    max-width: 120;
+    height: 100%;
+    max-height: 100%;
 }
 
-#artifacts-actions Button:disabled,
-#artifacts-navigation Button:disabled {
-    color: $text-muted;
-    border: solid $border;
-    text-style: dim;
-}
-
-#artifacts-actions #artifacts-delete:disabled {
-    color: $text-muted;
-    border: solid $border;
-    text-style: dim;
+ArtifactsScreen.-file #artifacts-overview {
+    padding-top: 0;
 }
 
 #artifacts-error {
@@ -1197,8 +1167,7 @@ ModelSetupScreen #model-help {
 }
 
 ArtifactsScreen.-compact #artifacts-list {
-    height: 2;
-    min-height: 2;
+    max-height: 2;
 }
 
 ArtifactsScreen.-compact #artifacts-detail-scroll {
@@ -1206,10 +1175,6 @@ ArtifactsScreen.-compact #artifacts-detail-scroll {
 }
 
 ArtifactsScreen.-compact #artifacts-overview {
-    padding-top: 0;
-}
-
-ArtifactsScreen.-compact #artifacts-help {
     padding-top: 0;
 }
 

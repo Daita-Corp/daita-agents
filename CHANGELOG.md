@@ -113,8 +113,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
   titles short.
 - **The Sources manager takes the whole window**, so the list of tables gets the room
   its buttons used to take.
-- **A file opened from the Artifacts tab shows its preview at once.** It opened the
-  whole list again and needed a second Enter.
+- **A file opened from the Artifacts tab fills the window.** It opened the list of
+  files again, needed a second Enter and left the file about eight lines. `/artifacts`
+  still lists every file: its list is now only as tall as its files, and one row of
+  keys, which you can also click, replaces two rows of buttons.
 - **Colour means one thing each.** One accent, cyan from your terminal's own palette,
   marks what is yours, selected or active; green and red mark outcomes; yellow is kept
   for what needs you. Notices are no longer yellow.

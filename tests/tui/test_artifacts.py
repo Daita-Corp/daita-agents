@@ -9,7 +9,7 @@ from io import StringIO
 import pytest
 from rich.color import ColorType
 from rich.console import Console, RenderableType
-from textual.widgets import Button, Collapsible, OptionList, Static
+from textual.widgets import Collapsible, Footer, OptionList, Static
 
 from daita import connect
 from daita.artifacts import ArtifactError, ArtifactPayload, ArtifactRef
@@ -247,14 +247,10 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
                 await pilot.press("i")
                 await pilot.pause()
                 assert details.collapsed
-                assert not manager.query_one("#artifacts-next", Button).display
+                assert not manager.check_action("next", ())
                 assert (
-                    manager.query_one("#artifacts-navigation").region.bottom
+                    manager.query_one(Footer).region.bottom
                     <= manager.query_one("#artifacts-manager").region.bottom
-                )
-                assert (
-                    manager.query_one("#artifacts-close", Button).region.right
-                    <= manager.query_one("#artifacts-navigation").region.right
                 )
                 await pilot.press("v")
                 await _wait_for_actions(manager)
@@ -292,7 +288,7 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
                 assert (
                     manager.query_one("#artifacts-list", OptionList).option_count == 0
                 )
-                assert manager.query_one("#artifacts-delete", Button).disabled
+                assert not manager.check_action("delete", ())
                 assert "Artifact deleted" in str(
                     manager.query_one("#artifacts-notice", Static).content
                 )
@@ -344,12 +340,12 @@ async def test_artifact_manager_browses_all_pages_and_returns_from_deleted_last_
             await _wait_for_actions(manager)
             await pilot.pause()
             assert manager.query_one("#artifacts-list", OptionList).option_count == 50
-            assert manager.query_one("#artifacts-previous", Button).disabled
+            assert not manager.check_action("previous", ())
             await pilot.press("right")
             await _wait_for_actions(manager)
             await pilot.pause()
             assert manager.query_one("#artifacts-list", OptionList).option_count == 1
-            assert manager.query_one("#artifacts-next", Button).disabled
+            assert not manager.check_action("next", ())
             await pilot.press("d")
             await pilot.pause()
             assert isinstance(app.screen, ConfirmScreen)
@@ -357,8 +353,8 @@ async def test_artifact_manager_browses_all_pages_and_returns_from_deleted_last_
             await _wait_for_actions(manager)
             await pilot.pause()
             assert manager.query_one("#artifacts-list", OptionList).option_count == 50
-            assert manager.query_one("#artifacts-previous", Button).disabled
-            assert manager.query_one("#artifacts-next", Button).disabled
+            assert not manager.check_action("previous", ())
+            assert not manager.check_action("next", ())
 
         finally:
             app.exit(0)
@@ -407,7 +403,7 @@ async def test_artifact_manager_shows_deletion_failures_and_reloads_inventory(
             assert manager.query_one("#artifacts-list", OptionList).option_count == len(
                 items
             )
-            assert not manager.query_one("#artifacts-close", Button).disabled
+            assert not manager.query_one("#artifacts-list", OptionList).disabled
 
         finally:
             app.exit(0)
@@ -450,7 +446,10 @@ async def test_artifact_manager_gives_previews_space_and_supports_keyboard_brows
     monkeypatch, size
 ):
     ref, _, _ = _surface_records()
-    content = b'{"kind":"data_profile","columns":[{"name":"warehouse_id","count":14},{"name":"city","count":12}]}'
+    # Enough columns that the preview has to scroll in the taller window too.
+    content = b'{"kind":"data_profile","columns":[%s]}' % b",".join(
+        b'{"name":"column_%d","count":14}' % index for index in range(12)
+    )
     items = tuple(
         replace(
             ref,
@@ -493,14 +492,9 @@ async def test_artifact_manager_gives_previews_space_and_supports_keyboard_brows
             await pilot.press("pagedown")
             await pilot.pause()
             assert scrolling.scroll_y > 0
-            delete = manager.query_one("#artifacts-delete", Button)
-            assert not delete.disabled
-            assert delete.styles.background.ansi == -1
-            assert delete.styles.color.ansi == 1
-            assert not manager.query_one("#artifacts-preview", Button).disabled
-            next_page = manager.query_one("#artifacts-next", Button)
-            assert next_page.disabled
-            assert next_page.styles.text_style.dim
+            assert manager.check_action("delete", ())
+            assert manager.check_action("preview", ())
+            assert not manager.check_action("next", ())
             await pilot.press("down", "enter")
             await _wait_for_actions(manager)
             await pilot.pause()
@@ -508,7 +502,7 @@ async def test_artifact_manager_gives_previews_space_and_supports_keyboard_brows
             assert manager.query_one("#artifacts-details", Collapsible).collapsed
             assert scrolling.scroll_y == 0
             assert (
-                manager.query_one("#artifacts-help").region.bottom
+                manager.query_one(Footer).region.bottom
                 <= manager.query_one("#artifacts-manager").region.bottom
             )
         finally:
@@ -546,9 +540,12 @@ async def test_a_file_opened_from_the_artifacts_tab_shows_its_preview(monkeypatc
             await app.push_screen(manager)
             await _wait_for_actions(manager)
             await pilot.pause()
-            assert manager.query_one("#artifacts-list", OptionList).highlighted == 1
             preview = manager.query_one("#artifacts-detail", Static)
             assert preview.render_line(1).text.startswith('  "kind":')
+            # The screen is that file: no list to choose from, and Enter has no use.
+            assert not manager.query_one("#artifacts-list", OptionList).display
+            assert not manager.check_action("preview", ())
+            assert manager.query_one("#artifacts-detail-scroll").region.height > 17
         finally:
             app.exit(0)
 
