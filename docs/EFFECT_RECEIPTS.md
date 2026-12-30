@@ -46,10 +46,10 @@ the agent is told that nothing changed and it may make the write again under the
 ordinary rules. The answer is used only from the same running server, so a restart
 or a failover leaves the outcome uncertain.
 
-**Everything else stays uncertain:** MySQL and MariaDB, MCP actions, a PostgreSQL
-server that cannot be reached, and a write cut off by a crash. A started receipt
-left by interruption is recovered as uncertain when the agent reopens, and this
-evidence survives conversation clearing.
+**Everything else stays uncertain:** MySQL and MariaDB, MCP actions, a SQLite commit
+that fails and cannot be rolled back, a PostgreSQL server that cannot be reached, and
+a write cut off by a crash. A started receipt left by interruption is recovered as
+uncertain when the agent reopens, and this evidence survives conversation clearing.
 
 **It holds back only its own target,** the same table or the same MCP action. Other
 work goes on: jobs are not held and routines are not paused, though the routine

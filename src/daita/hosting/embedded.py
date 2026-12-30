@@ -167,6 +167,7 @@ from ..domains.data.scratchpad import (
     job_area,
     routine_area,
 )
+from ..domains.data.sql import WriteFacts
 from ..domains.mcp import (
     MCP_DOMAIN_OWNER_ID,
     MCPActivatedBinding,
@@ -439,6 +440,7 @@ from .sources import (
     SourceEditResult,
     _build_source_permissions_preview,
     _inspect_source_permissions,
+    _keep_permission_with_schema,
     _resolve_source_selector,
     _source_edit_read_scope,
 )
@@ -1576,6 +1578,9 @@ class EmbeddedAgent:
         def request_refresh(source_id: str, names: tuple[str, ...]) -> None:
             embedded.keeper.miss(source_id)
 
+        async def schema_changed(source_id: str, facts: WriteFacts) -> None:
+            await embedded._after_schema_change(source_id, facts)
+
         async def connect_attach(source: ResourceSource) -> SourceRegistration:
             return await embedded.attach(source)
 
@@ -1696,6 +1701,9 @@ class EmbeddedAgent:
                 for item in registry.types()
                 if SourceOperation.RELATIONAL_WRITE in item.operations
                 and item.dialect is not None
+            ),
+            table_creators=tuple(
+                item.label for item in registry.types() if item.creates_tables
             ),
         )
         if hosted != (session_folders.current.workspace is None):
@@ -1830,6 +1838,7 @@ class EmbeddedAgent:
             fetch_available=api_fetch is not None,
             approved_hosts=None if api_fetch is None else api_fetch.approved_hosts,
             write_backends=source_backends[SourceOperation.RELATIONAL_WRITE],
+            schema_changed=schema_changed,
             scratchpad=scratchpad,
             artifacts=artifact_store if artifact_store.available else None,
         )
@@ -5400,6 +5409,19 @@ class EmbeddedAgent:
                 agent_id=agent_id, source_id=source_id, table=table
             ),
         )
+
+    async def _after_schema_change(self, source_id: str, facts: WriteFacts) -> None:
+        """Fit one table's write permission to an approved, committed change."""
+
+        async with self._source_commit_lock:
+            await _keep_permission_with_schema(
+                self._store,
+                self._inspect_write_table,
+                self.identity.id,
+                source_id,
+                facts,
+            )
+        await self._keeper.check(source_id, wait=2.0)
 
     async def relational_write_readiness(
         self, source_id: str, table: str

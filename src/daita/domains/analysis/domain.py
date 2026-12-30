@@ -217,6 +217,9 @@ class AnalysisCapabilityDomain:
         }
         properties["inputs"] = {
             "type": "object",
+            "description": "Earlier results or outputs, by a name you choose. Code "
+            "reads one with inputs.get('name'), which returns a tool_result as its "
+            "parsed {kind, data}, or opens the file at inputs.path('name').",
             "maxProperties": 16,
             "additionalProperties": {
                 "type": "object",
@@ -1458,15 +1461,11 @@ class AnalysisCapabilityDomain:
                         ),
                     )
                 )[0]
-                if evidence.capability.access_mode is not AccessMode.READ and not (
-                    evidence.capability.access_mode is AccessMode.NONE
-                    and evidence.capability.id
-                    in self._evidence_owner.programmatic_read_capability_ids
-                ):
-                    raise ValueError("Analysis inputs require read result evidence")
                 assert evidence.block.sensitivity is not None
-                state.admitted_calls[evidence.call.id] = evidence.call
+                # Admit only after the runtime accepts it: every later cell rechecks
+                # admitted calls, so a refused one would fail them all.
                 await state.authorities[call.id](evidence.call, state.sensitivity)
+                state.admitted_calls[evidence.call.id] = evidence.call
                 state.sensitivity = max(
                     state.sensitivity,
                     evidence.block.sensitivity,

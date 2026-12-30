@@ -2429,9 +2429,8 @@ def _system_prompt(
         "Correct arguments/references using returned schemas/current choices within "
         "limits. Missing permission requires foreground admission; "
         "search cannot expand scope. Stale reads/previews require fresh admitted evidence. "
-        "Report denied, failed or uncertain effects. Never retry a denied one. "
-        "Make a failed or uncertain one again only after finding out that it did "
-        "not happen. At budget pressure report completed "
+        "Report denied, failed or uncertain effects. Never retry a denied one; "
+        "repeat another only if it did not happen. At budget pressure report completed "
         "evidence and unfinished work.",
         "Do not invent rows, columns, relationships, or query results.",
         (
@@ -2441,8 +2440,9 @@ def _system_prompt(
             "out."
         ),
         (
-            "Check categorical values with a quick DISTINCT query when they matter. "
-            "Never silently substitute a mapping."
+            "Before you total, filter, join or copy unseen values, query once for "
+            "text in number columns, variant spellings and gaps. Handle clear cases "
+            "and say so; never map silently."
         ),
     ]
     if explicit_learning:
@@ -2589,6 +2589,14 @@ def _tool_guidance(
         re.search(r"\btools\.(?:call|batch)\b", query) is not None
     )
     capture_requested = re.search(r"\btools\.capture\b", query) is not None
+    if "analysis.execute" in candidates:
+        instructions.append(
+            "Every total, average, percentage or difference you report comes from a tool, "
+            "never from your head, even for a few numbers. Aggregate stored rows with "
+            "data_query, which refuses typed-in values; for other numbers, load "
+            "python_execute with toolbox_load, then give it the call's result_ref in "
+            "inputs or write the numbers in the code."
+        )
     if "analysis.execute" in candidates and (
         programmatic_reads_requested or (capture_requested and arrow_export_candidate)
     ):
@@ -2698,6 +2706,14 @@ def _tool_guidance(
         and RELATIONAL_WRITE_CAPABILITY_ID not in capability_ids
         else []
     )
+    if RELATIONAL_WRITE_CAPABILITY_ID in candidates:
+        # Its own rule, not tool text: a run picks its lookups before that loads.
+        instructions.append(
+            "A new table should fit the person's own data. Unless they gave its "
+            "columns, search every source and the Working folder's files for related "
+            "data before the first CREATE TABLE. Build the columns from what you find, "
+            "and say what you used or that you found none."
+        )
     if discoverable_native:
         instructions.append(
             "Native write tool discoverable in this run: "

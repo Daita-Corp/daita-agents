@@ -82,6 +82,8 @@ from .source_files import (
 from .sql import (
     MAX_SQL_CHARACTERS,
     MAX_SQL_PARAMETERS,
+    SCHEMA_OPERATIONS,
+    WRITE_OPERATIONS,
     CheckedRead,
     WritePreview,
     checked_reads,
@@ -210,14 +212,14 @@ RELATIONAL_WRITE_RECEIPT_POLICY = EffectReceiptPolicy(
             "source_id": {"type": "string", "maxLength": 256},
             "resource_id": {"type": "string", "maxLength": 256},
             "table": {"type": "string", "maxLength": 1024},
-            "operation": {"type": "string", "enum": ["insert", "update", "delete"]},
+            "operation": {"type": "string", "enum": list(WRITE_OPERATIONS)},
             "intent_sha256": {"type": "string", "pattern": r"^sha256:[0-9a-f]{64}$"},
             "preview_fingerprint": {
                 "type": "string",
                 "pattern": r"^sha256:[0-9a-f]{64}$",
             },
             "target_set_sha256": {"type": ["string", "null"], "maxLength": 71},
-            "expected_affected_rows": {"type": "integer", "minimum": 1},
+            "expected_affected_rows": {"type": "integer", "minimum": 0},
             "affected_rows": {"type": ["integer", "null"], "minimum": 0},
             "normalized_error_code": {"type": ["string", "null"], "maxLength": 128},
         },
@@ -1624,7 +1626,7 @@ class RelationalWriteExecutor(_RelationalWriteRouting):
 
     async def preflight(self, request: ToolExecution) -> FrozenJsonObject:
         preview = await self._preview(request)
-        if preview.affected_rows == 0:
+        if preview.affected_rows == 0 and preview.operation not in SCHEMA_OPERATIONS:
             raise CapabilityInputError(
                 "write_target_not_found",
                 "The statement does not currently change any rows.",
@@ -2164,16 +2166,30 @@ def _query_output_schema() -> dict[str, object]:
 
 
 def relational_write_capability_declarations(
-    dialects: Sequence[SqlDialect] = (),
+    dialects: Sequence[SqlDialect] = (), table_creators: Sequence[str] = ()
 ) -> CapabilityDeclarations:
-    """The write tool; ``dialects`` are the writable types', for binding hints."""
+    """The write tool; ``dialects`` are the writable types', for binding hints.
+
+    ``table_creators`` are the labels of the types that also take schema statements.
+    """
 
     hints = "; ".join(item.parameter_hint for item in dialects if item.parameter_hint)
+    sql: dict[str, object] = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_SQL_CHARACTERS,
+    }
+    if table_creators:
+        sql["description"] = (
+            f"On a {' or '.join(table_creators)} source also one CREATE TABLE, ALTER "
+            "TABLE ... ADD COLUMN, CREATE INDEX or DROP TABLE. A new table needs no "
+            "permission first: once its card is approved, you can write its rows."
+        )
     input_schema: dict[str, object] = {
         "type": "object",
         "properties": {
             "source_id": {"type": "string", "pattern": SOURCE_ID_PATTERN},
-            "sql": {"type": "string", "minLength": 1, "maxLength": MAX_SQL_CHARACTERS},
+            "sql": sql,
             "parameters": {
                 "type": "array",
                 # No maxItems: a model may refuse the bound itself, and the source's
@@ -2192,7 +2208,7 @@ def relational_write_capability_declarations(
     preview_properties: dict[str, object] = {
         "source_id": {"type": "string"},
         "table": {"type": "string"},
-        "operation": {"type": "string", "enum": ["insert", "update", "delete"]},
+        "operation": {"type": "string", "enum": list(WRITE_OPERATIONS)},
         "sql": {"type": "string"},
         "columns_changed": {"type": "array", "items": {"type": "string"}},
         "affected_rows": count,
@@ -2215,17 +2231,18 @@ def relational_write_capability_declarations(
         "outcome": {"type": "string", "enum": ["committed"]},
         "source_id": {"type": "string"},
         "table": {"type": "string"},
-        "operation": {"type": "string", "enum": ["insert", "update", "delete"]},
+        "operation": {"type": "string", "enum": list(WRITE_OPERATIONS)},
         "sql": {"type": "string"},
         "preview_fingerprint": {"type": "string"},
         "intent_sha256": {"type": "string"},
         "target_set_sha256": {"type": "string"},
-        "affected_rows": {"type": "integer", "minimum": 1},
+        "affected_rows": count,
         "inserted_rows": count,
         "updated_rows": count,
         "deleted_rows": count,
         "skipped_rows": count,
         "committed_at": {"type": "string"},
+        "note": {"type": "string"},
         "trust_classification": {"type": "string"},
     }
     preview = Capability(
@@ -2256,7 +2273,7 @@ def relational_write_capability_declarations(
         output_schema={
             "type": "object",
             "properties": write_properties,
-            "required": list(write_properties),
+            "required": [item for item in write_properties if item != "note"],
             "additionalProperties": False,
         },
         executor_id=RELATIONAL_WRITE_EXECUTOR_ID,
@@ -2287,7 +2304,11 @@ def relational_write_capability_declarations(
                     toolbox_id=ToolboxId.SOURCES,
                     load_mode=ToolLoadMode.ON_DEMAND,
                     text_trust=ToolTextTrust.CODE,
-                    summary="Insert, update or delete rows with one approved SQL statement.",
+                    summary=(
+                        "Insert, update or delete rows"
+                        + (", or create a table," if table_creators else "")
+                        + " with one approved SQL statement."
+                    ),
                     when_to_use=(
                         "Call once to write; the approval card shows the rows. Use "
                         "mode=preview only to look first."
@@ -2306,6 +2327,7 @@ def relational_write_capability_declarations(
                         "batch",
                         "save",
                         "approval",
+                        *(("create", "drop", "index") if table_creators else ()),
                     ),
                 ),
             ),
@@ -2319,8 +2341,9 @@ def relational_write_declarations(
     source_adapter_id: SourceAdapterLookup,
     *,
     dialects: Sequence[SqlDialect] = (),
+    table_creators: Sequence[str] = (),
 ) -> DataQueryDeclarations:
-    declarations = relational_write_capability_declarations(dialects)
+    declarations = relational_write_capability_declarations(dialects, table_creators)
     return DataQueryDeclarations(
         declarations.capabilities,
         (

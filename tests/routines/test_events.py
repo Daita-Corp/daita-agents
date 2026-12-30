@@ -204,7 +204,12 @@ class _Shop:
     async def check(self, routine_id: str) -> ScheduledRoutine:
         """Go to the next check, and wait until it and any run it starts end."""
 
-        before = (await self.look(routine_id)).routine
+        async def idle() -> ScheduledRoutine | None:
+            routine = (await self.look(routine_id)).routine
+            return routine if routine.active_occurrence_id is None else None
+
+        # A run still going would end at the new time and move the check past it.
+        before: ScheduledRoutine = await bounded(idle, timeout=30)
         assert before.next_due_at is not None and before.check is not None
         self.clock.now = max(self.clock.now, before.next_due_at)
         moment = self.clock.now
@@ -852,14 +857,17 @@ async def test_finished_work_starts_a_run_but_never_its_own(shop: _Shop) -> None
     with pytest.raises(RoutineError):
         await shop.save({**finished, "arguments": {"routine_id": "routine-none"}})
 
+    # any_work comes due at the same moments, so only one_routine's runs count.
+    def runs() -> list[dict[str, Any]]:
+        return [run for run in shop.model.told if run["routine_id"] == one_routine]
+
     await finish(other)
-    started = len(shop.model.told)
     await shop.check(one_routine)
-    assert len(shop.model.told) == started
+    assert runs() == []
     await finish(report)
-    started = len(shop.model.told)
     await shop.check(one_routine)
-    (event,) = shop.model.told[started]["events"]
+    (run,) = runs()
+    (event,) = run["events"]
     assert event["item"]["title"] == "Report"
 
     # The routine that watches all work sees both, once, and not the results of

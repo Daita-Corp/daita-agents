@@ -29,7 +29,7 @@ from ..distribution.models import (
     validate_outcome_artifact_references,
 )
 from ..distribution.owner import construct_logical_delivery, conversation_inbox_plan
-from ..grants import allowing
+from ..grants import allowing, without_table
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import MessageRole, ModelSensitivity, ToolResultBlock
 from ..llm.pricing import (
@@ -805,6 +805,21 @@ def allow_routine_write(
     routine = replace(loaded[0], grants=allowing(loaded[0].grants, grant_facts))
     _replace_routine_row(connection, loaded[1], routine)
     return True
+
+
+def end_table_grants(
+    connection: SQLConnection, agent_id: str, source_id: str, resource_id: str
+) -> None:
+    """Drop every routine's grant for one table; revisions stay, as when adding."""
+
+    for (routine_id,) in connection.execute(
+        "SELECT routine_id FROM scheduled_routines WHERE agent_id = ?", (agent_id,)
+    ).fetchall():
+        loaded = _load_routine_row(connection, agent_id, routine_id)
+        assert loaded is not None
+        left = without_table(loaded[0].grants, source_id, resource_id)
+        if left != loaded[0].grants:
+            _replace_routine_row(connection, loaded[1], replace(loaded[0], grants=left))
 
 
 def transition_routine(

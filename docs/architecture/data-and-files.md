@@ -54,7 +54,10 @@ column types, enum values, keys, comments, a partitioned table as one table with
 child count, and row estimates. A schema or folder name lists what it holds, capped
 at 100. A cached description answers only when the source cannot be reached, and says
 so; a table the live source no longer has is unknown even if the catalog remembers
-it. The query `*` lists every name in scope, up to 200, without columns: backends take
+it. SQLite lets text sit in a number column, so a live SQLite description adds a `note`
+to each such column, and a search hit to its table, with the count and one value. Each
+lookup checks the first 100,000 rows per table for at most half a second in all; a view,
+or a check that fails or runs out of time, gets no note. The query `*` lists every name in scope, up to 200, without columns: backends take
 `search_names` with no words as "all of them". A search asks the source for one hit more
 than its limit, so `truncated` is true whenever something was left out. A failing catalog leaves both tools answering from the source.
 
@@ -271,6 +274,8 @@ Each type owns its settings, and shared code reads them without naming a type:
 - `local_files`: the type reads the computer's files. A registry built with
   `local_files=False` (hosted compositions) skips such types, built-in or passed
   in `AgentConfig.source_types`, so their stored sources stay unavailable.
+- `creates_tables`: the write backend also takes schema statements, so `data_write` is
+  offered on a fully readable source before any table has a write scope.
 
 A stored source whose type is not registered stays listed
 but unavailable: it gets no tools or source capacity, and refresh or edit fails.
@@ -505,8 +510,8 @@ PostgreSQL metadata shows only what the source's role can read. `pg_class` and
 the shared `READABLE_*` SQL in `sources/types/postgresql/postgresql.py`. A name the role cannot use only
 misleads the model; the role remains the boundary either way.
 
-Data capabilities are reads except for `data_write`, backed by PostgreSQL and MySQL: one
-`INSERT`, `UPDATE` or `DELETE` on one table with a write scope. Four rules hold for every
+Data capabilities are reads except for `data_write`, backed by PostgreSQL, MySQL and
+SQLite: one `INSERT`, `UPDATE` or `DELETE` on one table with a write scope. Four rules hold for every
 source type: run what was checked, ask the source, verify the effect, and refuse by
 principle. The refusals are the fixed list in `docs/RELATIONAL_WRITES.md`; when a
 statement misbehaves, ask which rule failed instead of adding a refusal.
@@ -590,9 +595,42 @@ record to ask. Persisted names
 stay as they are: the admission shape `preview_bound_postgresql_write` and the
 remediation `attach_active_postgresql_source` are stored values, not engine
 claims.
+
+SQLite's backend (`sources/types/sqlite/sqlite_write.py`, language in
+`sqlite_write_sql.py`) keeps the four rules without a derived `SELECT`. Preview runs the
+exact statement under `BEGIN IMMEDIATE` and rolls back; apply runs it again, compares
+the fingerprint and commits. Temporary triggers log each target row before and after,
+and the `RETURNING` Daita adds says which of them the statement touched itself. An
+authorizer that denies by default admits the described operation, table and `SET`
+columns, records triggers and cascades, and refuses the rest. Verification is always
+`rows`. A refused `COMMIT` that then rolls back is `not_applied`; otherwise it is
+uncertain. POSIX drops all of a process's locks on a file when any descriptor to it
+closes, so a write holds `SOURCE_FILE_LOCKS` for its transaction and a read takes it to
+close its own descriptor (`close_source_descriptor`): never `os.close` a source file
+directly.
+
+It also takes the `SCHEMA_OPERATIONS` (`domains/data/sql/contracts.py`): `create_table`,
+`add_column`, `create_index` and `drop_table`. They run and are fingerprinted the same
+way without the row log, as the original text because the parser respells types, under an
+authorizer that admits that change to that table plus SQLite's own `sqlite_*` steps.
+`grant_facts` is always `None` for them, so no grant skips the card. `create_table` has
+no scope to check: the card is the permission, so a name already in the file is refused
+inside the transaction. Creating or dropping a table first ends the name's write scope
+and its `TableWriteGrant`s in conversations and routines, in one state transaction
+(`end_table_writes`) between the statement and its `COMMIT`: an interruption loses a
+permission rather than leaving one behind. That transaction is `BEGIN EXCLUSIVE`, so no
+reader can hold up the `COMMIT`. After the commit, `DataCapabilityDomain` calls the
+host's `schema_changed`, which fits the table's stored scope to the change
+(`_keep_permission_with_schema` in `hosting/sources.py`) and refreshes the catalog. A
+failure there is reported in the output's `note`, never as a failed write.
+
+The permission recheck before every write is shared (`sources/write_permission.py`).
+So are the preview fingerprint an approval is bound to and the outcome a receipt
+keeps (`sources/write_evidence.py`); an adapter only decides what a statement touched
+and whether it committed.
 A native write in a routine's sub-run is refused at once (`approval_unavailable`).
 A job, its sub-runs and a routine's run ask, as a chat does. Full request
-sensitivity must fit the source's classification. DDL, `TRUNCATE`, `COPY`, `MERGE`,
+sensitivity must fit the source's classification. Other DDL, `TRUNCATE`, `COPY`, `MERGE`,
 a statement's own `RETURNING`, chunking, automatic retry and replay are not supported.
 
 ## HTTP API sources
@@ -660,9 +698,11 @@ run) lets later calls to that host, such as further pages, through without one.
 only for `CHANGE_INFRASTRUCTURE` and `START_JOB` (`job_start`), and every other
 effect stays on demand. The
 data domain admits the route only in runs a person started, wherever the HTTP
-source type is registered. Nothing is attached or saved; a long response is
-computed on with `python_execute` through the call's `result_ref`. An HTTP 401
-or 403 points the model at `source_connect`.
+source type is registered. Nothing is attached or saved. A response can be
+computed on with `python_execute`, which takes the call's `result_ref` as an input
+(`analysis_input_capability_ids`). Code in a cell cannot call this route, so a new
+host is never reached without its card. An HTTP 401 or 403 points the model at
+`source_connect`.
 
 Every type declares one `SourceConnectForm` on its `SourceType.connect`
 (`sources/registry.py`), and every surface connects, tests and edits through

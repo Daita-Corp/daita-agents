@@ -176,6 +176,39 @@ upgraded home; it says the home is newer and leaves it unchanged.
   That folder holds Daita's own state, such as `state.db`. Connecting one is now
   refused, as a folder source already was. A source connected this way before stays
   listed, and its next refresh fails with the same reason; detach it.
+- **The agent can write to SQLite tables you allow.** It inserts, updates, upserts and
+  deletes rows through the same approval card, "always allow", routine permission and
+  receipt as PostgreSQL and MySQL. Enable each table in `/source permissions`; nothing
+  is writable until you do. Before showing the card Daita runs the statement and rolls
+  it back, so the card shows the exact rows. See
+  [Relational writes](docs/RELATIONAL_WRITES.md#sqlite).
+- **The agent can create tables in a SQLite file.** Ask for "a table to track the papers
+  I read". One card shows the `CREATE TABLE`, and approving it also lets the agent write
+  that table's rows, so there is no trip to `/source permissions`. It can also add a
+  column, create an index and drop a table you allow it to write; a drop's card says how
+  many rows are lost, and dropping a table ends every permission to write it. These four
+  always ask, even where you pressed "always allow". Renames, views and triggers are
+  still refused. See
+  [Create and change tables](docs/RELATIONAL_WRITES.md#create-and-change-tables).
+- **The agent works out totals with a tool, not in its head.** Totals, averages,
+  percentages and differences now come from SQL or Python, even for a few numbers.
+  A model could read the right figures from an API and still add them up wrong.
+- **The agent notices messy values before it adds them up.** SQLite lets text such as
+  `1,250` sit in a number column, and a total counts it as 1 without an error. The agent
+  is now told which number columns hold text, and is asked to look at values it has not
+  seen before it totals, filters, joins or copies them. It looks for text in number
+  columns, one category spelled several ways and missing values, and says what it did.
+- **File search understands `*.{csv,json}`.** It took the braces literally and answered
+  that no files matched, so the agent could say a folder held no data files when it did.
+  This works for folders and for saved outputs.
+- **The agent designs a new table from the data you already have.** Ask for "a schema to
+  track my lab experiments" and it first searches your sources and the working folder,
+  uses the fields it finds and says where they came from, or that it found none. Before,
+  it made a general schema and did not look unless told to.
+- **Python can compute on a page `api_fetch` read without a source.** The tool told the
+  model to pass the page to `python_execute`, but that always failed and closed the
+  Python session. Code in a cell still cannot fetch a URL itself, so every new host
+  keeps its approval card.
 
 ## 1.3.11 (2026-12-21)
 

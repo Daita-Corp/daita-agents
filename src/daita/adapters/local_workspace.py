@@ -24,6 +24,7 @@ from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import Literal, TypeVar, cast
 
+from .._filenames import filename_matches, filename_patterns
 from .._json import FrozenJsonObject, canonical_json
 from ..workspace import (
     LocalFileAccess,
@@ -827,6 +828,13 @@ class LocalWorkspaceBackend:
                 "glob='*.csv'; file_search searches subdirectories automatically. "
                 "Use path or paths to choose the starting location.",
             )
+        if glob is not None:
+            try:
+                filename_patterns(glob)
+            except ValueError as error:
+                raise LocalWorkspaceError(
+                    "search_invalid", f"File search glob is too broad: {error}."
+                ) from None
         query = _search_query(query, mode=mode, glob=glob)
         resolved, initial_coverage = self._resolve_search_roots(raw_paths)
         duplicated: list[tuple[int, int, _ResolvedLocation]] = []
@@ -2737,7 +2745,7 @@ def _scan_directory(
             continue
         if not stat.S_ISREG(before.st_mode):
             continue
-        if state.glob is not None and not fnmatch.fnmatchcase(name, state.glob):
+        if state.glob is not None and not filename_matches(name, state.glob):
             continue
         if state.structured_only and structured_file_format(name) is None:
             continue

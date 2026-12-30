@@ -570,6 +570,9 @@ class SourceType:
     # Reads the local computer's files; a host without local file authority
     # (hosted mode) does not register it.
     local_files: bool = False
+    # Its write backend also creates tables, so writing is offered before any table
+    # has write permission.
+    creates_tables: bool = False
 
     def __post_init__(self) -> None:
         for text, name in ((self.adapter_id, "adapter_id"), (self.label, "label")):
@@ -622,6 +625,10 @@ class SourceType:
             raise TypeError("source type requires must be SourceRequirements")
         if type(self.local_files) is not bool:
             raise TypeError("source type local_files must be bool")
+        if type(self.creates_tables) is not bool:
+            raise TypeError("source type creates_tables must be bool")
+        if self.creates_tables and SourceOperation.RELATIONAL_WRITE not in operations:
+            raise ValueError("a source type that creates tables needs RELATIONAL_WRITE")
 
     def driver(self, module: str) -> ModuleType:
         """Import one declared driver; a missing one says how to install it."""

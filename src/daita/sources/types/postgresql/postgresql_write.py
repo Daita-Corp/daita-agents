@@ -14,14 +14,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
-from hashlib import sha256
 from typing import Any, cast
 from uuid import UUID
 
-from ...._json import FrozenJsonObject, FrozenJsonValue, canonical_json, thaw_json
+from ...._json import FrozenJsonValue, canonical_json, thaw_json
 from ....capabilities import (
-    EffectEvidenceBasis,
-    EffectObservation,
     EffectOutcome,
     ToolExecution,
 )
@@ -31,19 +28,26 @@ from ....domains.data.sql import (
     SqlValidationIssue,
     WriteFacts,
     WritePreview,
-    denied_relations,
     shown_row_key,
-    write_permission_issue,
 )
 from ....security import SecretProvider, default_secret_provider
 from ....storage.sqlite_records import (
     RelationalWriteScope,
     SourcePermissionStateError,
-    relational_write_authorization_fingerprint,
 )
-from ...errors import RelationalWriteCancelled, RelationalWriteError
+from ...errors import RelationalWriteError
 from ...models import SourceRegistration
 from ...protocols import SourcePermissionStore
+from ...write_evidence import (
+    before_dispatch,
+    bound_fingerprint,
+    conclude_write,
+    intent_sha256,
+    json_sha256,
+    row_digest,
+    sum_text,
+)
+from ...write_permission import current_write_scope, writable_source
 from ...write_readiness import (
     RelationalWriteReadiness,
     unwritable_source_readiness,
@@ -306,7 +310,7 @@ class _LiveTable:
 
     @property
     def structure_sha256(self) -> str:
-        return _sha256_json(
+        return json_sha256(
             {
                 "facts": dict(self.facts),
                 "columns": self.columns,
@@ -386,63 +390,18 @@ class PostgreSQLWriteBackend:
         )
 
     async def _registration(self, agent_id: str, source_id: str) -> SourceRegistration:
-        registration = await self._sources.load_source(agent_id, source_id)
-        if (
-            registration is None
-            or registration.agent_id != agent_id
-            or registration.id != source_id
-            or not registration.active
-            or registration.adapter_id != "postgresql"
-        ):
-            raise RelationalWriteError(
-                "write_source_not_available",
-                "The selected source is not an active PostgreSQL source owned by "
-                "this agent.",
-            )
-        return registration
+        return await writable_source(
+            self._sources,
+            agent_id,
+            source_id,
+            adapter_id="postgresql",
+            label="PostgreSQL",
+        )
 
     async def _current_scope(
         self, registration: SourceRegistration, facts: WriteFacts
     ) -> RelationalWriteScope:
-        """Recheck stored permission: it can change while a write waits."""
-
-        try:
-            scopes = await self._sources.list_relational_write_scopes(
-                registration.agent_id, registration.id
-            )
-            read_scope = await self._sources.load_source_read_scope(
-                registration.agent_id, registration.id
-            )
-        except SourcePermissionStateError:
-            raise RelationalWriteError(
-                "source_permission_state_invalid",
-                "Stored source permission state is missing or invalid.",
-            ) from None
-        scope = next(
-            (item for item in scopes if item.resource_id == facts.resource_id), None
-        )
-        denied = denied_relations(facts, read_scope)  # type: ignore[arg-type]
-        if scope is None or denied is None or denied:
-            raise RelationalWriteError(
-                "resource_write_not_allowed",
-                f"{facts.table} no longer has the permission this write needs.",
-            )
-        if (
-            scope.authorization_fingerprint
-            != relational_write_authorization_fingerprint(
-                source=registration, scope=scope
-            )
-        ):
-            raise RelationalWriteError(
-                "source_permission_state_invalid",
-                "Stored source permission state is missing or invalid.",
-            )
-        if write_permission_issue(scope, facts) is not None:
-            raise RelationalWriteError(
-                "resource_write_not_allowed",
-                f"{facts.table} no longer has the permission this write needs.",
-            )
-        return scope
+        return await current_write_scope(self._sources, registration, facts)
 
     async def _prepare_transaction(
         self,
@@ -884,7 +843,7 @@ class PostgreSQLWriteBackend:
                     version,
                     action,
                     first,
-                    values + _row_digest(bound),
+                    values + row_digest(bound),
                 )
                 continue
             action = str(_record_value(record, "__daita_action"))
@@ -898,20 +857,20 @@ class PostgreSQLWriteBackend:
                     {"max_rows": max_rows},
                 )
             if action != "skip":
-                effect += _row_digest(_record_value(record, "__daita_key"), action)
+                effect += row_digest(_record_value(record, "__daita_key"), action)
                 if len(samples) < _MAX_SAMPLE_ROWS:
                     samples.append(_sample(record, facts, action, varies, shown_key))
             if target is None:
-                digest += _row_digest(None, version, action, bound)
+                digest += row_digest(None, version, action, bound)
             else:
-                targets[str(target)] = (version, action, bound, _row_digest(bound))
+                targets[str(target)] = (version, action, bound, row_digest(bound))
         for target, (version, action, _first, values) in targets.items():
-            digest += _row_digest(target, version, action, _sum_text(values))
+            digest += row_digest(target, version, action, sum_text(values))
         size = len(canonical_json(samples).encode("utf-8"))
         return _Scan(
             counts=counts,
-            target_set_sha256=_sha256_json([counts, _sum_text(digest)]),
-            effect_sha256=_sum_text(effect),
+            target_set_sha256=json_sha256([counts, sum_text(digest)]),
+            effect_sha256=sum_text(effect),
             samples=() if size > _MAX_SAMPLE_BYTES else tuple(samples),
             samples_omitted=size > _MAX_SAMPLE_BYTES,
             matched_twice=matched_twice,
@@ -939,8 +898,8 @@ class PostgreSQLWriteBackend:
                 and _record_value(record, "__daita_inserted") is False
             ):
                 action = "update"
-            effect += _row_digest(_record_value(record, "__daita_key"), action)
-        return count, _sum_text(effect)
+            effect += row_digest(_record_value(record, "__daita_key"), action)
+        return count, sum_text(effect)
 
     async def apply(
         self,
@@ -955,26 +914,9 @@ class PostgreSQLWriteBackend:
         """Execute one receipt-backed write and classify commit certainty."""
 
         written = PostgreSQLStatement.of(facts)
-        if execution.effect_receipt_id is None:
-            raise RelationalWriteError(
-                "write_receipt_unavailable",
-                "Runtime receipt reservation is required before native execution.",
-            )
-        try:
+        with before_dispatch(execution) as receipt_id:
             registration = await self._registration(agent_id, source_id)
             scope = await self._current_scope(registration, facts)
-        except asyncio.CancelledError as error:
-            raise RelationalWriteCancelled(_not_dispatched()) from error
-        except RelationalWriteError as error:
-            raise RelationalWriteError(
-                error.error_code, str(error), effect_observation=_not_dispatched()
-            ) from None
-        except Exception:
-            raise RelationalWriteError(
-                "write_not_dispatched",
-                "Native write admission failed before write dispatch.",
-                effect_observation=_not_dispatched(),
-            ) from None
 
         connection = None
         transaction = None
@@ -982,9 +924,7 @@ class PostgreSQLWriteBackend:
         commit_attempted = False
         mutation_attempted = False
         identity: tuple[str, str] | None = None
-        target_set_sha256: str | None = None
-        affected_rows: int | None = None
-        counts: Mapping[str, int] = {}
+        locked: WritePreview | None = None
         terminal_outcome = EffectOutcome.NOT_APPLIED
         terminal_code: str | None = "write_not_committed"
         cancelled: asyncio.CancelledError | None = None
@@ -1018,8 +958,6 @@ class PostgreSQLWriteBackend:
             locked = _preview(
                 agent_id, source_id, facts, scope, live, scan, key, varies
             )
-            target_set_sha256 = locked.target_set_sha256
-            counts = scan.counts
             if (
                 scan.affected_rows != expected_affected_rows
                 or locked.preview_fingerprint != preview_fingerprint
@@ -1038,11 +976,11 @@ class PostgreSQLWriteBackend:
             arguments = _bound_parameters(statement, written.parameters)
             identity = await self._transaction_identity(connection)
             mutation_attempted = True
-            affected_rows, effect_sha256 = await self._touched_rows(
+            touched_rows, effect_sha256 = await self._touched_rows(
                 statement, arguments, facts, expected_affected_rows
             )
             if (
-                affected_rows != expected_affected_rows
+                touched_rows != expected_affected_rows
                 or effect_sha256 != scan.effect_sha256
             ):
                 raise RelationalWriteError(
@@ -1129,84 +1067,25 @@ class PostgreSQLWriteBackend:
             elif found is EffectOutcome.NOT_APPLIED:
                 terminal_outcome, terminal_code = found, "write_not_committed"
 
-        completed_at = self._clock()
-        observation = EffectObservation(
-            terminal_outcome,
-            EffectEvidenceBasis.ADAPTER_VERIFIED,
-            FrozenJsonObject.from_mapping(
-                {
-                    "source_id": source_id,
-                    "resource_id": facts.resource_id,
-                    "table": facts.table,
-                    "operation": facts.operation,
-                    "intent_sha256": _intent_sha256(facts),
-                    "preview_fingerprint": preview_fingerprint,
-                    "target_set_sha256": target_set_sha256,
-                    "expected_affected_rows": expected_affected_rows,
-                    "affected_rows": (
-                        affected_rows
-                        if terminal_outcome is EffectOutcome.SUCCEEDED
-                        else (
-                            0 if terminal_outcome is EffectOutcome.NOT_APPLIED else None
-                        )
-                    ),
-                    "normalized_error_code": terminal_code,
-                }
+        return conclude_write(
+            label="PostgreSQL",
+            source_id=source_id,
+            receipt_id=receipt_id,
+            facts=facts,
+            intent=intent_sha256(written.canonical_sql, written.parameters),
+            approved_fingerprint=preview_fingerprint,
+            expected_affected_rows=expected_affected_rows,
+            seen=locked,
+            outcome=terminal_outcome,
+            code=terminal_code,
+            finished_at=self._clock(),
+            cancelled=cancelled,
+            detail=(
+                " Nothing changed, so it is safe to make it again."
+                if terminal_code == "write_not_committed"
+                else ""
             ),
         )
-        if cancelled is not None:
-            raise RelationalWriteCancelled(observation) from cancelled
-        if terminal_outcome is not EffectOutcome.SUCCEEDED:
-            assert terminal_code is not None
-            raise RelationalWriteError(
-                terminal_code,
-                (
-                    "The connection was lost during commit and PostgreSQL could "
-                    "not say whether the write was applied."
-                    if terminal_outcome is EffectOutcome.UNCERTAIN
-                    else (
-                        "PostgreSQL did not commit the approved write"
-                        + (
-                            "; nothing changed, so it is safe to make it again."
-                            if terminal_code == "write_not_committed"
-                            else "."
-                        )
-                    )
-                ),
-                {
-                    "receipt_id": execution.effect_receipt_id,
-                    "outcome": terminal_outcome.value,
-                    "affected_rows": (
-                        0 if terminal_outcome is EffectOutcome.NOT_APPLIED else None
-                    ),
-                },
-                effect_observation=observation,
-            )
-        assert affected_rows is not None
-        assert target_set_sha256 is not None
-        return VerifiedEffect(
-            receipt_id=execution.effect_receipt_id,
-            source_id=source_id,
-            table=facts.table,
-            operation=facts.operation,
-            canonical_sql=written.canonical_sql,
-            preview_fingerprint=preview_fingerprint,
-            intent_sha256=_intent_sha256(facts),
-            target_set_sha256=target_set_sha256,
-            affected_rows=affected_rows,
-            inserted_rows=counts.get("insert", 0),
-            updated_rows=counts.get("update", 0),
-            deleted_rows=counts.get("delete", 0),
-            skipped_rows=counts.get("skip", 0),
-            committed_at=completed_at.isoformat(),
-            effect_observation=observation,
-        )
-
-
-def _not_dispatched() -> EffectObservation:
-    return EffectObservation(
-        EffectOutcome.NOT_APPLIED, EffectEvidenceBasis.LOCAL_NOT_DISPATCHED
-    )
 
 
 def _planned_writes(plan: object) -> set[tuple[str, str]]:
@@ -1311,22 +1190,6 @@ def _sample(
     return sample
 
 
-def _row_digest(*parts: object) -> int:
-    return int(sha256(canonical_json(parts).encode("utf-8")).hexdigest(), 16)
-
-
-def _sum_text(total: int) -> str:
-    # A sum, so the digest does not depend on the order rows arrive in.
-    return f"{total % 2**256:064x}"
-
-
-def _intent_sha256(facts: WriteFacts) -> str:
-    statement = PostgreSQLStatement.of(facts)
-    return _sha256_json(
-        {"sql": statement.canonical_sql, "parameters": statement.parameters}
-    )
-
-
 def _preview(
     agent_id: str,
     source_id: str,
@@ -1355,7 +1218,7 @@ def _preview(
         warnings.append("values_can_change")
     if scan.matched_twice:
         warnings.append("row_matched_more_than_once")
-    intent = _intent_sha256(facts)
+    intent = intent_sha256(statement.canonical_sql, statement.parameters)
     return WritePreview(
         source_id=source_id,
         table=facts.table,
@@ -1378,17 +1241,15 @@ def _preview(
         intent_sha256=intent,
         target_set_sha256=scan.target_set_sha256,
         structure_sha256=live.structure_sha256,
-        preview_fingerprint=_sha256_json(
-            {
-                "agent_id": agent_id,
-                "source_id": source_id,
-                "resource_id": facts.resource_id,
-                "intent_sha256": intent,
-                "structure_sha256": live.structure_sha256,
-                "target_set_sha256": scan.target_set_sha256,
-                "affected_rows": scan.affected_rows,
-                "permission_fingerprint": scope.authorization_fingerprint,
-            }
+        preview_fingerprint=bound_fingerprint(
+            agent_id=agent_id,
+            source_id=source_id,
+            facts=facts,
+            scope=scope,
+            intent=intent,
+            structure=live.structure_sha256,
+            target_set=scan.target_set_sha256,
+            affected_rows=scan.affected_rows,
         ),
     )
 
@@ -1610,10 +1471,6 @@ def _record_value(record: Any, name: str) -> object:
         raise RelationalWriteError(
             "write_preview_failed", "PostgreSQL returned an incomplete preview row."
         ) from None
-
-
-def _sha256_json(value: object) -> str:
-    return "sha256:" + sha256(canonical_json(value).encode("utf-8")).hexdigest()
 
 
 __all__ = [

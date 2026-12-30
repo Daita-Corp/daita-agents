@@ -30,9 +30,10 @@ access, budgets, and actions you authorize.
   your approval.
 - **Learn your business.** Teach definitions, preferences and reusable procedures
   with `/learn`; every change waits for your approval.
-- **Take controlled action.** Insert, update and delete rows in PostgreSQL and
-  MySQL tables you allow, and call the MCP actions you admit. You approve each
-  one, and a receipt records what happened.
+- **Take controlled action.** Insert, update and delete rows in PostgreSQL,
+  MySQL and SQLite tables you allow, create tables in a SQLite file, and call the
+  MCP actions you admit. You approve each one, and a receipt records what
+  happened.
 
 Daita works with OpenAI, Anthropic, Gemini, Grok,
 [Ollama](docs/OLLAMA.md) on your own computer or in its cloud,

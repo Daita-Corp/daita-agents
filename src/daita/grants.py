@@ -321,6 +321,19 @@ def allowing(
     return sorted_grants((*(item for item in grants if item is not held), asked))
 
 
+def without_table(
+    grants: tuple[Grant, ...], source_id: str, resource_id: str
+) -> tuple[Grant, ...]:
+    """``grants`` less any for writing this one table."""
+
+    return tuple(
+        item
+        for item in grants
+        if not isinstance(item, TableWriteGrant)
+        or (item.source_id, item.resource_id) != (source_id, resource_id)
+    )
+
+
 class GrantStore(Protocol):
     async def list_relational_write_scopes(
         self, agent_id: str, source_id: str

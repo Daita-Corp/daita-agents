@@ -664,7 +664,7 @@ what protects the user in its place.
 | `src/daita/sources/models.py`, `protocols.py`, `errors.py` | source records, adapter protocols, shared write errors |
 | `src/daita/sources/backends.py`, `discovery.py` | backend protocol per operation; discovery adapter base and helpers |
 | `src/daita/sources/testing.py` | shipped conformance kit: `assert_source_type`, standard dataset, in-memory type |
-| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (PostgreSQL and MySQL are the writable types) |
+| `src/daita/sources/types/sqlite/`, `postgresql/` | SQLite and PostgreSQL source types (these two and MySQL are the writable types); SQLite writes in `sqlite_write.py` |
 | `src/daita/sources/types/mysql/` | MySQL and MariaDB source type: reads through `sources/relational.py`, writes in `mysql_write.py` |
 | `src/daita/sources/relational.py` | shared read backend and `information_schema` discovery for SQL servers; only MySQL uses it so far |
 | `src/daita/sources/network.py` | the public-network-only check PostgreSQL and MySQL run before each connection |

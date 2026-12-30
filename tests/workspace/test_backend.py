@@ -304,6 +304,27 @@ async def test_computer_search_reports_partial_roots_and_prunes_private_state(
         await backend.close()
 
 
+async def test_search_accepts_alternatives_in_braces(tmp_path: Path) -> None:
+    root, backend = await _backend(tmp_path)
+    try:
+        (root / "lab").mkdir()
+        for name in ("run.json", "rows.csv", "notes.md", "odd{a,b}.txt"):
+            (root / "lab" / name).write_text("{}", encoding="utf-8")
+
+        async def names(glob: str) -> list[str]:
+            found = await backend.search(run_id="run", glob=glob)
+            return sorted(Path(match.path).name for match in found.matches)
+
+        assert await names("*.{csv, json}") == ["rows.csv", "run.json"]
+        assert await names("r{un,ows}.{csv,json}") == ["rows.csv", "run.json"]
+        assert await names("odd{a,b}.txt") == ["odd{a,b}.txt"]
+        with pytest.raises(LocalWorkspaceError) as refused:
+            await names("{a,b}" * 7)
+        assert refused.value.code == "search_invalid"
+    finally:
+        await backend.close()
+
+
 async def test_bounded_workspace_rejects_absolute_outside_paths_and_search_glob_guides(
     tmp_path: Path,
 ) -> None:
