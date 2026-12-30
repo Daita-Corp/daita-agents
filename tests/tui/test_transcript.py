@@ -456,6 +456,88 @@ async def test_composer_submit_runs_agent_once(start_host: StartHost):
 
 
 @pytest.mark.tui_driven
+async def test_text_that_arrives_after_the_run_ended_does_not_reopen_the_answer(
+    start_host: StartHost,
+):
+    from daita import LoopExitKind
+
+    harness = await start_host()
+    opened = await remote_agent(harness, "late-text")
+    answer: asyncio.Future[LoopExit] = asyncio.get_running_loop().create_future()
+    settling, proceed = asyncio.Event(), asyncio.Event()
+
+    async def fake_run(message: str, **_kwargs: object) -> LoopExit:
+        return await answer
+
+    async def paused_runs(
+        conversation_id: str, *, caller_principal_id: str | None = None
+    ) -> tuple[ConversationRun, ...]:
+        settling.set()
+        await proceed.wait()
+        return ()
+
+    opened.run = fake_run  # type: ignore[method-assign]
+    opened.conversation_runs = paused_runs  # type: ignore[method-assign]
+    app = DaitaApp(
+        root=harness.root, start_bootstrap=False, workspace=host_workspace(harness)
+    )
+    app.controller.agent = opened
+
+    def event(kind: AgentEventKind, **data: object) -> ObserverEvent:
+        return ObserverEvent(
+            AgentEvent(
+                kind=kind,
+                occurred_at=datetime.now(UTC),
+                run_id="run-late",
+                conversation_id="conv-late",
+                data=FrozenJsonObject.from_mapping(data),
+            )
+        )
+
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app._show_chat()
+            await pilot.pause()
+            await app.submit_composer("how do the tables relate?")
+            await app.on_observer_event(
+                event(AgentEventKind.RUN_STARTED, agent_id=opened.id)
+            )
+            delta = AgentEventKind.MODEL_TEXT_DELTA
+            await app.on_observer_event(
+                event(delta, model_call_index=1, text="Half an answer")
+            )
+            await pilot.pause()
+            chat = app.chat()
+            assert chat is not None
+            transcript = chat.query_one(TranscriptView)
+            assert "Half an answer" in transcript.copy_text()
+
+            answer.set_result(
+                LoopExit(
+                    run_id="run-late",
+                    conversation_id="conv-late",
+                    kind=LoopExitKind.COMPLETED,
+                    reason="done",
+                    created_at=datetime.now(UTC),
+                    final_text="Half an answer, and the rest",
+                )
+            )
+            await settling.wait()
+            # The result is in and the live answer is closed; its last text lands now.
+            await app.on_observer_event(
+                event(delta, model_call_index=1, text=", and the rest")
+            )
+            assert "and the rest" not in transcript.copy_text()
+            proceed.set()
+            assert app._run_task is not None
+            await app._run_task
+            await pilot.pause()
+            app.exit(0)
+    finally:
+        await opened.close()
+
+
+@pytest.mark.tui_driven
 async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
     start_host: StartHost,
 ):

@@ -154,6 +154,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **`daita demo`, `create`, `run` and other one-shot commands work from your home
   folder.** They stopped with "the user home directory cannot be a workspace"; the
   terminal chat was not affected.
+- **The terminal chat no longer closes as an answer finishes or when you stop one.**
+  The last of the answer's text could reach the window just after the run ended and
+  close it with a `DuplicateIds` error. The answer was saved; reopening showed it.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.

@@ -156,6 +156,8 @@ class DaitaApp(App[int]):
         self._observer = RunObserver(self)
         self._run_task: asyncio.Task[None] | None = None
         self._foreground_run_id: str | None = None
+        # The foreground run's result is in; its events may still be arriving.
+        self._run_ended = False
         self._foreground_tools: dict[str, str] = {}
         # Host questions arrive from any run at any time; review one at a time.
         self._approval_lock = asyncio.Lock()
@@ -1655,7 +1657,13 @@ class DaitaApp(App[int]):
 
     async def _execute_run(self, call: Awaitable[LoopExit], *, learning: bool) -> None:
         try:
-            await self._settle_result(await call, learning=learning)
+            try:
+                result = await call
+            finally:
+                # Events reach the window after the result does: text and steps
+                # still on their way must not reopen the live view.
+                self._run_ended = True
+            await self._settle_result(result, learning=learning)
         except asyncio.CancelledError:
             screen = self.chat()
             if screen is not None and not self._shutting_down:
@@ -1681,6 +1689,7 @@ class DaitaApp(App[int]):
             self._return_queued()
         finally:
             self._foreground_run_id = None
+            self._run_ended = False
             self._foreground_tools.clear()
             self.invalidate_completion_cache()
             chat = self.chat()
@@ -1804,6 +1813,8 @@ class DaitaApp(App[int]):
             return
         if event.run_id != self._foreground_run_id:
             return
+        if self._run_ended and event.kind is not AgentEventKind.MODEL_COMPLETED:
+            return
         screen = self.chat()
         if screen is None:
             return
@@ -1852,7 +1863,8 @@ class DaitaApp(App[int]):
                 and context_input_tokens >= 0
             ):
                 self._context_input_tokens = context_input_tokens or None
-            await self._refresh_status(running=True, state="working")
+            if not self._run_ended:
+                await self._refresh_status(running=True, state="working")
             return
         if event.kind is AgentEventKind.TOOL_STARTED:
             raw_tool_name = (
