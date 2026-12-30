@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -20,15 +21,19 @@ pytestmark = pytest.mark.requires_llm
 
 
 def computed_sum(stdout):
-    for line in reversed(str(stdout).strip().splitlines()):
+    """The sum a cell printed, whatever else the model printed around it."""
+
+    text = str(stdout)
+    printed = re.findall(r"""['"]sum['"]:\s*(-?\d+(?:\.\d+)?)""", text)
+    if printed:
+        return ast.literal_eval(printed[-1])
+    for line in reversed(text.strip().splitlines()):
         try:
             value = ast.literal_eval(line)
         except (ValueError, SyntaxError):
             continue
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value
-        if isinstance(value, dict) and "sum" in value:
-            return value["sum"]
     return None
 
 
