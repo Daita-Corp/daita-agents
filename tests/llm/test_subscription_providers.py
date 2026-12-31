@@ -37,12 +37,14 @@ from daita.llm.providers import (
     CodexSubscriptionProvider,
 )
 from daita.llm.providers.mock import MockModelProvider
+from daita.llm.routing import ModelRouter, RetryPolicy
 from daita.llm.subscription_auth import (
     CodexDevicePrompt,
     CodexOAuthCredential,
     login_codex_subscription,
 )
 from daita.security import SecretReference
+from tests.llm._routing_support import registration
 from tests.llm._subscription_support import _credential, _jwt
 from tests.support.workspace import workspace_for
 
@@ -493,7 +495,7 @@ async def test_claude_subscription_remains_an_official_client_transport(monkeypa
                         "tool_calls": [
                             {
                                 "name": "catalog_describe",
-                                "arguments_json": '{"source_id":"source-1"}',
+                                "arguments": {"source_id": "source-1"},
                             }
                         ],
                     },
@@ -510,8 +512,15 @@ async def test_claude_subscription_remains_an_official_client_transport(monkeypa
     assert response.provider_id == "claude-code:sonnet"
     assert response.finish_reason is FinishReason.TOOL_CALLS
     assert response.tool_calls[0].name == "catalog_describe"
+    assert response.tool_calls[0].arguments["source_id"] == "source-1"
     assert response.provider_metadata["auth_mode"] == "subscription"
     assert response.provider_metadata["transport"] == "claude_code_cli"
+    # Claude is asked for plain JSON arguments, not JSON text inside JSON.
+    sent = commands[0].arguments
+    schema = json.loads(sent[sent.index("--json-schema") + 1])
+    call = schema["properties"]["tool_calls"]["items"]
+    assert call["properties"]["arguments"] == {"type": "object"}
+    assert "arguments_json" not in sent[sent.index("--system-prompt") + 1]
     diagnostic = response.provider_metadata["attempt_diagnostic"]
     assert isinstance(diagnostic, Mapping)
     assert diagnostic["progress_mode"] == "unobservable"
@@ -645,6 +654,73 @@ async def test_claude_subscription_malformed_output_retains_bounded_diagnostic()
     assert caught.value.diagnostic.code == "response_decode_failed"
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
+
+
+def _claude_reply(arguments: object) -> subscription_process._CompletedCommand:
+    call = {"name": "catalog_describe", "arguments": arguments}
+    return subscription_process._CompletedCommand(
+        0,
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "structured_output": {
+                    "kind": "tool_calls",
+                    "text": "",
+                    "tool_calls": [call],
+                },
+                "usage": {"input_tokens": 20, "output_tokens": 5},
+            }
+        ).encode(),
+        b"",
+    )
+
+
+@pytest.mark.parametrize(
+    "garbled",
+    (
+        '{"source_id":"source-1"},{"name":"catalog_describe","arguments":"{}"}',
+        {"source_id": "source\u001b[2J"},
+    ),
+)
+@pytest.mark.parametrize("second_reply_is_readable", (True, False))
+async def test_an_unreadable_reply_is_asked_for_once_more(
+    second_reply_is_readable, garbled
+):
+    readable = {"source_id": "source-1"}
+    replies = [garbled, readable if second_reply_is_readable else garbled]
+    asked = []
+
+    async def run(command):
+        asked.append(command.stdin)
+        return _claude_reply(replies[len(asked) - 1])
+
+    router = ModelRouter(
+        (
+            registration(
+                ClaudeCodeSubscriptionProvider("sonnet", runner=run), tools=True
+            ),
+        ),
+        retry_policy=RetryPolicy(backoff_seconds=0),
+    )
+    # A run always has a token limit, which must not stop the second request.
+    request = replace(_request(), max_total_tokens=1_000)
+
+    if second_reply_is_readable:
+        response = await router.generate(request)
+        assert [call.arguments["source_id"] for call in response.tool_calls] == [
+            "source-1"
+        ]
+        assert response.request_input_tokens == 20
+        usage = response.usage
+    else:
+        with pytest.raises(ModelProviderError) as caught:
+            await router.generate(request)
+        assert caught.value.code is ProviderErrorCode.MALFORMED_RESPONSE
+        usage = caught.value.usage
+    assert len(asked) == 2
+    assert (usage.input_tokens, usage.output_tokens) == (40, 10)
 
 
 @pytest.mark.parametrize(

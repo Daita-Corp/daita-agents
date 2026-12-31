@@ -15,6 +15,7 @@ import pytest
 import daita.domains.data.capabilities as data_capabilities
 from daita import Agent, AgentConfig, SQLiteSource
 from daita._json import FrozenJsonObject, canonical_json
+from daita.adapters.local_file_query import LocalFileQueryError
 from daita.capabilities import (
     CallTargetLane,
     CapabilityRegistry,
@@ -1194,6 +1195,18 @@ async def test_concurrent_grants_never_exceed_the_shared_budget(
     second = [item.requests[1]["max_rows"] for item in backends.values()]
     # Small first reads freed budget for the reads that started later.
     assert max(cast(list[int], first)) < min(cast(list[int], second))
+
+
+async def test_a_combining_query_that_runs_out_of_memory_says_so():
+    class Engine:
+        async def query_relations(self, **_: object) -> FrozenJsonObject:
+            raise LocalFileQueryError("folder_query_out_of_memory", "Out of memory.")
+
+    with pytest.raises(DataQueryError) as failure:
+        await _direct(
+            {"a": _ScriptedBackend(), "b": _ScriptedBackend()}, Engine()
+        ).execute(_direct_execution(("x", "a"), ("y", "b")))
+    assert failure.value.code == "combined_query_out_of_memory"
 
 
 async def test_failed_input_cancels_its_sibling_and_reports_its_own_error():

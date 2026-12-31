@@ -180,6 +180,14 @@ def test_duckdb_sql_validator_accepts_only_one_canonical_data_read(
             validate_duckdb_read(sql)
 
 
+def test_a_refused_function_is_named_as_duckdb_spells_it() -> None:
+    with pytest.raises(DuckDBReadValidationError) as refused:
+        validate_duckdb_read("SELECT max(id), starts_with(region, 'n') FROM data")
+    assert refused.value.reason == "function_forbidden"
+    assert "STARTS_WITH" in refused.value.message
+    assert "MAX" not in refused.value.message
+
+
 def test_production_query_limits_lock_the_selected_buffer_and_product_bounds() -> None:
     limits = LocalFileQueryLimits()
     assert limits.duckdb_memory_bytes == 256 * 1_024 * 1_024
@@ -705,6 +713,28 @@ async def test_rss_and_spill_overruns_reap_worker_clean_scratch_and_allow_reuse(
     finally:
         await backend.close()
     assert {child.pid for child in multiprocessing.active_children()} <= before
+
+
+async def test_a_query_that_runs_out_of_memory_says_so(tmp_path: Path) -> None:
+    limits = LocalFileQueryLimits(duckdb_memory_bytes=64 * 1_024 * 1_024)
+    backend, workspace, _ = await _backend(tmp_path, query_limits=limits)
+    (workspace / "notes.csv").write_text(
+        "id,note\n" + "".join(f"{n},{'x' * 1_000}\n" for n in range(2_000)),
+        encoding="utf-8",
+    )
+    try:
+        with pytest.raises(LocalFileQueryError) as failure:
+            # One window over 4 GB of text.
+            await _query(
+                backend,
+                "notes.csv",
+                "SELECT max(n) AS n FROM (SELECT first_value(a.note) OVER ("
+                "PARTITION BY a.id - a.id ORDER BY b.id) AS n FROM data a, data b)",
+            )
+        assert failure.value.code == "folder_query_out_of_memory"
+        assert failure.value.details["memory_limit_bytes"] == limits.duckdb_memory_bytes
+    finally:
+        await backend.close()
 
 
 # Far longer than either case allows, on any machine.

@@ -16,7 +16,11 @@ from typing import cast
 import pytest
 
 from daita import Agent, FolderSource, SQLiteSource
-from daita.adapters.local_file_query import LocalFileQueryLimits
+from daita.adapters.local_file_query import (
+    LocalFileQueryError,
+    LocalFileQueryLimits,
+    QueryRelation,
+)
 from daita.capability_runtime import CapabilityRuntime
 from daita.domains.data.scratchpad import (
     AREA_DATABASE,
@@ -294,6 +298,45 @@ async def test_folder_files_save_straight_into_the_scratchpad(
             (files.id, orders),
         )
         assert _rows(counted) == [{"n": 12}]
+        # One input joins a saved table, which the SQL reads by name.
+        joined: dict[str, object] = {
+            "inputs": [{"alias": "f", "source": "Refunds", "path_pattern": "a/*.csv"}],
+            "sql": "SELECT count(*) AS n FROM f JOIN refunds_a USING (order_id)",
+        }
+        assert _rows(await _call(agent, joined, (files.id, orders))) == [{"n": 12}]
+        saved_input = {"alias": "r", "source": "scratchpad", "sql": "SELECT 1"}
+        joined["inputs"] = [*cast(list[object], joined["inputs"]), saved_input]
+        refused = await _call(agent, joined, (files.id, orders))
+        error = cast(Mapping[str, object], refused["error"])
+        assert error["code"] == "combined_query_invalid"
+        assert "scratchpad" in cast(str, error["message"])
+        # Everyday date, regular expression and statistics functions run.
+        everyday = await _call(
+            agent,
+            {
+                "source": "scratchpad",
+                "sql": "SELECT median(refund) AS mid, stddev(refund) AS spread, "
+                "variance(refund) AS var, quantile_cont(refund, 0.5) AS half, "
+                "count(*) FILTER (WHERE regexp_matches("
+                "CAST(order_id AS VARCHAR), '^2')) AS twos, "
+                "max(year(d)) AS y, max(quarter(d)) AS q, max(month(d)) AS m, "
+                "max(week(d)) AS w, max(day(d)) AS dd, max(dayofweek(d)) AS wd, "
+                "max(hour(d)) AS h FROM (SELECT *, "
+                "CAST('2025-03-04 05:00:00' AS TIMESTAMP) AS d FROM refunds_a)",
+            },
+            (files.id, orders),
+        )
+        (row,) = cast(list[dict[str, object]], _rows(everyday))
+        assert (row["mid"], row["half"], row["twos"]) == (1.5, 1.5, 5)
+        assert [row[name] for name in ("y", "q", "m", "w", "dd", "wd", "h")] == [
+            2025,
+            1,
+            3,
+            10,
+            4,
+            2,
+            5,
+        ]
         bare = await _call(
             agent,
             {
@@ -360,6 +403,58 @@ async def test_python_artifacts_name_the_sources_behind_what_they_read(
         assert _rows(await _call(agent, reload, (orders, customers))) == [{"n": 3}]
     finally:
         await agent.close()
+
+
+async def test_running_out_of_memory_is_reported_and_keeps_the_saved_table(
+    tmp_path: Path,
+) -> None:
+    scratchpad = Scratchpad(tmp_path.resolve() / "scratchpad", clock=_Clock())
+    key = job_area("job-memory")
+    notes = QueryRelation(
+        "data",
+        ("id", "note"),
+        tuple({"id": n, "note": "x" * 1_000} for n in range(2_000)),
+    )
+
+    async def save(sql: str, limits: LocalFileQueryLimits) -> None:
+        query = validate_duckdb_read(sql)
+        await scratchpad.run(
+            key,
+            relations=(notes,),
+            canonical_sql=query.canonical_sql,
+            sql_fingerprint=query.sql_fingerprint,
+            readable=(),
+            limits=limits,
+            max_bytes=64 * 1_048_576,
+            save="notes",
+            record=table_record(
+                created_at=_START,
+                lineage=(),
+                sensitivity=ModelSensitivity.PUBLIC,
+                sources=(),
+                run_id="run-1",
+                call_id="save",
+                sql=query.canonical_sql,
+            ),
+        )
+
+    try:
+        await save("SELECT id FROM data", LocalFileQueryLimits())
+        with pytest.raises(LocalFileQueryError) as failure:
+            # One window over 4 GB of text.
+            await save(
+                "SELECT max(n) AS n FROM (SELECT first_value(a.note) OVER ("
+                "PARTITION BY a.id - a.id ORDER BY b.id) AS n FROM data a, data b)",
+                LocalFileQueryLimits(duckdb_memory_bytes=64 * 1_048_576),
+            )
+        assert failure.value.code == "folder_query_out_of_memory"
+    finally:
+        await scratchpad.close()
+    reopened = Scratchpad(tmp_path.resolve() / "scratchpad", clock=_Clock())
+    try:
+        assert (await reopened.tables(key))["notes"].row_count == 2_000
+    finally:
+        await reopened.close()
 
 
 async def test_tables_from_sources_outside_the_run_scope_are_not_readable(

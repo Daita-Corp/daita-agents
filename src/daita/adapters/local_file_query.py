@@ -690,6 +690,27 @@ class _WorkerFailure(RuntimeError):
         super().__init__(message)
 
 
+def _reported_failure(
+    error: BaseException, request: Mapping[str, object]
+) -> _WorkerFailure | DocumentReadError:
+    """What the parent is told: memory exhaustion by name, else a sanitized failure."""
+
+    # By name, since DuckDB may be what failed to import.
+    if type(error.__cause__ or error).__name__ == "OutOfMemoryException":
+        return _WorkerFailure(
+            "folder_query_out_of_memory",
+            "The query needed more working memory than one query may use, so it "
+            "did not finish.",
+            {"memory_limit_bytes": request["memory_bytes"]},
+        )
+    if isinstance(error, (_WorkerFailure, DocumentReadError)):
+        return error
+    return _WorkerFailure(
+        "folder_query_invalid",
+        "The local structured-file query could not be executed safely.",
+    )
+
+
 def _private_worker_entry(
     connection: _PipeEndpoint,
     scratch_text: str,
@@ -698,6 +719,7 @@ def _private_worker_entry(
     duckdb_connection: Any | None = None
     final: dict[str, object]
     final_sent = False
+    request: dict[str, Any] = {}
     response_bound = _response_bound(LocalFileQueryLimits().max_result_bytes)
     try:
         request = _validate_request(connection.recv_bytes(maxlength=_MAX_REQUEST_BYTES))
@@ -820,21 +842,14 @@ def _private_worker_entry(
             "message": str(error),
             "details": {},
         }
-    except (_WorkerFailure, DocumentReadError) as error:
+    except BaseException as error:  # noqa: BLE001 - errors leave sanitized
+        failure = _reported_failure(error, request)
         final = {
             "kind": "final",
             "status": "error",
-            "code": error.code,
-            "message": error.message,
-            "details": error.details,
-        }
-    except BaseException:  # noqa: BLE001 - child boundary must return sanitized errors
-        final = {
-            "kind": "final",
-            "status": "error",
-            "code": "folder_query_invalid",
-            "message": "The local structured-file query could not be executed safely.",
-            "details": {},
+            "code": failure.code,
+            "message": failure.message,
+            "details": failure.details,
         }
     finally:
         if duckdb_connection is not None:

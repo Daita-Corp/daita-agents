@@ -236,7 +236,9 @@ Official-client subscriptions share bounded process execution in
 `providers.subscription_cli.process` and their canonical request/response
 envelope in `providers.subscription_cli.envelope`. Claude Code and Grok Build
 retain their own flags, environment restrictions, inspection, and output
-decoding. They do not create another model/tool loop.
+decoding. They do not create another model/tool loop. Claude Code writes each
+call's `arguments` as a JSON object; Grok Build writes `arguments_json`, the same
+object as JSON text, because an open object in its schema is untested there.
 
 ## Qualification
 

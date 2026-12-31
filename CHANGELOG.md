@@ -293,6 +293,19 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **A source's page fits an 80 × 24 window.** The table tree and the source's actions
   were out of view. In a window under 30 rows its buttons take one row, and the
   Resources and Tree graph buttons are left out; `r` and `g` still switch.
+- **A query over files or saved tables that runs out of memory says so.** The model was
+  told only that the query failed or could not be saved, so it could not tell a query
+  that was too big from a wrong one.
+- **One garbled reply no longer ends a run on a Claude or Grok subscription.** Daita asks
+  the model again once. Before, a missing quote in a tool request failed the whole run or
+  job. Nothing in the garbled reply runs, and its tokens count toward the limit. Claude
+  now also writes tool arguments as plain JSON, which avoids that mistake.
+- **Queries over files and saved tables take the everyday functions.** Date parts such
+  as `month` and `year`, `median`, `quantile_cont`, `stddev`, `variance` and
+  `regexp_matches` were refused. A refused function is now named.
+- **Large folder saves and joins with saved tables are described correctly.** The model
+  was told a save stops at 50,000 rows, which is not so for folder files, and naming the
+  scratchpad as a join input looked like missing access to a source.
 
 ## 1.3.11 (2026-12-21)
 

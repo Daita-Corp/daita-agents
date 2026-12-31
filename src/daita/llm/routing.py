@@ -30,6 +30,7 @@ from ._lifecycle import (
     shutdown_deadline,
 )
 from .errors import (
+    UNREADABLE_REPLY,
     ModelProviderError,
     ProviderErrorCode,
     ProviderFailureDiagnostic,
@@ -790,7 +791,10 @@ class ModelRouter:
     ) -> bool:
         """One retry/backoff policy for both delivery modes, within existing limits."""
         if (
-            error.retryability is not ErrorRetryability.TRANSIENT
+            (
+                error.retryability is not ErrorRetryability.TRANSIENT
+                and not _unreadable_reply(error)
+            )
             or attempt + 1 >= self._retry_policy.max_attempts_per_candidate
             or total_attempts >= self._retry_policy.max_total_attempts
         ):
@@ -888,7 +892,7 @@ _STALL_TIMEOUT_CODES = frozenset({FIRST_PROGRESS_TIMEOUT, IDLE_PROGRESS_TIMEOUT}
 
 
 def _failed_without_result(error: ModelProviderError) -> bool:
-    """A transient failure that left no completed output for the run to act on.
+    """A failure that left no completed output for the run to act on.
 
     The caller has already excluded terminal output, unresolved cleanup and any
     output before a failure other than a stall. Rate limits, unavailable
@@ -901,7 +905,7 @@ def _failed_without_result(error: ModelProviderError) -> bool:
     never exempt.
     """
 
-    if error.code in {
+    if _unreadable_reply(error) or error.code in {
         ProviderErrorCode.RATE_LIMIT_ERROR,
         ProviderErrorCode.PROVIDER_UNAVAILABLE,
     }:
@@ -915,6 +919,13 @@ def _failed_without_result(error: ModelProviderError) -> bool:
         attempt is not None
         and attempt.get("transport_error_kind") in UNSENT_TRANSPORT_FAILURES
     )
+
+
+def _unreadable_reply(error: ModelProviderError) -> bool:
+    """A complete reply that was rejected whole, so no tool call in it ran."""
+
+    diagnostic = error.diagnostic
+    return diagnostic is not None and diagnostic.code == UNREADABLE_REPLY
 
 
 def _unreported_stall(error: ModelProviderError) -> bool:
