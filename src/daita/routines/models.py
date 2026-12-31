@@ -34,8 +34,6 @@ from ..llm.models import ModelSensitivity
 
 SCHEDULE_INTERPRETER_REVISION = 1
 
-MAX_SCHEDULED_ROUTINES_PER_AGENT = 128
-MAX_ACTIVE_ROUTINES_PER_AGENT = 32
 MAX_ROUTINE_OCCURRENCES = 10_000
 MAX_ROUTINE_ATTEMPTS = 3
 # The counter's stored bound admits older records; ROUTINE_FAILURE_LIMIT, in
@@ -195,6 +193,12 @@ class RoutineState(str, Enum):
     EXPIRED = "expired"
     DISABLED = "disabled"
     NEEDS_ATTENTION = "needs_attention"
+
+
+FINISHED_ROUTINE_STATES = frozenset(
+    {RoutineState.COMPLETED, RoutineState.EXPIRED, RoutineState.DISABLED}
+)
+LIVE_ROUTINE_STATES = frozenset(RoutineState) - FINISHED_ROUTINE_STATES
 
 
 class RoutineSlotKind(str, Enum):

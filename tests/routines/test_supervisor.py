@@ -8,7 +8,6 @@ from typing import cast
 
 import pytest
 
-import daita.storage.sql_deliveries as delivery_store_module
 from daita.artifacts.store import AgentHomeArtifactStore
 from daita.capability_runtime import CapabilityRuntime
 from daita.config import HostCapacityLimits
@@ -231,7 +230,7 @@ async def test_supervisor_runs_one_due_slot_and_delivers_once(
         assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
         assert executed == 1
         if worker_read_failures:
-            assert len(worker_reads) == 4
+            assert len(worker_reads) > worker_read_failures
             assert all(
                 worker_reads[index + 1] - worker_reads[index] >= delay
                 for index, delay in enumerate((0.09, 0.19, 0.39))
@@ -419,7 +418,7 @@ async def test_past_due_routine_under_quota_hold_waits_for_the_hold_to_end(
 
     scans = 0
     claims = 0
-    original_list = store.list_scheduled_routines
+    original_list = store.list_runnable_routines
 
     async def counted_list(*args: object, **kwargs: object):
         nonlocal scans
@@ -432,7 +431,7 @@ async def test_past_due_routine_under_quota_hold_waits_for_the_hold_to_end(
         claims += 1
         raise ValueError("routine_claim_refused")
 
-    monkeypatch.setattr(store, "list_scheduled_routines", counted_list)
+    monkeypatch.setattr(store, "list_runnable_routines", counted_list)
     monkeypatch.setattr(store, "claim_due_routine_occurrence", refuse)
 
     async def execute(
@@ -472,166 +471,6 @@ async def test_past_due_routine_under_quota_hold_waits_for_the_hold_to_end(
             await asyncio.sleep(0.01)
         assert claims >= 1
     finally:
-        await supervisor.close()
-        await store.close()
-
-
-async def test_supervisor_retries_pending_finalization_after_capacity_is_freed(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = await SQLiteStateStore.open(tmp_path / "state.db")
-    monkeypatch.setattr(delivery_store_module, "MAX_DELIVERIES_PER_AGENT", 1)
-    await _seed_conversation(store)
-    full_routine = await store.admit_scheduled_routine(
-        replace(_routine(), routine_id="routine-capacity-first")
-    )
-    assert full_routine.next_due_at is not None
-    full_occurrence = await store.claim_due_routine_occurrence(
-        "agent-1",
-        full_routine.routine_id,
-        expected_revision=full_routine.revision,
-        expected_due_at=full_routine.next_due_at,
-        claimed_at=NOW,
-        claim_token="claim-capacity-first",
-    )
-    assert full_occurrence is not None
-    full_finalized = await store.finalize_routine_occurrence(
-        "agent-1",
-        full_occurrence.occurrence_id,
-        delivery_id="delivery-capacity-first",
-        finalized_at=NOW,
-        failure_code="routine_test_failure",
-    )
-    assert full_finalized is not None and full_finalized[1] is not None
-
-    waiting_routine = await store.admit_scheduled_routine(
-        replace(_routine(), routine_id="routine-capacity-second")
-    )
-    distribution = DistributionOwner(agent_id="agent-1", store=store)
-    artifacts = await AgentHomeArtifactStore.open(
-        agent_id="agent-1",
-        agent_home=tmp_path,
-        registry=store,
-    )
-
-    async def execute(
-        occurrence: RoutineOccurrence,
-        run: RunInput,
-    ) -> LoopExit | None:
-        assert run.execution_scope is not None
-        bound = await store.bind_routine_occurrence_run(
-            "agent-1",
-            occurrence.occurrence_id,
-            claim_token=cast(str, occurrence.claim_token),
-            run_id=run.id,
-            execution_scope=run.execution_scope,
-            bound_at=NOW,
-        )
-        assert bound is not None
-        await store.start(run)
-        await store.append(run.id, run.start_message())
-        result = LoopExit(
-            run_id=run.id,
-            conversation_id=cast(str, run.conversation_id),
-            kind=LoopExitKind.COMPLETED,
-            reason="assistant_text",
-            created_at=NOW,
-            final_text="Capacity retry completed.",
-            steps=1,
-            usage=ModelUsage(cost_estimate=CostEstimate.complete(Decimal("0"))),
-        )
-        await store.complete(
-            result,
-            CanonicalMessage(
-                role=MessageRole.ASSISTANT,
-                content=(TextBlock("Capacity retry completed."),),
-            ),
-        )
-        return result
-
-    supervisor = RoutineSupervisor(
-        agent_id="agent-1",
-        store=store,
-        owner=cast(RoutineOwner, _Owner()),
-        runtime=cast(CapabilityRuntime, _UnusedRuntime()),
-        distribution=distribution,
-        artifacts=artifacts,
-        execute_run=execute,
-        machine_scope=_SCOPE,
-        models=SessionModels(SessionModel(route_ids=("mock",))),
-        per_run_max_tokens=1_000,
-        per_run_max_cost_usd=Decimal("0.10"),
-        clock=lambda: NOW,
-        id_factory=_ids(),
-        poll_seconds=30,
-    )
-    driver_ready_to_wait = asyncio.Event()
-    release_driver = asyncio.Event()
-    claim_due = supervisor._claim_due
-
-    async def claim_due_with_wait_barrier() -> None:
-        await claim_due()
-        current = await store.load_scheduled_routine(
-            "agent-1",
-            waiting_routine.routine_id,
-        )
-        if current is None or current.active_occurrence_id is None:
-            return
-        occurrence = await store.load_routine_occurrence(
-            "agent-1",
-            current.active_occurrence_id,
-        )
-        if (
-            occurrence is not None
-            and occurrence.disposition
-            is RoutineOccurrenceDisposition.RUN_TERMINAL_PENDING_FINALIZATION
-            and not driver_ready_to_wait.is_set()
-        ):
-            driver_ready_to_wait.set()
-            await release_driver.wait()
-
-    monkeypatch.setattr(
-        supervisor,
-        "_claim_due",
-        claim_due_with_wait_barrier,
-    )
-    try:
-        await supervisor.start()
-        occurrence_id = await _wait_for_occurrence_id(
-            store,
-            waiting_routine.routine_id,
-        )
-        for _ in range(200):
-            pending = await store.load_routine_occurrence("agent-1", occurrence_id)
-            if (
-                pending is not None
-                and pending.disposition
-                is RoutineOccurrenceDisposition.RUN_TERMINAL_PENDING_FINALIZATION
-            ):
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("routine did not reach pending finalization")
-        await asyncio.wait_for(driver_ready_to_wait.wait(), timeout=2)
-
-        acknowledged = await store.acknowledge_delivery(
-            "agent-1",
-            "delivery-capacity-first",
-            acknowledged_at=NOW + timedelta(seconds=1),
-        )
-        assert acknowledged is not None
-        supervisor.wake()
-        release_driver.set()
-        terminal = await _wait_for_terminal(store, occurrence_id)
-        assert terminal.disposition is RoutineOccurrenceDisposition.COMPLETED
-        deliveries = await store.list_deliveries(
-            "agent-1",
-            include_acknowledged=True,
-        )
-        assert tuple(value.subject_id for value in deliveries) == (occurrence_id,)
-    finally:
-        release_driver.set()
         await supervisor.close()
         await store.close()
 

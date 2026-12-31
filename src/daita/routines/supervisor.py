@@ -164,7 +164,7 @@ class RoutineSupervisor:
         self._claim_refused = False
         self._lease_ends_at: datetime | None = None
         # When each routine that ever skipped a slot last recorded one.
-        self._skips_recorded_at: tuple[datetime, ...] = ()
+        self._skips_recorded_at: dict[str, datetime] = {}
 
     def bind_ended(self, ended: Callable[[str], Awaitable[None]]) -> None:
         """Call ``ended`` with an occurrence's id when each attempt is settled."""
@@ -175,8 +175,11 @@ class RoutineSupervisor:
         finalized = await self._store.finalize_routine_occurrence(
             self._agent_id, occurrence_id, repeatable=self._repeatable(), **facts
         )
-        if finalized is not None and self._ended is not None:
+        if finalized is None:
+            return
+        if self._ended is not None:
             await self._ended(occurrence_id)
+        await self._observe_skips(finalized[0].routine_id)
 
     @property
     def status(self) -> SupervisorStatus:
@@ -196,7 +199,7 @@ class RoutineSupervisor:
             active_runs=len(self._running()),
             skipped_routines=sum(
                 self._clock() - recorded_at <= ROUTINE_SKIP_NOTICE_WINDOW
-                for recorded_at in self._skips_recorded_at
+                for recorded_at in self._skips_recorded_at.values()
             ),
         )
 
@@ -245,6 +248,10 @@ class RoutineSupervisor:
     async def start(self) -> None:
         if self._driver is not None:
             raise RuntimeError("routine supervisor is already started")
+        for routine in await self._store.list_scheduled_routines(
+            self._agent_id, limit=None
+        ):
+            self._record_skips(routine)
         await self._recover()
         self._driver = asyncio.create_task(
             self._drive(),
@@ -386,11 +393,9 @@ class RoutineSupervisor:
         self._lease_ends_at = None
         now = self._clock()
         running = self._running()
-        # Every state: a paused routine's claim still ends by lease (see _drive).
-        every = await self._store.list_scheduled_routines(self._agent_id)
-        self._observe_skips(every)
-        routines = tuple(r for r in every if r.state is RoutineState.ACTIVE)
-        for routine in sorted(every, key=lambda item: item.routine_id):
+        # Any state: a paused routine's claim still ends by lease (see _drive).
+        runnable = await self._store.list_runnable_routines(self._agent_id, due_by=now)
+        for routine in sorted(runnable, key=lambda item: item.routine_id):
             if routine.active_occurrence_id is None:
                 continue
             occurrence = await self._store.load_routine_occurrence(
@@ -448,14 +453,14 @@ class RoutineSupervisor:
         due = sorted(
             (
                 routine
-                for routine in routines
-                if routine.next_due_at is not None
+                for routine in runnable
+                if routine.state is RoutineState.ACTIVE
+                and routine.next_due_at is not None
                 and routine.next_due_at <= now
                 and routine.active_occurrence_id is None
             ),
             key=lambda item: (item.next_due_at, item.routine_id),
         )
-        claimed_any = False
         for routine in due:
             assert routine.next_due_at is not None
             if not self._can_launch() or len(self._running()) >= _PARALLEL_RUNS:
@@ -490,19 +495,21 @@ class RoutineSupervisor:
             if occurrence is None:
                 self._claim_refused = True
                 continue
-            claimed_any = True
             self._launch(occurrence)
-        if claimed_any:
             # A claim records the older slots it skipped: report them now, not
             # when its run ends.
-            self._observe_skips(
-                await self._store.list_scheduled_routines(self._agent_id)
-            )
+            await self._observe_skips(routine.routine_id)
 
-    def _observe_skips(self, routines: tuple[ScheduledRoutine, ...]) -> None:
-        self._skips_recorded_at = tuple(
-            item.recent_skips[0].recorded_at for item in routines if item.recent_skips
-        )
+    async def _observe_skips(self, routine_id: str) -> None:
+        routine = await self._store.load_scheduled_routine(self._agent_id, routine_id)
+        if routine is not None:
+            self._record_skips(routine)
+
+    def _record_skips(self, routine: ScheduledRoutine) -> None:
+        if routine.recent_skips:
+            self._skips_recorded_at[routine.routine_id] = routine.recent_skips[
+                0
+            ].recorded_at
 
     def _can_launch(self) -> bool:
         return not (

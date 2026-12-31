@@ -1761,7 +1761,7 @@ async def _execute(args: argparse.Namespace) -> object:
                         "consecutive_failures": item.consecutive_failures,
                         "check_failure_code": item.check_failure_code,
                     }
-                    for item in await agent.list_routines(states=states)
+                    for item in await agent.list_routines(states=states, limit=None)
                 ]
             if args.routines_command == "inspect":
                 routine_inspection = await agent.inspect_routine(args.routine_id)

@@ -8,7 +8,6 @@ from __future__ import annotations
 from ..adapters.mcp import MCP_MAX_BINDINGS_PER_AGENT
 from ..artifacts.models import MAX_ARTIFACTS_PER_AGENT
 from ..distribution.models import (
-    MAX_DELIVERIES_PER_AGENT,
     DeliverySubjectKind,
 )
 from ..identity import AgentIdentity
@@ -22,10 +21,7 @@ from ..loop.models import (
     validate_completed_transcript,
 )
 from ..routines.models import (
-    MAX_ACTIVE_ROUTINES_PER_AGENT,
-    MAX_SCHEDULED_ROUTINES_PER_AGENT,
     RoutineOccurrence,
-    RoutineState,
     ScheduledRoutine,
 )
 from ..routines.schedule import validate_schedule
@@ -324,8 +320,6 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         jobs[(agent_id, job_id)] = job
 
     routines: dict[tuple[str, str], ScheduledRoutine] = {}
-    routine_counts: dict[str, int] = {}
-    active_routine_counts: dict[str, int] = {}
     for (
         agent_id,
         routine_id,
@@ -354,18 +348,6 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
             raise ValueError("stored scheduled routine belongs to another agent")
         key = (agent_id, routine_id)
         routines[key] = routine
-        routine_counts[agent_id] = routine_counts.get(agent_id, 0) + 1
-        if routine.state is RoutineState.ACTIVE:
-            active_routine_counts[agent_id] = active_routine_counts.get(agent_id, 0) + 1
-    if any(
-        value > MAX_SCHEDULED_ROUTINES_PER_AGENT for value in routine_counts.values()
-    ):
-        raise ValueError("stored routine count exceeds its fixed bound")
-    if any(
-        value > MAX_ACTIVE_ROUTINES_PER_AGENT
-        for value in active_routine_counts.values()
-    ):
-        raise ValueError("stored active routine count exceeds its fixed bound")
 
     occurrences: dict[tuple[str, str], RoutineOccurrence] = {}
     for (
@@ -419,7 +401,6 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         if active is None or active.routine_id != routine.routine_id:
             raise ValueError("stored routine active occurrence is invalid")
 
-    delivery_counts: dict[str, int] = {}
     for (
         agent_id,
         delivery_id,
@@ -467,7 +448,4 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
             raise ValueError("stored delivery retained a legacy producer")
         if not producer_references_delivery:
             raise ValueError("stored delivery producer reference is invalid")
-        delivery_counts[agent_id] = delivery_counts.get(agent_id, 0) + 1
-        if delivery_counts[agent_id] > MAX_DELIVERIES_PER_AGENT:
-            raise ValueError("stored delivery count exceeds its fixed bound")
     return identity
