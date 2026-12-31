@@ -51,15 +51,15 @@ from .models import (
     UserInputError,
 )
 from .observer import ObserverEvent, RunObserver
-from .projection import CAPABILITY_LABELS, project_conversation
+from .projection import capability_label, project_conversation
 from .sanitization import render_model_answer, safe_display, sanitize_terminal_text
-from .screens.artifacts import ArtifactsScreen
+from .screens.artifacts import ArtifactScreen
 from .screens.catalog import CatalogScreen, SourceManagerAction
 from .screens.chat import ChatScreen
 from .screens.confirm import ConfirmScreen
 from .screens.editing import ScheduleScreen, SkillNameScreen
 from .screens.help import HelpScreen
-from .screens.jobs import JobsScreen
+from .screens.jobs import JobScreen
 from .screens.mcp import MCPManagementScreen, MCPSetupScreen
 from .screens.onboarding import (
     AgentCreateScreen,
@@ -69,14 +69,20 @@ from .screens.onboarding import (
 )
 from .screens.permissions import PermissionsScreen
 from .screens.result import ResultScreen
-from .screens.routines import RoutinesScreen, conversation_permission_text
+from .screens.routines import RoutineScreen, conversation_permission_text
 from .screens.selection import SelectionScreen
 from .screens.source_edit import SourceEditScreen
 from .widgets.approval import ApprovalPanel
-from .widgets.command_center import CommandSections
+from .widgets.command_center import (
+    ARTIFACT_ROWS,
+    CommandSections,
+    home_text,
+    paused_cards,
+)
 from .widgets.composer import (
     ComposerExitRequested,
     ComposerLimitReached,
+    ComposerStopRequested,
     ComposerSubmitted,
 )
 from .widgets.status import JobLines
@@ -84,7 +90,9 @@ from .widgets.transcript import TranscriptView
 from .widgets.welcome import WelcomeView
 
 # ANSI defaults defer foreground, background, and opacity to the terminal.
-# Daita supplies layout and semantic states, rather than a second color palette.
+# Daita supplies layout and semantic states, rather than a second color palette:
+# one accent for what is yours, focused or active; green and red for outcomes;
+# yellow only for what needs the person. Each is a colour of the terminal's own.
 DAITA_THEME = Theme(
     name="daita",
     primary="ansi_default",
@@ -97,6 +105,7 @@ DAITA_THEME = Theme(
     success="ansi_green",
     ansi=True,
     variables={
+        "daita-accent": "ansi_cyan",
         "ansi-background": "ansi_default",
         "ansi-foreground": "ansi_default",
         "surface": "ansi_default",
@@ -151,6 +160,8 @@ class DaitaApp(App[int]):
         self._observer = RunObserver(self)
         self._run_task: asyncio.Task[None] | None = None
         self._foreground_run_id: str | None = None
+        # The foreground run's result is in; its events may still be arriving.
+        self._run_ended = False
         self._foreground_tools: dict[str, str] = {}
         # Host questions arrive from any run at any time; review one at a time.
         self._approval_lock = asyncio.Lock()
@@ -158,6 +169,10 @@ class DaitaApp(App[int]):
         self.chat_resumed = asyncio.Event()
         self._pending_user_identity: str | None = None
         self._notice_numbers = itertools.count()
+        # call_id -> milliseconds, for the steps this window watched run.
+        self._step_durations: dict[str, int] = {}
+        # Typed while a run worked; sent in order once it finishes.
+        self._queued: list[str] = []
         self._pending_question: str | None = None
         self._partial_identity = "assistant.partial"
         self._partial_text = ""
@@ -594,6 +609,30 @@ class DaitaApp(App[int]):
                 sources, self.controller.source_types()
             )
 
+    async def refresh_artifacts(self) -> None:
+        """List the Artifacts tab's newest files, or the newest its search matches."""
+
+        # shortcut: one listing call's worth of rows; the search reaches older
+        # files. Page the list if browsing past the newest 100 is ever wanted.
+
+        screen = self.chat()
+        agent = self.controller.agent
+        if screen is None or agent is None or agent.connection != "connected":
+            return
+        sections = screen.query_one(CommandSections)
+        search = sections.artifact_search
+        try:
+            items = await self.controller.list_artifacts(
+                limit=ARTIFACT_ROWS, offset=0, newest_first=True, search=search or None
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+        # More may have been typed while the list loaded.
+        if sections.artifact_search == search:
+            sections.update_artifacts(items, search)
+
     async def refresh_background_status(self, *, notify_new: bool) -> None:
         """Refresh bounded read-only background indicators for the open TUI."""
 
@@ -624,7 +663,21 @@ class DaitaApp(App[int]):
                     for column in WorkColumn
                 }
                 if screen is not None:
-                    screen.query_one(CommandSections).update_work(board)
+                    paused: tuple[WorkCard, ...] = ()
+                    if screen.section == "work":
+                        # shortcut: the 50 routines the list call returns; page
+                        # it if an agent ever keeps more than that.
+                        try:
+                            paused = paused_cards(
+                                await self.controller.list_routines(),
+                                board.generated_at,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
+                    screen.query_one(CommandSections).update_work(board, paused)
+                    screen.set_home(home_text(board))
                 # Waiting jobs first: only the first few lines show.
                 self._job_cards = tuple(
                     card
@@ -647,19 +700,8 @@ class DaitaApp(App[int]):
                     }
                 self._known_work = current
             await self._reload_sources()
-            if screen is not None:
-                sections = screen.query_one(CommandSections)
-                if screen.section == "artifacts":
-                    try:
-                        sections.update_artifacts(
-                            await self.controller.list_artifacts(
-                                limit=20, offset=0, newest_first=True
-                            )
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        pass
+            if screen is not None and screen.section == "artifacts":
+                await self.refresh_artifacts()
             await self._refresh_status()
             needs_you = new_work.get(WorkColumn.NEEDS_YOU, 0)
             finished = new_work.get(WorkColumn.DONE, 0)
@@ -724,17 +766,30 @@ class DaitaApp(App[int]):
             )
             for run in runs
         }
-        await screen.set_blocks(
-            project_conversation(
-                runs,
-                tool_pairs=evidence,
-                jobs=await self.controller.conversation_jobs(conversation_id),
-                routine_results=await self.controller.conversation_routine_results(
-                    conversation_id
-                ),
-                show_thinking=self.controller.show_model_thinking(),
-            )
+        try:
+            source_names = {
+                source.id: source.display_name
+                for source in await self.controller.list_sources()
+            }
+        except Exception:
+            # The steps still read; they only lose the source's name.
+            source_names = {}
+        blocks = project_conversation(
+            runs,
+            tool_pairs=evidence,
+            source_names=source_names,
+            jobs=await self.controller.conversation_jobs(conversation_id),
+            routine_results=await self.controller.conversation_routine_results(
+                conversation_id
+            ),
+            show_thinking=self.controller.show_model_thinking(),
         )
+        for block in blocks:
+            if block.tool_card is not None:
+                block.tool_card.duration_ms = self._step_durations.get(
+                    block.tool_card.call_id
+                )
+        await screen.set_blocks(blocks)
         self._show_job_lines()
 
     def _reset_context_usage(self) -> None:
@@ -852,15 +907,18 @@ class DaitaApp(App[int]):
             return
         try:
             if section == "sources":
-                await self._manage_sources(initial_source_id=item_id)
-            elif section == "jobs":
-                await self._await_modal(JobsScreen(job_id=item_id))
-            elif section == "routines":
-                await self._await_modal(RoutinesScreen(routine_id=item_id))
+                if item_id is None:
+                    await self._add_source()
+                else:
+                    await self._manage_sources(item_id)
+            elif section == "jobs" and item_id is not None:
+                await self._await_modal(JobScreen(item_id))
+            elif section == "routines" and item_id is not None:
+                await self._await_modal(RoutineScreen(item_id))
             elif section == "result" and item_id is not None:
                 await self._await_modal(ResultScreen(delivery_id=item_id, title=title))
-            elif section == "artifacts":
-                await self._await_modal(ArtifactsScreen(artifact_id=item_id))
+            elif section == "artifacts" and item_id is not None:
+                await self._await_modal(ArtifactScreen(item_id))
             elif section == "memory":
                 await self._handle_command("/memory")
             await self.refresh_background_status(notify_new=False)
@@ -868,7 +926,12 @@ class DaitaApp(App[int]):
             chat.show_notice(safe_display(str(error), maximum=512))
         finally:
             if self.chat() is chat:
-                chat.action_focus_conversation()
+                # Closing an item returns to the tab it was opened from; only
+                # /memory answers in the chat.
+                if section == "memory":
+                    chat.action_focus_conversation()
+                else:
+                    chat.focus_section()
 
     async def _manage_conversation_permissions(self) -> None:
         """List what this conversation does without asking; choosing one revokes it."""
@@ -923,6 +986,38 @@ class DaitaApp(App[int]):
             group="foreground-interaction",
         )
 
+    async def on_composer_stop_requested(self, _event: ComposerStopRequested) -> None:
+        await self._settle_run()
+
+    def send_queued(self) -> None:
+        """Send what was typed during a run, once the chat is free to take it."""
+
+        self.run_worker(
+            self._send_queued(), name="composer-queued", group="foreground-interaction"
+        )
+
+    async def _send_queued(self) -> None:
+        while (
+            self._queued
+            and (screen := self.chat()) is not None
+            and self.controller.agent is not None
+            and (self._run_task is None or self._run_task.done())
+        ):
+            text = self._queued.pop(0)
+            screen.show_queued(self._queued)
+            await self.submit_composer(text)
+
+    def _return_queued(self) -> None:
+        """A run that did not finish sends nothing unasked: the text comes back."""
+
+        screen = self.chat()
+        if screen is None or not self._queued:
+            return
+        composer = screen.composer()
+        composer.load_text("\n".join((*self._queued, composer.text)).strip())
+        self._queued.clear()
+        screen.show_queued(self._queued)
+
     async def on_composer_limit_reached(self, _event: ComposerLimitReached) -> None:
         screen = self.chat()
         if screen is not None:
@@ -946,10 +1041,13 @@ class DaitaApp(App[int]):
                 "Waiting for the agent to reopen. Your input has been kept."
             )
             return
-        if self._run_task is not None and not self._run_task.done():
-            return
         text = raw.strip()
         if not text:
+            return
+        if self._run_task is not None and not self._run_task.done():
+            self._queued.append(text)
+            screen.composer().clear()
+            screen.show_queued(self._queued)
             return
         screen.composer().clear()
         screen.clear_notice()
@@ -1001,6 +1099,8 @@ class DaitaApp(App[int]):
             self._reset_context_usage()
             await self._replace_conversation_transcript()
             await self._refresh_status()
+            if outcome.kind == "notice" and screen.query_one(TranscriptView).is_empty:
+                return  # the empty chat's home screen already says it
         if outcome.kind == "exit":
             await self._request_exit()
             return
@@ -1125,23 +1225,15 @@ class DaitaApp(App[int]):
             result = await self._await_modal(MCPSetupScreen())
             await self._complete_mcp_screen(result)
             return
-        if screen_name == "jobs":
-            await self._await_modal(JobsScreen())
-            return
-        if screen_name == "routines":
-            await self._await_modal(RoutinesScreen())
-            await self.refresh_background_status(notify_new=False)
-            return
-        if screen_name == "work":
+        if screen_name in {"sources", "work", "artifacts"}:
+            # The tab is the page; its command only goes there.
             chat = self.chat()
             if chat is not None:
-                chat.action_section("work")
-            return
-        if screen_name == "artifacts":
-            await self._await_modal(ArtifactsScreen())
+                chat.action_section(screen_name)
             return
         if screen_name == "catalog":
             await self._manage_sources(
+                str(payload.get("source_id", "")),
                 notice=message,
                 notice_warning=bool(payload.get("catalog_notice_warning", False)),
             )
@@ -1233,24 +1325,56 @@ class DaitaApp(App[int]):
                     )
             return
 
+    async def _add_source(self) -> None:
+        """Connect a source from the Sources tab, then open it."""
+
+        known = {item.id for item in await self.controller.list_sources()}
+        setup = SourceSetupScreen()
+        if not await self._await_modal(setup):
+            return
+        await self._reload_sources()
+        await self._refresh_status()
+        notice, notice_warning = setup.connection_notice
+        added = [
+            item.id
+            for item in await self.controller.list_sources()
+            if item.active and item.id not in known
+        ]
+        if added:
+            await self._manage_sources(
+                added[0],
+                notice=notice or "Source attached.",
+                notice_warning=notice_warning,
+            )
+
     async def _manage_sources(
         self,
+        selected_source_id: str,
         *,
         notice: str = "",
         notice_warning: bool = False,
-        initial_source_id: str | None = None,
     ) -> None:
-        selected_source_id = initial_source_id
+        """Show one source and carry out what is chosen for it, until closed."""
+
         while True:
             sources = tuple(
                 source
                 for source in await self.controller.list_sources()
                 if source.active
             )
+            source = next(
+                (item for item in sources if item.id == selected_source_id),
+                None,
+            )
+            if source is None:
+                # Detached meanwhile: its tab no longer lists it either.
+                await self._show_home_guidance()
+                return
+            # Every source's resources: a relationship can lead to another source.
             resources_by_source = await asyncio.gather(
                 *(
-                    self.controller.list_catalog_resources(source_id=source.id)
-                    for source in sources
+                    self.controller.list_catalog_resources(source_id=item.id)
+                    for item in sources
                 )
             )
             resources = tuple(
@@ -1260,8 +1384,7 @@ class DaitaApp(App[int]):
             )
             action = await self._await_modal(
                 CatalogScreen(
-                    summary=await self.controller.catalog_summary(),
-                    sources=sources,
+                    sources=(source,),
                     resources=resources,
                     notice=notice,
                     notice_warning=notice_warning,
@@ -1275,26 +1398,6 @@ class DaitaApp(App[int]):
                 return
             if not isinstance(action, SourceManagerAction):
                 raise RuntimeError("invalid source manager action")
-            selected_source_id = action.source_id
-
-            if action.kind == "add":
-                setup = SourceSetupScreen()
-                if await self._await_modal(setup):
-                    notice, notice_warning = setup.connection_notice
-                    notice = notice or "Source attached."
-                    await self._reload_sources()
-                    await self._refresh_status()
-                continue
-
-            source = next(
-                (item for item in sources if item.id == selected_source_id),
-                None,
-            )
-            if source is None or selected_source_id is None:
-                notice = "The selected source is no longer active."
-                notice_warning = True
-                selected_source_id = None
-                continue
 
             if action.kind == "refresh":
                 try:
@@ -1390,16 +1493,16 @@ class DaitaApp(App[int]):
                     self.controller.conversation_id = None
                     self._reset_context_usage()
                     await self._replace_conversation_transcript()
-                    notice = (
-                        safe_display(
-                            source.display_name,
-                            fallback="Source",
-                        )
-                        + " detached. Started a new conversation."
-                    )
-                    selected_source_id = None
                     await self._reload_sources()
                     await self._refresh_status()
+                    await self._show_home_guidance()
+                    chat = self.chat()
+                    if chat is not None:
+                        chat.show_notice(
+                            safe_display(source.display_name, fallback="Source")
+                            + " detached. Started a new conversation."
+                        )
+                    return
                 continue
 
             raise RuntimeError("unknown source manager action")
@@ -1589,7 +1692,13 @@ class DaitaApp(App[int]):
 
     async def _execute_run(self, call: Awaitable[LoopExit], *, learning: bool) -> None:
         try:
-            await self._settle_result(await call, learning=learning)
+            try:
+                result = await call
+            finally:
+                # Events reach the window after the result does: text and steps
+                # still on their way must not reopen the live view.
+                self._run_ended = True
+            await self._settle_result(result, learning=learning)
         except asyncio.CancelledError:
             screen = self.chat()
             if screen is not None and not self._shutting_down:
@@ -1597,6 +1706,7 @@ class DaitaApp(App[int]):
                 screen.clear_activity()
                 await self._replace_conversation_transcript()
                 screen.show_notice("Run cancelled.")
+            self._return_queued()
             raise
         except Exception as error:
             screen = self.chat()
@@ -1611,8 +1721,10 @@ class DaitaApp(App[int]):
                         fallback="Run failed.",
                     )
                 )
+            self._return_queued()
         finally:
             self._foreground_run_id = None
+            self._run_ended = False
             self._foreground_tools.clear()
             self.invalidate_completion_cache()
             chat = self.chat()
@@ -1622,11 +1734,8 @@ class DaitaApp(App[int]):
             await self._refresh_status(running=False)
 
     def _on_run_done(self, task: asyncio.Task[None]) -> None:
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is not None and not isinstance(error, asyncio.CancelledError):
-            return
+        if not task.cancelled() and not self._shutting_down:
+            self.send_queued()
 
     async def _settle_result(self, result: LoopExit, *, learning: bool = False) -> None:
         self.controller.conversation_id = result.conversation_id
@@ -1649,6 +1758,8 @@ class DaitaApp(App[int]):
             screen.remove_block(self._pending_user_identity)
             self._pending_user_identity = None
         self._partial_text = ""
+        # The saved steps take the place of the live ones.
+        screen.clear_activity()
         await self._replace_conversation_transcript()
         if result.kind is LoopExitKind.COMPLETED and result.final_text:
             # Canonical assistant text is already in the transcript.
@@ -1737,6 +1848,8 @@ class DaitaApp(App[int]):
             return
         if event.run_id != self._foreground_run_id:
             return
+        if self._run_ended and event.kind is not AgentEventKind.MODEL_COMPLETED:
+            return
         screen = self.chat()
         if screen is None:
             return
@@ -1785,7 +1898,8 @@ class DaitaApp(App[int]):
                 and context_input_tokens >= 0
             ):
                 self._context_input_tokens = context_input_tokens or None
-            await self._refresh_status(running=True, state="working")
+            if not self._run_ended:
+                await self._refresh_status(running=True, state="working")
             return
         if event.kind is AgentEventKind.TOOL_STARTED:
             raw_tool_name = (
@@ -1800,6 +1914,7 @@ class DaitaApp(App[int]):
                 "catalog_search": "Searching catalog",
                 "catalog_describe": "Describing catalog",
                 "data_query": "Querying data source",
+                "data_write": "Writing data",
                 "python_execute": "Running Python",
                 "artifact_create": "Creating artifact",
                 "file_edit": "Editing local file",
@@ -1807,14 +1922,12 @@ class DaitaApp(App[int]):
                 "artifact_save_local": "Publishing local artifact",
             }.get(
                 tool_name,
-                f"Using {CAPABILITY_LABELS.get(tool_name, tool_name)}",
+                f"Using {capability_label(tool_name)}",
             )
             call_id = event.data.get("call_id")
             if isinstance(call_id, str):
                 self._foreground_tools[call_id] = activity
-                screen.step_started(
-                    call_id, CAPABILITY_LABELS.get(tool_name, tool_name)
-                )
+                screen.step_started(call_id, capability_label(tool_name))
             screen.set_activity(activity)
             await self._refresh_status(running=True, state=activity.casefold())
             return
@@ -1822,10 +1935,13 @@ class DaitaApp(App[int]):
             call_id = event.data.get("call_id")
             if isinstance(call_id, str):
                 self._foreground_tools.pop(call_id, None)
+                duration_ms = event.data.get("duration_ms")
+                if isinstance(duration_ms, int) and not isinstance(duration_ms, bool):
+                    self._step_durations[call_id] = duration_ms
                 screen.step_finished(
                     call_id,
                     success=event.data.get("success") is not False,
-                    duration_ms=event.data.get("duration_ms"),
+                    duration_ms=duration_ms,
                 )
             screen.set_activity(
                 next(reversed(self._foreground_tools.values()))

@@ -874,12 +874,14 @@ class Agent:
         offset: int = 0,
         caller_principal_id: str | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         """List a page of stored artifacts, including after history is cleared.
 
         Local owners can browse the whole home. Hosted callers see only artifacts
         produced under their authenticated principal. Pages use creation order;
         newest_first reverses that order for bounded recent inventory views.
+        search keeps the files whose name contains every word in it, in any case.
         """
         if (
             isinstance(limit, bool)
@@ -897,11 +899,14 @@ class Agent:
             )
         if not isinstance(newest_first, bool):
             raise ValueError("artifact newest_first must be a boolean")
+        if search is not None and (not isinstance(search, str) or len(search) > 256):
+            raise ValueError("artifact search must be text of at most 256 characters")
         return await self._embedded.list_artifacts(
             limit=limit,
             offset=offset,
             caller_principal_id=caller_principal_id,
             newest_first=newest_first,
+            search=search,
         )
 
     async def read_artifact(

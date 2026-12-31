@@ -2238,9 +2238,12 @@ class SQLStateStore:
         offset: int = 0,
         after: tuple[datetime, str] | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         if not isinstance(newest_first, bool):
             raise ValueError("artifact newest_first must be a boolean")
+        if search is not None and not isinstance(search, str):
+            raise ValueError("artifact search must be text")
         if limit is not None and (type(limit) is not int or not 1 <= limit <= 1000):
             raise ValueError("artifact page limit must be between 1 and 1000")
         if type(offset) is not int or offset < 0:
@@ -2275,6 +2278,7 @@ class SQLStateStore:
                 offset=offset,
                 after=after,
                 newest_first=newest_first,
+                search=search,
             ),
         )
 
@@ -2289,6 +2293,7 @@ class SQLStateStore:
         offset: int = 0,
         after: tuple[datetime, str] | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         return tuple(
             record.ref
@@ -2302,6 +2307,7 @@ class SQLStateStore:
                 offset=offset,
                 after=after,
                 newest_first=newest_first,
+                search=search,
             )
         )
 

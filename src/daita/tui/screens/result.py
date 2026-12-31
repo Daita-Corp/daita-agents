@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Label, Static
+from textual.widgets import Footer, Label, Static
 
 from daita import DeliveryState, DeliveryView, OutcomeState
 from daita.distribution import delivery_view
@@ -30,7 +30,7 @@ class ResultScreen(ModalScreen[None]):
         self._busy = True
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="result-manager"):
+        with Vertical(id="result-manager", classes="item-view"):
             yield Label(
                 safe_display(self._title, fallback="Result", maximum=120),
                 id="result-title",
@@ -43,9 +43,6 @@ class ResultScreen(ModalScreen[None]):
                 id="result-help",
                 markup=False,
             )
-            with Horizontal(id="result-actions"):
-                yield Button("Dismiss", id="result-dismiss", variant="primary")
-                yield Button("Close", id="result-close")
             yield Static("", id="result-error", markup=False)
             yield Footer()
 
@@ -72,11 +69,15 @@ class ResultScreen(ModalScreen[None]):
             exclusive=True,
         )
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "result-close":
-            self.action_close()
-        elif event.button.id == "result-dismiss":
-            self.action_dismiss_result()
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Decides which keys the row shows; each action still checks for itself.
+        if action == "dismiss_result":
+            return (
+                not self._busy
+                and self._item is not None
+                and self._item.state is not DeliveryState.ACKNOWLEDGED
+            )
+        return True
 
     async def _load(self) -> None:
         try:
@@ -94,14 +95,7 @@ class ResultScreen(ModalScreen[None]):
             if self.is_mounted:
                 self._busy = False
                 self._update_actions()
-                self.query_one(
-                    (
-                        "#result-close"
-                        if self.query_one("#result-dismiss", Button).disabled
-                        else "#result-dismiss"
-                    ),
-                    Button,
-                ).focus()
+                self.query_one("#result-detail-scroll", VerticalScroll).focus()
 
     async def _dismiss_result(self) -> None:
         self._busy = True
@@ -123,14 +117,8 @@ class ResultScreen(ModalScreen[None]):
                 self._update_actions()
 
     def _update_actions(self) -> None:
-        if not self.is_mounted:
-            return
-        self.query_one("#result-dismiss", Button).disabled = (
-            self._busy
-            or self._item is None
-            or self._item.state is DeliveryState.ACKNOWLEDGED
-        )
-        self.query_one("#result-close", Button).disabled = self._busy
+        if self.is_mounted:
+            self.refresh_bindings()
 
     def _show_error(self, error: Exception) -> None:
         self.query_one("#result-error", Static).update(

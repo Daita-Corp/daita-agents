@@ -350,6 +350,7 @@ async def _catalog(agent: Any, seeded: Seeded) -> object:
 async def _artifacts(agent: Any, seeded: Seeded) -> object:
     return (
         await agent.list_artifacts(),
+        await agent.list_artifacts(search="no file has this name"),
         await agent.read_artifact(seeded.artifact_id),
         await agent.export_destination(),
     )

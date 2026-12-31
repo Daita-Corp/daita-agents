@@ -116,9 +116,9 @@ async def test_closing_sources_updates_the_welcome_checklist(
             welcome = app.screen.query_one("#welcome", Static)
             assert "connect with /sources" in str(welcome.content)
 
-            await opened.attach(SQLiteSource(database, name="Records"))
+            source = await opened.attach(SQLiteSource(database, name="Records"))
             monkeypatch.setattr(app, "_await_modal", close_sources)
-            await app._manage_sources()
+            await app._manage_sources(source.id)
             await pilot.pause()
 
             assert "1 source connected" in str(welcome.content)

@@ -9,10 +9,10 @@ from io import StringIO
 import pytest
 from rich.color import ColorType
 from rich.console import Console, RenderableType
-from textual.widgets import Button, Collapsible, OptionList, Static
+from textual.widgets import Collapsible, Footer, Static
 
 from daita import connect
-from daita.artifacts import ArtifactError, ArtifactPayload, ArtifactRef
+from daita.artifacts import ArtifactError, ArtifactPayload
 from daita.artifacts.models import (
     ArtifactAuthorship,
     ArtifactProvenance,
@@ -26,11 +26,12 @@ from daita.artifacts.renderers import (
 from daita.tui.app import DaitaApp
 from daita.tui.screens.artifacts import (
     MAX_PREVIEW_BYTES,
-    ArtifactsScreen,
-    render_artifact_list_row,
+    ArtifactScreen,
+    render_artifact_overview,
     render_artifact_preview,
 )
 from daita.tui.screens.confirm import ConfirmScreen
+from daita.tui.widgets.command_center import ProjectionList
 from tests.artifacts._public_surface_support import (
     CanonicalMessage,
     MessageRole,
@@ -49,7 +50,7 @@ from tests.support.workspace import workspace_for
 from tests.tui._support import settle_until
 
 
-async def _wait_for_actions(manager: ArtifactsScreen) -> None:
+async def _wait_for_actions(manager: ArtifactScreen) -> None:
     workers = tuple(worker for worker in manager.workers if worker.node is manager)
     if workers:
         await asyncio.wait_for(manager.workers.wait_for_complete(workers), timeout=5)
@@ -219,19 +220,32 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
         async with app.run_test(size=(80, 24)) as pilot:
             try:
                 await app._show_chat()
-                await pilot.press(
-                    "/", "a", "r", "t", "i", "f", "a", "c", "t", "s", "enter", "enter"
-                )
+                chat = app.chat()
+                assert chat is not None
+                # The command goes to the tab; it opens no screen of its own.
+                await pilot.press("/", *"artifacts", "enter")
+                await settle_until(pilot, lambda: chat.section == "artifacts")
+                assert app.screen is chat
+                listing = chat.query_one("#command-artifacts", ProjectionList)
+
+                def listed() -> list[str | None]:
+                    return [
+                        listing.get_option_at_index(index).id
+                        for index in range(listing.option_count)
+                    ]
+
+                await settle_until(pilot, lambda: listed() == [ref.artifact_id])
+                await pilot.press("enter")
                 await settle_until(
-                    pilot, lambda: isinstance(app.screen, ArtifactsScreen)
+                    pilot, lambda: isinstance(app.screen, ArtifactScreen)
                 )
-                assert isinstance(app.screen, ArtifactsScreen)
+                assert isinstance(app.screen, ArtifactScreen)
                 manager = app.screen
                 await _wait_for_actions(manager)
-                listing = manager.query_one("#artifacts-list", OptionList)
-                await settle_until(pilot, lambda: listing.option_count == 1)
-                assert (
-                    manager.query_one("#artifacts-list", OptionList).option_count == 1
+                # The file is shown at once; nothing more to press.
+                detail = manager.query_one("#artifacts-detail", Static)
+                await settle_until(
+                    pilot, lambda: "surface payload" in str(detail.content)
                 )
                 details = manager.query_one("#artifacts-details", Collapsible)
                 assert details.collapsed
@@ -247,23 +261,9 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
                 await pilot.press("i")
                 await pilot.pause()
                 assert details.collapsed
-                assert not manager.query_one("#artifacts-next", Button).display
                 assert (
-                    manager.query_one("#artifacts-navigation").region.bottom
+                    manager.query_one(Footer).region.bottom
                     <= manager.query_one("#artifacts-manager").region.bottom
-                )
-                assert (
-                    manager.query_one("#artifacts-close", Button).region.right
-                    <= manager.query_one("#artifacts-navigation").region.right
-                )
-                await pilot.press("v")
-                await _wait_for_actions(manager)
-                detail = manager.query_one("#artifacts-detail", Static)
-                await settle_until(
-                    pilot, lambda: "surface payload" in str(detail.content)
-                )
-                assert "surface payload" in str(
-                    manager.query_one("#artifacts-detail", Static).content
                 )
 
                 await pilot.press("s")
@@ -287,22 +287,15 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
                 await pilot.pause()
                 assert isinstance(app.screen, ConfirmScreen)
                 await pilot.press("y")
-                await _wait_for_actions(manager)
-                await settle_until(pilot, lambda: listing.option_count == 0)
-                assert (
-                    manager.query_one("#artifacts-list", OptionList).option_count == 0
-                )
-                assert manager.query_one("#artifacts-delete", Button).disabled
-                assert "Artifact deleted" in str(
-                    manager.query_one("#artifacts-notice", Static).content
-                )
+                # Deleting the file closes it; the tab no longer lists it.
+                await settle_until(pilot, lambda: app.screen is chat)
+                await settle_until(pilot, lambda: listed() == [None])
+                assert chat.section == "artifacts"
                 assert await agent.list_artifacts() == ()
                 assert not (
                     agent.home / "artifacts" / ref.run_id / ref.artifact_id
                 ).exists()
                 assert (downloads / "result.txt").exists()
-                await pilot.press("escape")
-                assert app.screen is not manager
             finally:
                 app.exit(0)
 
@@ -318,79 +311,26 @@ async def test_artifact_command_manages_registered_files_after_history_clear(
 
 
 @pytest.mark.tui_driven
-async def test_artifact_manager_browses_all_pages_and_returns_from_deleted_last_page(
-    monkeypatch,
-):
-    ref, _, _ = _surface_records()
-    items = tuple(
-        replace(ref, artifact_id=f"artifact-{index:032x}") for index in range(51)
-    )
-    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
-
-    async def listing(*, limit, offset):
-        return items[offset : offset + limit]
-
-    async def delete(artifact_id):
-        nonlocal items
-        items = tuple(item for item in items if item.artifact_id != artifact_id)
-        return True
-
-    monkeypatch.setattr(app.controller, "list_artifacts", listing)
-    monkeypatch.setattr(app.controller, "delete_artifact", delete)
-    async with app.run_test(size=(100, 35)) as pilot:
-        try:
-            manager = ArtifactsScreen()
-            await app.push_screen(manager)
-            await _wait_for_actions(manager)
-            await pilot.pause()
-            assert manager.query_one("#artifacts-list", OptionList).option_count == 50
-            assert manager.query_one("#artifacts-previous", Button).disabled
-            await pilot.press("right")
-            await _wait_for_actions(manager)
-            await pilot.pause()
-            assert manager.query_one("#artifacts-list", OptionList).option_count == 1
-            assert manager.query_one("#artifacts-next", Button).disabled
-            await pilot.press("d")
-            await pilot.pause()
-            assert isinstance(app.screen, ConfirmScreen)
-            await pilot.press("y")
-            await _wait_for_actions(manager)
-            await pilot.pause()
-            assert manager.query_one("#artifacts-list", OptionList).option_count == 50
-            assert manager.query_one("#artifacts-previous", Button).disabled
-            assert manager.query_one("#artifacts-next", Button).disabled
-
-        finally:
-            app.exit(0)
-
-
-@pytest.mark.tui_driven
 @pytest.mark.parametrize("code", ["artifact_busy", "artifact_storage_failed"])
-async def test_artifact_manager_shows_deletion_failures_and_reloads_inventory(
-    monkeypatch, code
-):
+async def test_a_failed_delete_says_why_and_keeps_the_file_open(monkeypatch, code):
     ref, _, _ = _surface_records()
-    items: tuple[ArtifactRef, ...] = (ref,)
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
 
-    async def listing(*, limit, offset):
-        return items[offset : offset + limit]
+    async def read(artifact_id):
+        return ArtifactPayload(ref, b"x" * ref.byte_size)
 
     async def delete(artifact_id):
-        nonlocal items
-        if code == "artifact_storage_failed":
-            items = ()
         raise ArtifactError(
             code,
             "Cannot finish deletion.",
             {"stage": "delete_cleanup"} if code == "artifact_storage_failed" else {},
         )
 
-    monkeypatch.setattr(app.controller, "list_artifacts", listing)
+    monkeypatch.setattr(app.controller, "read_artifact", read)
     monkeypatch.setattr(app.controller, "delete_artifact", delete)
     async with app.run_test(size=(100, 35)) as pilot:
         try:
-            manager = ArtifactsScreen()
+            manager = ArtifactScreen(ref.artifact_id)
             await app.push_screen(manager)
             await _wait_for_actions(manager)
             await pilot.pause()
@@ -399,16 +339,8 @@ async def test_artifact_manager_shows_deletion_failures_and_reloads_inventory(
             await pilot.press("y")
             await _wait_for_actions(manager)
             await pilot.pause()
-            error = str(manager.query_one("#artifacts-error", Static).content)
-            assert code in error
-            assert "Artifact deleted" not in str(
-                manager.query_one("#artifacts-notice", Static).content
-            )
-            assert manager.query_one("#artifacts-list", OptionList).option_count == len(
-                items
-            )
-            assert not manager.query_one("#artifacts-close", Button).disabled
-
+            assert code in str(manager.query_one("#artifacts-error", Static).content)
+            assert app.screen is manager and manager.check_action("delete", ())
         finally:
             app.exit(0)
 
@@ -424,7 +356,7 @@ def test_artifact_preview_bounds_text_and_preserves_literal_markup():
     assert len(preview) < MAX_PREVIEW_BYTES + 100
 
 
-def test_generated_artifact_rows_show_readable_names_and_distinct_row_numbers():
+def test_a_generated_file_is_named_readably_above_its_preview():
     ref, _, _ = _surface_records()
     ref = replace(
         ref,
@@ -432,83 +364,46 @@ def test_generated_artifact_rows_show_readable_names_and_distinct_row_numbers():
         byte_size=1613,
         media_type="application/json",
     )
-    first = _render_text(render_artifact_list_row(ref, 1), width=64)
-    second = _render_text(render_artifact_list_row(ref, 2), width=64)
-    assert "Data profile" in first
-    assert "JSON" in first
-    assert "1.6 KB" in first
-    assert ref.created_at.astimezone().strftime("%I:%M:%S %p") in first
-    assert "1" * 32 not in first
-    assert ref.artifact_id not in first
-    assert first.lstrip().startswith("1 ")
-    assert second.lstrip().startswith("2 ")
+    overview = _render_text(render_artifact_overview(ref))
+    assert "Data profile" in overview
+    assert "JSON" in overview
+    assert "1.6 KB" in overview
+    assert "1" * 32 not in overview
+    assert ref.artifact_id not in overview
 
 
 @pytest.mark.tui_driven
 @pytest.mark.parametrize("size", [(80, 24), (100, 38)])
-async def test_artifact_manager_gives_previews_space_and_supports_keyboard_browsing(
-    monkeypatch, size
-):
+async def test_an_opened_file_shows_its_preview_and_scrolls(monkeypatch, size):
     ref, _, _ = _surface_records()
-    content = b'{"kind":"data_profile","columns":[{"name":"warehouse_id","count":14},{"name":"city","count":12}]}'
-    items = tuple(
-        replace(
-            ref,
-            artifact_id=f"artifact-{index:032x}",
-            filename="data-profile-job-" + "1" * 32 + ".json",
-            media_type="application/json",
-            byte_size=len(content),
-        )
-        for index in range(2)
+    # Enough columns that the preview has to scroll in the taller window too.
+    content = b'{"kind":"data_profile","columns":[%s]}' % b",".join(
+        b'{"name":"column_%d","count":14}' % index for index in range(12)
     )
-    reads = []
+    ref = replace(ref, media_type="application/json", byte_size=len(content))
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
 
-    async def listing(*, limit, offset):
-        return items[offset : offset + limit]
-
     async def read(artifact_id):
-        reads.append(artifact_id)
-        return ArtifactPayload(
-            next(item for item in items if item.artifact_id == artifact_id), content
-        )
+        return ArtifactPayload(ref, content)
 
-    monkeypatch.setattr(app.controller, "list_artifacts", listing)
     monkeypatch.setattr(app.controller, "read_artifact", read)
     async with app.run_test(size=size) as pilot:
         try:
-            manager = ArtifactsScreen()
+            manager = ArtifactScreen(ref.artifact_id)
             await app.push_screen(manager)
-            await _wait_for_actions(manager)
-            await pilot.pause()
-            await pilot.press("enter")
             await _wait_for_actions(manager)
             await pilot.pause()
             preview = manager.query_one("#artifacts-detail", Static)
             assert preview.render_line(1).text.startswith('  "kind":')
+            # The file has the window: all but a few rows are its preview.
             scrolling = manager.query_one("#artifacts-detail-scroll")
-            assert scrolling.region.height >= 3
-            if size[1] > 30:
-                assert scrolling.region.height >= 8
+            assert scrolling.region.height >= size[1] - 8
             await pilot.press("pagedown")
             await pilot.pause()
             assert scrolling.scroll_y > 0
-            delete = manager.query_one("#artifacts-delete", Button)
-            assert not delete.disabled
-            assert delete.styles.background.ansi == -1
-            assert delete.styles.color.ansi == 1
-            assert not manager.query_one("#artifacts-preview", Button).disabled
-            next_page = manager.query_one("#artifacts-next", Button)
-            assert next_page.disabled
-            assert next_page.styles.text_style.dim
-            await pilot.press("down", "enter")
-            await _wait_for_actions(manager)
-            await pilot.pause()
-            assert reads == [items[0].artifact_id, items[1].artifact_id]
-            assert manager.query_one("#artifacts-details", Collapsible).collapsed
-            assert scrolling.scroll_y == 0
+            assert manager.check_action("delete", ())
             assert (
-                manager.query_one("#artifacts-help").region.bottom
+                manager.query_one(Footer).region.bottom
                 <= manager.query_one("#artifacts-manager").region.bottom
             )
         finally:

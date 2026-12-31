@@ -1156,6 +1156,7 @@ class RemoteAgent:
         offset: int = 0,
         caller_principal_id: str | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         return await self._call("list_artifacts", locals())
 

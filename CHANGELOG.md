@@ -13,8 +13,8 @@ upgraded home; it says the home is newer and leaves it unchanged.
   share a run, each is given to one run across restarts, and a one-time trigger ends
   after its run. The confirm card shows the exact read and says that whoever can change
   what it reads can start a run. A check that keeps failing, or events that start more
-  than 20 runs in an hour, stop the routine for you to look at. `/routines` shows which
-  event started each run. In Python the schedule is an `EventSchedule`.
+  than 20 runs in an hour, stop the routine for you to look at. The routine's page shows
+  which event started each run. In Python the schedule is an `EventSchedule`.
 - **Files, tables, APIs and finished work can start a routine too.** Ask for "when a new
   invoice lands in this folder", "when a column is dropped", "when the build API says it
   failed" or "when that job finishes". A file counts once it has stopped changing, an API
@@ -47,7 +47,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   next write card. The table must already be enabled for writing.
   Any other write still asks, as does one whose foreign keys cascade into another
   table. A new prompt, new sources or a change to the table's write permission
-  ends it, and `w` in `/routines` revokes it. Each such write has a receipt marked
+  ends it, and `w` on the routine's page revokes it. Each such write has a receipt marked
   `approved_in_advance`. Routines saved before the upgrade keep asking.
 - **"Always allow" on a chat's or job's card.** Press `a` and this conversation,
   the jobs it starts and their sub-runs make the same kind of write to that table
@@ -82,6 +82,54 @@ upgraded home; it says the home is newer and leaves it unchanged.
   waits for your approval, and its cards name the conversation (`WorkCard.conversation_id`,
   also in `daita work show`). A job that failed now shows its notice in the chat at once;
   before, it appeared only after your next message.
+- **The terminal chat is quieter and shows more of the answer.** The steps the agent
+  takes between two pieces of text are one line, such as
+  `✓ 10 steps · Search catalog ×2 · Describe catalog ×5 · Query sales ×3`; a single step
+  shows what came back and how long it took. Ctrl+O opens each step with its query and
+  rows. Tables
+  in an answer are as wide as their content, with numbers right-aligned and gains and
+  losses in green and red, and an answer is formatted while it is still being written.
+  Under the answer one line offers `/save`, `/schedule` and `/learn` beside the time and
+  tokens used. The header shows how full the context is as a percentage.
+- **You can type while the agent works.** A message sent during a run waits and is sent
+  when the run ends; Esc stops the run and puts what you had lined up back in the box,
+  so nothing is sent unasked. An approval card that appears while you type waits until
+  you pause, so a `y` meant for your message cannot approve a write.
+- **The command menu opens above the message box and finds commands by any word.**
+  `/chedul` finds `/schedule`, and a word from a description finds its command. Enter
+  runs the chosen command, Tab only completes it.
+- **A card for a table write leads with the change.** Its title says what happens, such
+  as "Change 37 rows in invoices · Books", and sampled rows read as before and after:
+  `id=1042   status: open → overdue`. The exact arguments are still below.
+- **Every approval card says what is asked in its title**, such as "Save routine",
+  where it said "Approval needed" above the tool's internal name. What a thing is
+  called comes first and long text such as a routine's prompt comes last, in a column
+  no wider than 100 characters that stays inside its field when it wraps. Long text
+  shows its first four lines; `e` shows the rest.
+- **An empty chat shows where the agent stands**: what needs you, what is running, what
+  finished and what runs next.
+- **The Work tab is one list grouped by state**, with what needs you first and the
+  selected item's details beside it in a wide window. Before, four narrow columns cut
+  titles short.
+- **The Sources, Work and Artifacts tabs are the only pages.** `/sources`, `/work` and
+  `/artifacts` open their tab, and `/jobs` and `/routines` open Work. Enter on a row
+  opens that one source, routine, job, result or file, which fills the window, and Esc
+  returns to the tab. Before, each tab led to a second screen that listed everything
+  again, and an opened file got about eight lines. The Work tab now also lists paused
+  routines, and `a` on the Sources tab adds a source. Jobs that finished more than 7
+  days ago and routines that have ended are no longer listed in the terminal app;
+  `daita jobs list` and `daita routines list` show them.
+- **A routine, a job and a result each have one row of keys** where they had a row of
+  buttons as well, and it shows only the keys that apply: a paused routine offers
+  Resume, not Pause. A routine opens on its schedule, instruction and recent runs,
+  with its next run in your time zone; `x` shows the full record.
+- **Search stored files by name.** Press `/` on the Artifacts tab. It looks through
+  every stored file, not only the 100 newest the tab lists, and a file matches when
+  its name has every word you type. Enter opens the first match and Esc clears the
+  search. In Python, `Agent.list_artifacts(search="revenue 2025")` does the same.
+- **Colour means one thing each.** One accent, cyan from your terminal's own palette,
+  marks what is yours, selected or active; green and red mark outcomes; yellow is kept
+  for what needs you. Notices are no longer yellow.
 - **Lists you choose one item from work from the keyboard.** The first entry starts
   highlighted, the arrow keys move from the filter box, and Enter chooses. Before,
   Enter did nothing until you moved into the list and highlighted an entry.
@@ -92,7 +140,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   and mark what later calls may change. A call that differs in anything else
   still asks. A new prompt, new sources, or a change to the server's address,
   sign-in or the action itself ends it; checking the server again or connecting
-  another one does not. `w` in `/routines` now revokes writes and actions.
+  another one does not. `w` on the routine's page now revokes writes and actions.
 - **A continuing job is told what it has already written.** It was given only a
   receipt id and a time for each write, and only the first 256. Now it gets rows
   and writes for each table, and calls for each MCP action, counting every write.
@@ -132,6 +180,12 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
   default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are
   180 and may not exceed the attempt. Set both to 90 or less.
+- **`daita demo`, `create`, `run` and other one-shot commands work from your home
+  folder.** They stopped with "the user home directory cannot be a workspace"; the
+  terminal chat was not affected.
+- **The terminal chat no longer closes as an answer finishes or when you stop one.**
+  The last of the answer's text could reach the window just after the run ended and
+  close it with a `DuplicateIds` error. The answer was saved; reopening showed it.
 - **CLI commands no longer print a stray `InvalidStateError` traceback.**
   `daita routines create`, `pause` and `resume` worked, but could print one as they
   finished. Any client that closed just as the host sent it an event could too.
@@ -223,10 +277,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   pushed "approve" and "deny" out of view. The details now use the rows the window has
   instead of 11, and Page Up and Page Down scroll them. A card from a routine or job
   still shows at most 11 rows, so it does not cover the chat.
-- **`/sources` and `/routines` fit an 80 × 24 window.** The table tree and the six source
-  actions were out of view, and only one routine showed. In a window under 30 rows both
-  now fill it and their buttons take one row. The Sources and Tree graph buttons are
-  left out there; `s` and `g` still switch.
+- **A source's page fits an 80 × 24 window.** The table tree and the source's actions
+  were out of view. In a window under 30 rows its buttons take one row, and the
+  Resources and Tree graph buttons are left out; `r` and `g` still switch.
 
 ## 1.3.11 (2026-12-21)
 

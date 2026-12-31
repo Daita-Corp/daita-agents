@@ -70,6 +70,7 @@ class ArtifactRegistry(Protocol):
         offset: int = 0,
         after: tuple[datetime, str] | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRecord, ...]: ...
     async def list_artifact_refs(
         self,
@@ -82,6 +83,7 @@ class ArtifactRegistry(Protocol):
         offset: int = 0,
         after: tuple[datetime, str] | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]: ...
     async def begin_artifact_creation(
         self, record: ArtifactRecord, *, reserved: bool = False
@@ -260,6 +262,7 @@ class AgentHomeArtifactStore:
         limit: int | None = None,
         offset: int = 0,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         async with self._lifecycle_lock:
             self._require_available()
@@ -271,6 +274,7 @@ class AgentHomeArtifactStore:
                 limit=limit,
                 offset=offset,
                 newest_first=newest_first,
+                search=search,
             )
 
     async def list_outputs(self, run: RunInput) -> tuple[ArtifactRef, ...]:

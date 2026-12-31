@@ -21,9 +21,8 @@ from daita.catalog.models import (
 from daita.tui.app import DaitaApp
 from daita.tui.catalog_status import status_line, today_line, when_text
 from daita.tui.screens.catalog import CatalogScreen
-from daita.tui.widgets.composer import Composer
 from tests.support.host import StartHost, host_workspace, remote_agent
-from tests.tui._support import settle_until
+from tests.tui._support import open_source, settle_until
 from tests.tui.test_catalog import _create_sqlite_source
 
 NOW = datetime.now(UTC).replace(hour=15, minute=0, second=0, microsecond=0)
@@ -148,9 +147,7 @@ async def test_sources_screen_shows_status_and_toggles_keep_current(
         async with app.run_test(size=(100, 34)) as pilot:
             await app._show_chat()
             await pilot.pause()
-            composer = app.screen.query_one(Composer)
-            composer.load_text("/sources")
-            composer.action_submit()
+            await open_source(app, pilot, "Sales")
             await settle_until(
                 pilot,
                 lambda: isinstance(app.screen, CatalogScreen)

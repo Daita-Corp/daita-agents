@@ -1,4 +1,4 @@
-"""Display searchable and browsable views of the current catalog."""
+"""Show one source: its resources, its relationships and the actions on it."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from ..sanitization import safe_display, sanitize_terminal_text
 
 @dataclass(frozen=True)
 class SourceManagerAction:
-    """One source-management action selected from the sources screen."""
+    """One action chosen for the source on screen."""
 
     kind: str
     source_id: str | None = None
@@ -41,14 +41,18 @@ class CatalogGraphNode:
 
 
 class CatalogScreen(ModalScreen[SourceManagerAction | None]):
-    """Browse source catalogs and choose contextual source-management actions."""
+    """One source opened from the Sources tab.
+
+    It shows the sources it is given; the app gives it the one that was opened,
+    and every resource, so the tree graph can follow a relationship anywhere.
+    """
 
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "close", "Back", priority=True),
         Binding("up", "cursor_up", priority=True, show=False),
         Binding("down", "cursor_down", priority=True, show=False),
         Binding("enter", "toggle_current", priority=True, show=False),
-        Binding("s", "show_sources", "Sources", priority=True),
+        Binding("r", "show_sources", "Resources", priority=True),
         Binding("g", "show_graph", "Tree graph", priority=True),
         Binding("backspace", "graph_back", priority=True, show=False),
     ]
@@ -56,7 +60,6 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
     def __init__(
         self,
         *,
-        summary: Any,
         sources: tuple[Any, ...],
         resources: tuple[Any, ...],
         notice: str = "",
@@ -64,7 +67,6 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         initial_source_id: str | None = None,
     ) -> None:
         super().__init__()
-        self._summary = summary
         self._sources = sources
         self._resources = resources
         self._notice = notice
@@ -73,9 +75,10 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         self._source_ids = frozenset(source.id for source in sources)
         self._sources_by_id = {source.id: source for source in sources}
         self._resources_by_id = {resource.id: resource for resource in resources}
+        # The tree graph starts from a resource of a source on screen.
         self._ordered_resources = tuple(
             sorted(
-                resources,
+                (item for item in resources if item.source_id in self._source_ids),
                 key=lambda resource: (
                     resource.native_identity.casefold(),
                     resource.source_id,
@@ -97,8 +100,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="catalog-browser"):
-            yield Label("Sources", id="catalog-title", markup=False)
-            yield Static(self._summary_text(), id="catalog-summary", markup=False)
+            yield Label(self._title(), id="catalog-title", markup=False)
             if self._notice:
                 yield Static(
                     sanitize_terminal_text(
@@ -113,7 +115,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
                 )
             with Horizontal(id="catalog-modes"):
                 yield Button(
-                    "Sources",
+                    "Resources",
                     id="catalog-mode-sources",
                     variant="primary",
                 )
@@ -138,8 +140,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
             yield Static("", id="source-catalog-status", markup=False)
             # 15: with the 1-column gutter no column is too narrow for "Keep current".
             with ItemGrid(id="source-actions", min_column_width=15):
-                yield Button("Add source", id="source-add", variant="primary")
-                yield Button("Check now", id="source-refresh")
+                yield Button("Check now", id="source-refresh", variant="primary")
                 yield Button("Keep current", id="source-keep-current")
                 yield Button("Edit", id="source-edit")
                 yield Button("Permissions", id="source-permissions")
@@ -229,9 +230,6 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         if button_id == "catalog-graph-open":
             self._open_selected_graph_neighbor()
             return
-        if button_id == "source-add":
-            self.dismiss(SourceManagerAction("add"))
-            return
         actions = {
             "source-refresh": "refresh",
             "source-keep-current": "keep_current",
@@ -317,7 +315,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
             "default" if sources_visible else "primary"
         )
         self.query_one("#catalog-title", Label).update(
-            "Sources" if sources_visible else "Catalog tree graph"
+            self._title() if sources_visible else "Catalog tree graph"
         )
         if sources_visible:
             self.query_one("#catalog-tree", Tree).focus()
@@ -667,7 +665,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         tree.root.add_leaf(Text("No current resources", style="dim"))
         tree.root.expand()
         self.query_one("#catalog-graph-detail", Static).update(
-            "No resources are available. Attach or refresh a source first."
+            "No resources are available. Check now reads the source again."
         )
         self.query_one("#catalog-help", Static).update(
             "The tree graph is read-only catalog evidence."
@@ -704,11 +702,7 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         ):
             self.query_one(f"#{button_id}", Button).disabled = source_id is None
         if source_id is None:
-            message = (
-                "No sources are attached. Add one to make data available."
-                if not self._sources
-                else "Select a source or one of its resources to manage it."
-            )
+            message = "Select a source or one of its resources to manage it."
         else:
             source = self._sources_by_id[source_id]
             message = (
@@ -799,12 +793,10 @@ class CatalogScreen(ModalScreen[SourceManagerAction | None]):
         ):
             self._show_connection(source_id)
 
-    def _summary_text(self) -> str:
-        return (
-            f"{self._summary.active_source_count} sources  ·  "
-            f"{self._summary.resource_count} resources  ·  "
-            f"{self._summary.relationship_count} relationships"
-        )
+    def _title(self) -> str:
+        if len(self._sources) != 1:
+            return "Sources"
+        return safe_display(self._sources[0].display_name, fallback="Source")
 
     def _source_label(self, source: Any, resource_count: int) -> Text:
         label = Text()

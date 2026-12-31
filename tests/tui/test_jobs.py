@@ -15,11 +15,10 @@ from tests.tui._support import (
     ActivityBar,
     AgentEvent,
     AgentEventKind,
-    Button,
     DaitaApp,
     FrozenJsonObject,
     Input,
-    JobsScreen,
+    JobScreen,
     ObserverEvent,
     Static,
     TranscriptView,
@@ -28,18 +27,18 @@ from tests.tui._support import (
 )
 
 
-async def test_jobs_command_opens_interactive_manager_without_model_calls():
+async def test_jobs_command_opens_the_work_tab_without_model_calls():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
 
-    assert {
-        insertion
+    # Jobs are on the Work tab: /jobs still goes there, but /work is the one offered.
+    assert not any(
+        insertion.startswith("/jobs")
         for insertion, _display, _description in SLASH_COMMAND_COMPLETIONS
-        if insertion.startswith("/jobs")
-    } == {"/jobs"}
+    )
 
     listed = await app.controller.dispatch_command("/jobs")
     assert listed.kind == "screen"
-    assert listed.screen == "jobs"
+    assert listed.screen == "work"
 
     for removed_command in (
         "/jobs inspect job-running",
@@ -193,7 +192,7 @@ async def test_jobs_screen_shows_the_checklist_and_answers_a_waiting_job(
         job = await agent.start_job("Compare the months.")
         await wait_for_job(agent, job.job_id, in_state(JobState.WAITING_FOR_YOU))
         async with app.run_test(size=(110, 36)) as pilot:
-            await app.push_screen(JobsScreen())
+            await app.push_screen(JobScreen(job.job_id))
             for _ in range(40):
                 await pilot.pause(0.05)
                 detail = str(app.screen.query_one("#jobs-detail", Static).content)
@@ -202,12 +201,9 @@ async def test_jobs_screen_shows_the_checklist_and_answers_a_waiting_job(
             assert "Question for you:" in detail and "Which month?" in detail
             # Model-written checklist text is sanitized before it is shown.
             assert "[ ] Read ?[31mA" in detail and "\x1b" not in detail
-            assert app.screen.query_one("#jobs-cancel", Button).disabled is False
-            answer = app.screen.query_one("#jobs-answer", Input)
-            assert answer.disabled is False
-            answer.value = "September"
-            answer.focus()
-            await pilot.press("enter")
+            assert app.screen.check_action("cancel_job", ())
+            # Enter starts an answer; Enter again sends it.
+            await pilot.press("enter", *"September", "enter")
             for _ in range(40):
                 await pilot.pause(0.05)
                 if "Answered" in str(

@@ -43,7 +43,7 @@ Everything else is a fixed default, with no option to change it:
 - **A slot that comes while the previous run is still going is skipped** and
   recorded as **overlapped**.
 - **Skipped slots stay on the routine.** Inspecting it (`routine_inspect`,
-  `daita routines inspect` or `/routines`) shows how many slots it ever missed or
+  `daita routines inspect` or the routine's page in `/work`) shows how many slots it ever missed or
   overlapped and the time, kind and recording time of the latest 20. For 7 days
   after the last one, its card in `/work` shows the counts and
   `daita host status` names the agent. Slots skipped before home revision 5 were
@@ -150,8 +150,8 @@ or 16 KB for `data_query`, 1,000 items for the others), so return the newest ite
 only the fields you need. Events are kept for 90 days, up to 10,000 per agent; one
 that returns after it was dropped counts as new.
 
-`/routines` and `daita routines inspect` show the read, its last check and which event
-started each run. Daita checks only while its host runs, and catches up afterwards.
+The routine's page in `/work` and `daita routines inspect` show the read, its last check
+and which event started each run. Daita checks only while its host runs, and catches up afterwards.
 
 ### Files, tables, APIs and finished work
 
@@ -273,7 +273,7 @@ From the CLI or Python, pass `allow_writes`:
   it unless the same change lists `allow_writes` again; the card says so. A new
   title or schedule keeps it. If the table's write permission changes, the
   routine asks again until you allow it again.
-- **To revoke it,** press `w` in `/routines`, which also revokes
+- **To revoke it,** press `w` on the routine's page in `/work`, which also revokes
   [actions](#actions-without-asking), or save `"allow_writes": []`. This also
   stops a write that has not started.
 
@@ -364,14 +364,17 @@ survives a host restart and shows under Running on the work board as
 In the TUI:
 
 ```text
-/routines
+/work
 /routines create <what to do and when>
 /routines update <routine-id> <what to change>
 ```
 
-`/routines` opens the manager: the list, each routine's schedule, prompt,
-sources, usage and recent runs, and pause, resume, run-now and disable
-controls.
+`/work` opens the Work tab, which lists routines with jobs: those coming up,
+running, needing you, finished in the last 7 days, and paused. Enter on a
+routine opens its page: schedule, prompt, sources, usage and recent runs. Its
+keys pause, resume, run it now or disable it, and `x` shows the full record,
+which has the routine's ID. A routine that has ended is no longer listed
+there; `daita routines list` shows every routine.
 
 From the CLI:
 

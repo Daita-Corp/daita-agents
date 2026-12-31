@@ -198,7 +198,7 @@ async def test_a_foreground_write_shows_the_exact_sql_and_keeps_one_receipt(
         assert "Table: public.companies" in text
         assert "Connection: Company research" in text
         assert "SQL: INSERT INTO public.companies" in text
-        assert "1 insert, 0 update, 0 delete" in text
+        assert "Rows: 1 added." in text
     finally:
         await agent.close()
 

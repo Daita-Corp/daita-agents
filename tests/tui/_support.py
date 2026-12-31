@@ -37,7 +37,7 @@ __all__ = (
     "FrozenJsonObject",
     "Input",
     "Iterator",
-    "JobsScreen",
+    "JobScreen",
     "LoopExit",
     "LoopExitKind",
     "MockModelProvider",
@@ -52,7 +52,7 @@ __all__ = (
     "PermissionsScreen",
     "PickerOption",
     "RoutineState",
-    "RoutinesScreen",
+    "RoutineScreen",
     "SQLiteSource",
     "ScheduleKind",
     "ScheduledRoutineInspection",
@@ -100,6 +100,7 @@ __all__ = (
     "replace",
     "run_failure_notice",
     "sanitize_terminal_text",
+    "open_source",
     "settle_until",
     "sqlite3",
     "workspace_for",
@@ -202,7 +203,7 @@ from daita.tui.sanitization import sanitize_terminal_text
 from daita.tui.screens.catalog import CatalogScreen
 from daita.tui.screens.chat import ChatScreen
 from daita.tui.screens.confirm import ConfirmScreen
-from daita.tui.screens.jobs import JobsScreen
+from daita.tui.screens.jobs import JobScreen
 from daita.tui.screens.onboarding import (
     AgentCreateScreen,
     ModelConnectionsScreen,
@@ -210,7 +211,7 @@ from daita.tui.screens.onboarding import (
     SourceSetupScreen,
 )
 from daita.tui.screens.permissions import PermissionsScreen
-from daita.tui.screens.routines import RoutinesScreen
+from daita.tui.screens.routines import RoutineScreen
 from daita.tui.screens.selection import SelectionScreen
 from daita.tui.screens.source_edit import SourceEditScreen
 from daita.tui.widgets.approval import ApprovalPanel
@@ -302,6 +303,37 @@ async def settle_until(
         await pilot.pause()
         if ready():
             return
+
+
+async def open_source(app: DaitaApp, pilot: Pilot, name: str) -> None:
+    """Type /sources, then open the named source from the Sources tab."""
+
+    chat = app.chat()
+    assert chat is not None
+    chat.composer().load_text("/sources")
+    chat.composer().action_submit()
+    listing = chat.query_one("#command-sources", OptionList)
+
+    def row() -> int | None:
+        return next(
+            (
+                index
+                for index in range(listing.option_count)
+                if str(listing.get_option_at_index(index).prompt) == name
+            ),
+            None,
+        )
+
+    await settle_until(pilot, lambda: listing.has_focus and row() is not None)
+    listing.highlighted = row()
+    await pilot.press("enter")
+    await settle_until(
+        pilot,
+        lambda: (
+            isinstance(app.screen, CatalogScreen)
+            and any(tree.has_focus for tree in app.screen.query("#catalog-tree"))
+        ),
+    )
 
 
 class FormAgent:

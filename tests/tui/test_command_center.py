@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 from rich.text import Text
-from textual.widgets import OptionList, Static, Tab, Tabs
+from textual.widgets import Input, Static, Tab, Tabs
 
 from daita import connect
 from daita.tui.app import DaitaApp
 from daita.tui.models import TranscriptBlock
-from daita.tui.screens.artifacts import ArtifactsScreen
+from daita.tui.screens.artifacts import ArtifactScreen
 from daita.tui.screens.catalog import CatalogScreen
 from daita.tui.screens.help import HelpScreen
 from daita.tui.widgets.command_center import (
@@ -20,6 +20,7 @@ from daita.tui.widgets.transcript import TranscriptView
 from tests.artifacts._public_surface_support import _create_artifact_agent
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.tui._support import (
+    SourceSetupScreen,
     _create_sqlite_source,
     settle_until,
 )
@@ -143,7 +144,7 @@ async def test_tabs_show_one_view_preserve_draft_and_fit_terminal(
 
 
 @pytest.mark.parametrize("section", ["sources", "artifacts"])
-async def test_projection_opens_exact_owner_item_and_restores_composer(
+async def test_a_tab_row_opens_its_item_and_esc_returns_to_the_tab(
     tmp_path, start_host: StartHost, section
 ):
     # A real registered artifact keeps navigation tied to current inventory.
@@ -164,7 +165,7 @@ async def test_projection_opens_exact_owner_item_and_restores_composer(
     app.controller.agent = agent
     targets = {
         "sources": (CatalogScreen, "#catalog-tree", source.id),
-        "artifacts": (ArtifactsScreen, "#artifacts-list", artifact.artifact_id),
+        "artifacts": (ArtifactScreen, "", artifact.artifact_id),
     }
     async with app.run_test(size=(140, 40)) as pilot:
         try:
@@ -198,27 +199,67 @@ async def test_projection_opens_exact_owner_item_and_restores_composer(
                         isinstance(screen, CatalogScreen)
                         and screen._selected_source_id() == expected_id
                     )
-                picked = screen.query_one(selector, OptionList)
                 return (
-                    picked.highlighted is not None
-                    and picked.get_option_at_index(picked.highlighted).id == expected_id
+                    isinstance(screen, ArtifactScreen)
+                    and screen._artifact_id == expected_id
                 )
 
             await settle_until(pilot, opened_on_item)
-            assert isinstance(app.screen, screen_type)
-            if section == "sources":
-                assert isinstance(app.screen, CatalogScreen)
-                assert app.screen._selected_source_id() == expected_id
-            else:
-                selected = app.screen.query_one(selector, OptionList)
-                assert selected.highlighted is not None
-                assert (
-                    selected.get_option_at_index(selected.highlighted).id == expected_id
-                )
             await pilot.press("escape")
-            await pilot.pause()
-            assert app.chat() is chat
-            assert chat.focused is chat.composer()
+            await settle_until(pilot, lambda: app.screen is chat)
+            # Back on the tab's list, ready for the next row; the draft waits.
+            await settle_until(pilot, lambda: chat.focused is listing)
+            assert chat.section == section
             assert chat.composer().text == "keep this draft"
+            if section == "sources":
+                # The tab is also where a source is added.
+                await pilot.press("a")
+                await settle_until(
+                    pilot, lambda: isinstance(app.screen, SourceSetupScreen)
+                )
+                assert isinstance(app.screen, SourceSetupScreen)
+        finally:
+            app.exit(0)
+
+
+async def test_artifacts_tab_searches_by_name_and_esc_clears_it(
+    tmp_path, start_host: StartHost
+):
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    harness = await start_host()
+    built, artifact = await _create_artifact_agent(harness.root, "search", downloads)
+    await built.close()
+    agent = await connect("search", cwd=harness.work(), root=harness.root)
+    app = DaitaApp(
+        root=harness.root, start_bootstrap=False, workspace=host_workspace(harness)
+    )
+    app.controller.agent = agent
+    async with app.run_test(size=(140, 40)) as pilot:
+        try:
+            await app._show_chat()
+            chat = app.chat()
+            assert chat is not None
+            chat.action_section("artifacts")
+            listing = chat.query_one("#command-artifacts", ProjectionList)
+            box = chat.query_one("#artifact-search", Input)
+
+            def shown() -> list[str | None]:
+                return [
+                    listing.get_option_at_index(index).id
+                    for index in range(listing.option_count)
+                ]
+
+            await settle_until(pilot, lambda: shown() == [artifact.artifact_id])
+            await pilot.press("slash", *"zzz")
+            assert chat.focused is box
+            # No file has that name: only the line saying so is left.
+            await settle_until(pilot, lambda: shown() == [None])
+            await pilot.press("escape")
+            await settle_until(pilot, lambda: shown() == [artifact.artifact_id])
+            assert chat.section == "artifacts" and chat.focused is listing
+            assert box.value == ""
+            await pilot.press("slash", *artifact.filename[:3], "enter")
+            await settle_until(pilot, lambda: isinstance(app.screen, ArtifactScreen))
         finally:
             app.exit(0)

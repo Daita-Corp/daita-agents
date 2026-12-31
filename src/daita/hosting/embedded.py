@@ -4072,6 +4072,7 @@ class EmbeddedAgent:
         offset: int,
         caller_principal_id: str | None = None,
         newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         async with self._artifact_publication_lock:
             self._require_open()
@@ -4081,6 +4082,7 @@ class EmbeddedAgent:
                 limit=limit,
                 offset=offset,
                 newest_first=newest_first,
+                search=search,
             )
 
     async def read_artifact(

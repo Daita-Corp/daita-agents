@@ -6,6 +6,8 @@ import asyncio
 from dataclasses import replace
 from datetime import timedelta
 
+from textual.widgets import Markdown
+
 from daita import ConversationRun, JobState, Transcript
 from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
 from daita.loop.models import RunInput
@@ -21,7 +23,6 @@ from tests.tui._support import (
     AgentEventKind,
     ChatScreen,
     ClipboardResult,
-    CollapsibleTitle,
     Composer,
     ConfirmScreen,
     DaitaApp,
@@ -50,6 +51,7 @@ from tests.tui._support import (
     osc52_sequence,
     pytest,
     sanitize_terminal_text,
+    settle_until,
     workspace_for,
 )
 
@@ -109,7 +111,7 @@ def test_context_window_copy_is_compact_exact_and_warns_near_capacity():
     healthy = context_window_text(8_500, 32_000)
     warning = context_window_text(25_000, 32_000)
     critical = context_window_text(30_000, 32_000)
-    assert healthy.plain == "ctx 8.5K / 32K"
+    assert healthy.plain == "ctx 27%"
     assert healthy.style == "dim"
     assert warning.style == "yellow"
     assert critical.style == "red"
@@ -117,11 +119,11 @@ def test_context_window_copy_is_compact_exact_and_warns_near_capacity():
         format_token_count(-1)
 
 
-def test_answer_summary_reports_queries_rows_steps_time_and_tokens():
+def test_answer_summary_reports_time_and_tokens():
     from datetime import timedelta
 
     from daita import LoopExitKind, Transcript
-    from daita.llm.models import ModelUsage, ToolCall, ToolResultBlock
+    from daita.llm.models import ModelUsage
     from daita.loop.models import RunInput
     from daita.tui.projection import run_summary_text
 
@@ -138,28 +140,8 @@ def test_answer_summary_reports_queries_rows_steps_time_and_tokens():
         final_text="answer",
         usage=ModelUsage(input_tokens=3_000, output_tokens=200),
     )
-    pairs = (
-        (
-            ToolCall(id="c1", name="data_query"),
-            ToolResultBlock(
-                call_id="c1",
-                output={
-                    "data": {"columns": ["n"], "rows": [{"n": 1}], "total_rows": 1_204}
-                },
-            ),
-        ),
-        (
-            ToolCall(id="c2", name="data_query"),
-            ToolResultBlock(call_id="c2", output={"error": {}}, is_error=True),
-        ),
-        (ToolCall(id="c3", name="catalog_search"), None),
-    )
-    assert run_summary_text(result, transcript, pairs) == (
-        "2 queries · 1,204 rows · 3 steps · 4.1s · 3.2K tokens"
-    )
-    assert run_summary_text(result, transcript, ()) == (
-        "answered directly · 4.1s · 3.2K tokens"
-    )
+    # The steps above an answer say what ran; this line says what it cost.
+    assert run_summary_text(result, transcript) == "4.1s · 3.2K tokens"
 
 
 @pytest.mark.tui_driven
@@ -254,10 +236,9 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             await pilot.pause()
             transcript = chat.query_one(TranscriptView)
             assert "Streaming answer with **details**" in transcript.copy_text()
-            assert (
-                transcript.query_one("#block-assistant-partial", Static).content
-                == "Streaming answer with **details**"
-            )
+            partial = transcript.query_one("#block-assistant-partial", Markdown)
+            await settle_until(pilot, lambda: partial.source.endswith("details**"))
+            assert partial.source == "Streaming answer with **details**"
 
             # A retried call drops only its own text, not an earlier call's.
             def second_call(kind: AgentEventKind, **data: object) -> ObserverEvent:
@@ -280,10 +261,10 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             )
             await app.on_observer_event(second_call(delta_kind, text=" whole"))
             await pilot.pause()
-            assert (
-                transcript.query_one("#block-assistant-partial", Static).content
-                == "Streaming answer with **details** whole"
-            )
+            # Text that was taken back is rendered again from the start.
+            partial = transcript.query_one("#block-assistant-partial", Markdown)
+            await settle_until(pilot, lambda: partial.source.endswith("whole"))
+            assert partial.source == "Streaming answer with **details** whole"
 
             completed = AgentEvent(
                 kind=AgentEventKind.MODEL_COMPLETED,
@@ -305,7 +286,7 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             )
             await app.on_observer_event(ObserverEvent(completed))
             await pilot.pause()
-            assert "ctx 8.5K / 32K" in str(context.content)
+            assert "ctx 27%" in str(context.content)
 
             for tool_name, expected in (
                 ("toolbox_search", "Searching toolboxes"),
@@ -387,8 +368,10 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
             )
             await app.on_observer_event(ObserverEvent(tool_completed))
             assert "Reading file" in str(activity.content)
-            # Finished steps stay visible as a timeline with their outcome.
-            assert "✓ Query data  0.0s" in str(activity.content)
+            # The run's finished steps share one line in the conversation.
+            await pilot.pause()
+            (steps,) = chat.query(".tool-line.-live").results(Static)
+            assert str(steps.content).endswith("· Query data")
             await app.on_observer_event(
                 ObserverEvent(
                     AgentEvent(
@@ -407,7 +390,10 @@ async def test_live_activity_and_exact_model_context_update_from_observation(
                 )
             )
             assert "Waiting for model" in str(activity.content)
-            assert "✗ Read file" in str(activity.content)
+            await pilot.pause()
+            # A later step joins that line, which also says what failed.
+            (steps,) = chat.query(".tool-line.-live").results(Static)
+            assert str(steps.content).endswith("· 1 failed")
 
             run_completed = AgentEvent(
                 kind=AgentEventKind.RUN_COMPLETED,
@@ -467,6 +453,88 @@ async def test_composer_submit_runs_agent_once(start_host: StartHost):
 
 
 @pytest.mark.tui_driven
+async def test_text_that_arrives_after_the_run_ended_does_not_reopen_the_answer(
+    start_host: StartHost,
+):
+    from daita import LoopExitKind
+
+    harness = await start_host()
+    opened = await remote_agent(harness, "late-text")
+    answer: asyncio.Future[LoopExit] = asyncio.get_running_loop().create_future()
+    settling, proceed = asyncio.Event(), asyncio.Event()
+
+    async def fake_run(message: str, **_kwargs: object) -> LoopExit:
+        return await answer
+
+    async def paused_runs(
+        conversation_id: str, *, caller_principal_id: str | None = None
+    ) -> tuple[ConversationRun, ...]:
+        settling.set()
+        await proceed.wait()
+        return ()
+
+    opened.run = fake_run  # type: ignore[method-assign]
+    opened.conversation_runs = paused_runs  # type: ignore[method-assign]
+    app = DaitaApp(
+        root=harness.root, start_bootstrap=False, workspace=host_workspace(harness)
+    )
+    app.controller.agent = opened
+
+    def event(kind: AgentEventKind, **data: object) -> ObserverEvent:
+        return ObserverEvent(
+            AgentEvent(
+                kind=kind,
+                occurred_at=datetime.now(UTC),
+                run_id="run-late",
+                conversation_id="conv-late",
+                data=FrozenJsonObject.from_mapping(data),
+            )
+        )
+
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app._show_chat()
+            await pilot.pause()
+            await app.submit_composer("how do the tables relate?")
+            await app.on_observer_event(
+                event(AgentEventKind.RUN_STARTED, agent_id=opened.id)
+            )
+            delta = AgentEventKind.MODEL_TEXT_DELTA
+            await app.on_observer_event(
+                event(delta, model_call_index=1, text="Half an answer")
+            )
+            await pilot.pause()
+            chat = app.chat()
+            assert chat is not None
+            transcript = chat.query_one(TranscriptView)
+            assert "Half an answer" in transcript.copy_text()
+
+            answer.set_result(
+                LoopExit(
+                    run_id="run-late",
+                    conversation_id="conv-late",
+                    kind=LoopExitKind.COMPLETED,
+                    reason="done",
+                    created_at=datetime.now(UTC),
+                    final_text="Half an answer, and the rest",
+                )
+            )
+            await settling.wait()
+            # The result is in and the live answer is closed; its last text lands now.
+            await app.on_observer_event(
+                event(delta, model_call_index=1, text=", and the rest")
+            )
+            assert "and the rest" not in transcript.copy_text()
+            proceed.set()
+            assert app._run_task is not None
+            await app._run_task
+            await pilot.pause()
+            app.exit(0)
+    finally:
+        await opened.close()
+
+
+@pytest.mark.tui_driven
 async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
     start_host: StartHost,
 ):
@@ -501,10 +569,13 @@ async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
 
             chat = app.chat()
             assert chat is not None
-            assert chat.query_one("#next-steps").display is True
-            summaries = list(chat.query(".transcript-summary").results(Static))
-            assert len(summaries) == 2
-            assert "answered directly" in str(summaries[-1].content)
+            # Each answer says what it cost; only the latest offers its commands.
+            await settle_until(pilot, lambda: len(chat.query(".answer-actions")) == 2)
+            assert [line.display for line in chat.query(".answer-actions")] == [
+                False,
+                True,
+            ]
+            assert len(chat.query(".answer-stats")) == 2
             last_run = app.controller.last_answer
             assert last_run is not None
             assert last_run[0] == conversation_id
@@ -534,7 +605,7 @@ async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
 
             await app._handle_command("/new")
             await pilot.pause()
-            assert chat.query_one("#next-steps").display is False
+            assert not any(line.display for line in chat.query(".answer-actions"))
             stale = await app.controller.dispatch_command("/save")
             assert stale.kind == "notice" and "Ask a question first" in stale.message
             assert "First question" not in transcript.copy_text()
@@ -609,7 +680,7 @@ async def test_transcript_history_supports_review_and_latest_navigation():
 
 
 @pytest.mark.tui_driven
-async def test_ctrl_o_toggles_tool_calls_without_exiting_chat():
+async def test_ctrl_o_opens_and_closes_the_steps_without_exiting_chat():
     app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
     async with app.run_test(size=(80, 24)) as pilot:
         try:
@@ -631,33 +702,45 @@ async def test_ctrl_o_toggles_tool_calls_without_exiting_chat():
                             details=ToolCardDetails(summary="Returned one record"),
                         ),
                     ),
+                    TranscriptBlock(
+                        "tool",
+                        "tool-two",
+                        tool_card=ToolCardState(
+                            run_id="run-one",
+                            call_id="call-two",
+                            capability_id="data.query",
+                            label="Query records",
+                            state="done",
+                        ),
+                    ),
                     TranscriptBlock("assistant", "assistant-one", "Done"),
                 )
             )
             composer = chat.query_one(Composer)
             composer.focus()
+            await pilot.pause()
             cards = list(chat.query(ToolCard))
-            assert len(cards) == 1
-            assert cards[0].display is False
-
-            await pilot.press("ctrl+o")
-            await pilot.pause()
-            assert app.screen is chat
-            assert cards[0].display is True
-            assert composer.has_focus is True
-            title = cards[0].query_one(CollapsibleTitle)
-            assert title.styles.color.ansi == -1
-            title.focus()
-            await pilot.press("enter")
-            await pilot.pause()
+            assert len(cards) == 2
+            # Steps that ran together are one line; the steps themselves are closed.
+            steps = chat.query_one(".steps-line", Static)
+            assert str(steps.content) == "✓ 2 steps · Query records ×2"
+            assert steps.region.height == 1
             detail = cards[0].query_one("#tool-detail-call-one", Static)
-            assert "Returned one record" in str(detail.content)
-            assert detail.styles.color.ansi == -1
+            assert detail.region.height == 0
 
             await pilot.press("ctrl+o")
             await pilot.pause()
             assert app.screen is chat
-            assert cards[0].display is False
+            assert composer.has_focus is True
+            assert "Returned one record" in str(detail.content)
+            assert detail.region.height > 0
+            assert detail.styles.color.ansi == -1
+            assert steps.region.height == 0
+
+            await pilot.press("ctrl+o")
+            await pilot.pause()
+            assert app.screen is chat
+            assert detail.region.height == 0
             app.exit(0)
 
         finally:
@@ -815,3 +898,27 @@ async def test_the_same_command_notice_shows_each_time_it_is_asked_for(monkeypat
 
         assert len(chat.query(".transcript-notice")) == 2
         app.exit(0)
+
+
+def test_a_step_reads_as_one_line_and_signed_numbers_are_recognized():
+    from daita.tui.projection import capability_label
+    from daita.tui.widgets.tool_card import NUMBER, step_line, steps_line
+
+    line = step_line("Query Books", state="done", outcome="4 rows", duration_ms=120)
+
+    def ran(label: str, state: str = "done") -> ToolCardState:
+        return ToolCardState("run", "call", None, label, state=state, outcome="4 rows")
+
+    # One step reads as itself; several read as what ran, how often and what failed.
+    assert steps_line([ran("Query Books")]).plain == "✓ Query Books · 4 rows"
+    several = steps_line(
+        [ran("Search catalog"), ran("Query Books"), ran("Query Books", "failed")]
+    )
+    assert several.plain == "✓ 3 steps · Search catalog · Query Books ×2 · 1 failed"
+    assert steps_line([ran("Query Books", "failed")] * 2).plain.startswith("✗ 2 steps")
+    # A step never shows a raw tool name: one without a label is put in plain words.
+    assert capability_label("data_write") == "Write data"
+    assert capability_label("job_start") == "Job start"
+    assert line.plain == "✓ Query Books · 4 rows · 0.1s"
+    assert NUMBER.fullmatch("-63,808") and NUMBER.fullmatch("+0.4%")
+    assert not NUMBER.fullmatch("Europe")

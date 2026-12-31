@@ -58,6 +58,10 @@ async def test_artifact_inventory_rejects_unbounded_or_invalid_pages(tmp_path: P
         for value in invalid_orders:
             with pytest.raises(ValueError, match="newest_first"):
                 await agent.list_artifacts(newest_first=value)
+        invalid_searches: tuple[Any, ...] = (1, "x" * 257)
+        for value in invalid_searches:
+            with pytest.raises(ValueError, match="search"):
+                await agent.list_artifacts(search=value)
     finally:
         await agent.close()
 
