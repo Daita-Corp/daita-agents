@@ -157,6 +157,8 @@ class ProviderFailurePhase(str, Enum):
 
 # Diagnostic code of an INVALID_REQUEST whose cause is one tool's definition.
 TOOL_DEFINITION_REJECTED = "tool_definition_rejected"
+# Diagnostic code of a MALFORMED_RESPONSE whose complete reply Daita could not read.
+UNREADABLE_REPLY = "unreadable_reply"
 
 _DIAGNOSTIC_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _STRUCTURAL_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,95}\Z")

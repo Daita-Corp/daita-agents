@@ -462,7 +462,8 @@ extensions, no outside files):
   Scratchpad SQL cannot introduce values, so an export is never a table the
   model typed; `file_write` with a `.xlsx` name makes that workbook instead.
 - A combined input `{alias, artifact_id}` reads a CSV or Parquet artifact, and
-  the combining SQL may also read scratch tables, so one input is enough. A
+  the combining SQL may also read scratch tables, so one input is enough. An
+  input that names the scratchpad itself is refused with that rule. A
   folder input's `sql` defaults to `SELECT * FROM data`. An input too large
   for the join's shared budget is refused with `combined_input_truncated`,
   whose recovery suggests saving each input with `save_as` first: each save

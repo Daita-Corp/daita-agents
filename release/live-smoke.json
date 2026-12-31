@@ -1,5 +1,5 @@
 {
-  "surface_digest": "sha256:6d542fc384e0e2789f8ecde7d3cd21c6bea7276f46635b6b027c4e7ddedd5e57",
+  "surface_digest": "sha256:7ddac04f2811912568d70610399895679503ce7082f2da5e25a8136dd8f9da5b",
   "recorded_on": "2026-12-31",
   "billing": "subscription",
   "cases": {
@@ -21,7 +21,7 @@
     "tests/live/jobs/test_jobs.py::test_live_done_card_lists_files_the_subruns_saved": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_asks_and_uses_the_answer": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_fans_out_background_subruns_and_answers_from_them": "passed",
-    "tests/live/jobs/test_jobs.py::test_live_job_interrupted_by_a_restart_resumes_and_finishes": "passed_on_rerun",
+    "tests/live/jobs/test_jobs.py::test_live_job_interrupted_by_a_restart_resumes_and_finishes": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_performs_one_approved_write": "passed",
     "tests/live/jobs/test_jobs.py::test_live_two_part_analysis_job_delegates_and_delivers": "passed",
     "tests/live/learning/test_stated_in_chat.py::test_live_model_remembers_a_stated_rule_and_uses_it_in_a_new_chat": "passed",
@@ -33,7 +33,7 @@
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[each-new-row]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[new-file]": "passed",
-    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed",
+    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed_on_rerun",
     "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_fails_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",

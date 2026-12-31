@@ -1598,6 +1598,17 @@ class DataCapabilityDomain:
                     ModelSensitivity(cast(str, prepared[-1]["_sensitivity"]))
                 )
                 continue
+            if (
+                item.get("source_id") == SCRATCHPAD_SOURCE_ID
+                and self._scratchpad is not None
+            ):
+                raise CapabilityInputError(
+                    "combined_query_invalid",
+                    f"Input {alias} names the scratchpad. The combining sql reads "
+                    "saved tables by name, without an input.",
+                    {"input_alias": alias, "tables": readable},
+                    recovery=_CORRECT_SQL,
+                )
             if "path_pattern" in item and "sql" not in item:
                 item = {**item, "sql": "SELECT * FROM data"}
             elif "sql" not in item and "resource_id" not in item:

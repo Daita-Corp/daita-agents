@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from uuid import uuid4
 
 from ...._json import canonical_json
-from ...errors import ModelProviderError, ProviderErrorCode
+from ...errors import (
+    UNREADABLE_REPLY,
+    ModelProviderError,
+    ProviderErrorCode,
+    ProviderFailureDiagnostic,
+    ProviderFailurePhase,
+)
 from ...models import (
     CanonicalMessage,
     FinishReason,
@@ -43,7 +50,7 @@ _MAX_JSON_DEPTH = 32
 _MAX_JSON_NODES = 100_000
 
 
-_CONTROL_PROMPT = """\
+_PROMPT = """\
 Act only as the model inside Daita's direct model/tool loop. Daita, not this
 client, owns the transcript and executes tools. Do not inspect or modify local
 files, run commands, browse, call MCP servers, use plugins, delegate work, or
@@ -55,23 +62,42 @@ When a response schema is supplied, return one value matching that schema.
 Otherwise return exactly the supplied response-envelope schema. Use kind
 "tool_calls" only to propose calls to tools declared in the request document;
 Daita will validate and execute them. Use kind "message" for a terminal answer.
-For each proposed call, arguments_json must contain exactly one JSON-encoded
-object with that tool's arguments, and text may be an empty string. A terminal
+For each proposed call, {arguments_rule}, and text may be an empty string. A terminal
 message must have non-empty text. Do not wrap the structured response in Markdown.
 """
+
+
+_CONTROL_PROMPT = _PROMPT.format(
+    arguments_rule=(
+        "arguments_json must contain exactly one JSON-encoded\n"
+        "object with that tool's arguments"
+    )
+)
+
+
+# For a client that accepts an open object in its schema. As text inside JSON, a
+# reply with several calls could leave one call's quoting open and swallow the next.
+_PLAIN_ARGUMENTS_PROMPT = _PROMPT.format(
+    arguments_rule="arguments must be an object with that tool's arguments"
+)
 
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex}"
 
 
-def _response_envelope_schema(request: ModelRequest) -> dict[str, object]:
+def _response_envelope_schema(
+    request: ModelRequest, *, plain_arguments: bool = False
+) -> dict[str, object]:
     if request.response_schema is not None:
         return json.loads(canonical_json(request.response_schema))
     tool_names = tuple(tool.name for tool in request.tools)
     name_schema: dict[str, object] = {"type": "string"}
     if tool_names:
         name_schema["enum"] = list(tool_names)
+    field, kind = (
+        ("arguments", "object") if plain_arguments else ("arguments_json", "string")
+    )
     return {
         "type": "object",
         "properties": {
@@ -83,9 +109,9 @@ def _response_envelope_schema(request: ModelRequest) -> dict[str, object]:
                     "type": "object",
                     "properties": {
                         "name": name_schema,
-                        "arguments_json": {"type": "string"},
+                        field: {"type": kind},
                     },
-                    "required": ["name", "arguments_json"],
+                    "required": ["name", field],
                     "additionalProperties": False,
                 },
             },
@@ -168,6 +194,14 @@ def _request_document(request: ModelRequest, max_output_tokens: int) -> str:
 
 
 def _strict_json(value: str) -> object:
+    decoded = _parse_json(value)
+    _validate_json_tree(decoded)
+    return decoded
+
+
+def _parse_json(value: str) -> object:
+    """Parse without checking the strings inside; the caller checks what it uses."""
+
     if not isinstance(value, str):
         raise TypeError("JSON input must be text")
     if _has_forbidden_control(value):
@@ -184,13 +218,11 @@ def _strict_json(value: str) -> object:
             result[key] = item
         return result
 
-    decoded = json.loads(
+    return json.loads(
         value,
         parse_constant=reject_constant,
         object_pairs_hook=reject_duplicates,
     )
-    _validate_json_tree(decoded)
-    return decoded
 
 
 def _has_forbidden_control(value: str) -> bool:
@@ -234,6 +266,24 @@ def _bounded_response_id(value: object) -> str | None:
     ):
         raise ValueError("provider response ID is invalid")
     return value
+
+
+@contextmanager
+def _reading_reply(usage: ModelUsage) -> Iterator[None]:
+    """Reject a reply that cannot be read, keeping its tokens so a retry pays them."""
+
+    try:
+        yield
+    except (KeyError, TypeError, ValueError):
+        raise ModelProviderError(
+            ProviderErrorCode.MALFORMED_RESPONSE,
+            "the model's reply could not be read",
+            usage=usage,
+            diagnostic=ProviderFailureDiagnostic(
+                phase=ProviderFailurePhase.SUBSCRIPTION_OUTPUT,
+                code=UNREADABLE_REPLY,
+            ),
+        ) from None
 
 
 def _decode_model_output(
@@ -286,18 +336,21 @@ def _decode_model_output(
     admitted_names = {tool.name for tool in request.tools}
     calls: list[ToolCall] = []
     for native_call in native_calls:
-        if not isinstance(native_call, Mapping) or set(native_call) != {
-            "name",
-            "arguments_json",
-        }:
+        if not isinstance(native_call, Mapping) or set(native_call) not in (
+            {"name", "arguments"},
+            {"name", "arguments_json"},
+        ):
             raise ValueError("tool-call envelope fields are invalid")
         name = native_call["name"]
-        arguments_json = native_call["arguments_json"]
         if not isinstance(name, str) or name not in admitted_names:
             raise ValueError("tool-call envelope names an undeclared tool")
-        if not isinstance(arguments_json, str) or not arguments_json.strip():
-            raise ValueError("tool-call arguments_json must be non-empty text")
-        arguments = _strict_json(arguments_json)
+        if "arguments" in native_call:
+            arguments = native_call["arguments"]
+        else:
+            arguments_json = native_call["arguments_json"]
+            if not isinstance(arguments_json, str) or not arguments_json.strip():
+                raise ValueError("tool-call arguments_json must be non-empty text")
+            arguments = _strict_json(arguments_json)
         if not isinstance(arguments, Mapping):
             raise ValueError("decoded tool-call arguments must be an object")
         if len(canonical_json(arguments).encode("utf-8")) > _MAX_TOOL_ARGUMENT_BYTES:
