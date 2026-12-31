@@ -317,7 +317,10 @@ def _validate_agent_home_target(
         if candidate_home == source_home or "state.db" in affected_paths
         else source_home
     )
-    identity = validate_current_state_database(state_home / "state.db")
+    # An upgrade that rewrote the database checks all of it; an ordinary open does not.
+    identity = validate_current_state_database(
+        state_home / "state.db", finished_runs="state.db" in affected_paths
+    )
     if identity is None or identity != manifest:
         raise AgentIdentityMismatchError(
             "agent.toml does not match the upgraded state identity"

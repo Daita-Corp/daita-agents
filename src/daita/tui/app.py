@@ -759,7 +759,16 @@ class DaitaApp(App[int]):
             await screen.set_blocks(())
             self._show_job_lines()
             return
-        runs = await self.controller.conversation_runs(conversation_id)
+        try:
+            runs = await self.controller.conversation_runs(conversation_id)
+        except ValueError as error:
+            # Damaged or cleared: say why, and let the next message start afresh.
+            self.controller.conversation_id = None
+            self._reset_context_usage()
+            await screen.set_blocks(())
+            self._show_job_lines()
+            screen.show_notice(str(error))
+            return
         evidence = {
             run.transcript.run.id: await self.controller.tool_evidence(
                 run.transcript.run.id

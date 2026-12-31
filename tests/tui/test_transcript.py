@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
@@ -13,6 +14,7 @@ from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
 from daita.loop.models import RunInput
 from daita.tui.models import CommandOutcome
 from daita.tui.projection import project_conversation
+from daita.tui.widgets.status import NoticeBar
 from tests.support.host import StartHost, host_workspace, remote_agent
 from tests.tui._support import (
     MAX_CLIPBOARD_UTF8_BYTES,
@@ -617,6 +619,16 @@ async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
             assert resumed.index("First question") < resumed.index("First answer")
             assert resumed.index("First answer") < resumed.index("Second question")
             assert resumed.index("Second question") < resumed.index("Second answer")
+
+            # A damaged chat says so and leaves an empty one, ready for a question.
+            await app._handle_command("/new")
+            (database,) = harness.root.rglob("state.db")
+            with sqlite3.connect(database) as connection:
+                connection.execute("UPDATE messages SET data = '{}'")
+            await app._handle_command(f"/resume {conversation_id}")
+            await pilot.pause()
+            assert app.controller.conversation_id is None
+            assert "damaged" in str(chat.query_one(NoticeBar).render())
             app.exit(0)
     finally:
         await opened.close()

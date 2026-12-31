@@ -885,8 +885,7 @@ async def test_damaged_current_home_fails_before_any_write(
 @pytest.mark.parametrize(
     "mutation",
     (
-        "UPDATE messages SET data = '{}' WHERE run_id = 'run-preserved'",
-        "UPDATE runs SET result = '{}' WHERE id = 'run-preserved'",
+        "UPDATE runs SET result = NULL, input = '{}' WHERE id = 'run-preserved'",
         "UPDATE sources SET data = '{}'",
         "UPDATE source_read_scopes SET data = '{}'",
     ),
@@ -906,6 +905,37 @@ async def test_corrupt_current_records_fail_before_any_write(
 
     assert raised.value.code is StateCompatibilityCode.DAMAGED
     assert _sha256(path) == before
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "UPDATE messages SET data = '{}' WHERE run_id = 'run-preserved'",
+        "UPDATE runs SET result = '{}' WHERE id = 'run-preserved'",
+        "UPDATE runs SET input = '{}' WHERE id = 'run-preserved'",
+        "DELETE FROM messages WHERE run_id = 'run-preserved' AND position = 1",
+    ),
+)
+async def test_a_damaged_finished_run_stops_only_its_own_conversation(
+    tmp_path: Path,
+    mutation: str,
+) -> None:
+    home, _ = await _create_rich_home(tmp_path)
+    with sqlite3.connect(home / "state.db") as connection:
+        connection.execute(mutation)
+
+    agent = await Agent.open("atlas", root=tmp_path, workspace=workspace_for(tmp_path))
+    try:
+        with pytest.raises(ValueError, match="damaged record"):
+            await agent.conversation_runs("conversation-preserved")
+        assert await agent.read_memory()
+    finally:
+        await agent.close()
+
+    # An upgrade rewrites the database, so it still checks every record.
+    with pytest.raises(StateCompatibilityError) as raised:
+        sqlite_store.validate_current_state_database(home / "state.db")
+    assert raised.value.code is StateCompatibilityCode.DAMAGED
 
 
 async def test_newer_unfinished_upgrade_is_refused_without_write(
