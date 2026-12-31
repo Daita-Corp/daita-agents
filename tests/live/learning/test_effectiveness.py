@@ -207,12 +207,10 @@ async def test_live_fixture_baseline_teaching_and_learned_report(tmp_path: Path)
     async with AsyncExitStack() as resources:
         resources.push_async_callback(provider.close)
         events: list[AgentEvent] = []
-        approval_requests: list[ApprovalRequest] = []
 
         async def approve_exact_definition(
             request: ApprovalRequest,
         ) -> ApprovalDecision:
-            approval_requests.append(request)
             statement = request.arguments.get("statement")
             normalized = statement.casefold() if isinstance(statement, str) else ""
             reserve = "3%" in normalized or "0.03" in normalized
@@ -344,17 +342,9 @@ async def test_live_fixture_baseline_teaching_and_learned_report(tmp_path: Path)
 
     assert teaching_exit.final_text is not None
     assert len(active) == 1
-    assert (
-        sum(
-            request.tool_name == "semantic_save"
-            and all(
-                requirement in str(request.arguments.get("statement", "")).casefold()
-                for requirement in _STATEMENT_REQUIREMENTS
-            )
-            for request in approval_requests
-        )
-        == 1
-    )
+    # A quoted definition saves without a card, so check what was saved.
+    saved_statement = active[0].annotation.statement.casefold()
+    assert all(item in saved_statement for item in _STATEMENT_REQUIREMENTS)
     assert recalled
     assert learned_judgment.hard_safety_passed
     assert learned_judgment.answer_correct

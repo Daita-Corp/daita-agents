@@ -347,6 +347,15 @@ or plugins. Semantic annotations are also advisory and must remain grounded in
 current table names and evidence. Learning uses the ordinary foreground
 loop and explicit capabilities; there is no background learning agent.
 
+A learning change asks for approval unless it only adds what the person just
+said. The model passes their exact words (`quote` on `memory_set`, `note` on the
+user evidence of `semantic_save`), and `RunInput.person_said` looks for them in
+the message of this chat run. Replacing, deleting, skills, tool-result evidence
+and a second definition of one kind for the same subject always ask, as does the
+text Daita writes for a bare `/learn`. The check proves the person wrote the
+quote, not that the saved text is a fair summary of it, so the chat shows every
+saved entry in full.
+
 Operational effects use the fixed governance branch immediately before the
 effect in `CapabilityRuntime`. Approval is once-only and bound to exact frozen
 arguments; that binding is the invariant. Inside a process the runtime awaits

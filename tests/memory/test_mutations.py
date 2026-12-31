@@ -7,6 +7,7 @@ import pytest
 from daita.capabilities import CapabilityInputError
 from daita.llm.models import ModelRequest, ToolCall
 from daita.memory.capabilities import apply_memory_edit
+from daita.run_modes import LEARN_FROM_ANSWER
 from tests.support.approval_learning import (
     EAGER_LIMITS,
     Agent,
@@ -70,7 +71,7 @@ async def test_explicit_correction_is_one_approved_foreground_memory_write(tmp_p
             {"target": "memory", "replaced": True}
         )
         prompt = _system_text(provider.logical_requests[0])
-        assert "explicit durable definitions/preferences/corrections" in prompt
+        assert "Save it first, unasked" in prompt
         assert "ordinary text ends run" in prompt
         assert "Approval card alone confirms" in prompt
         assert "never ask typed approval" in prompt
@@ -103,7 +104,7 @@ async def test_weak_learning_signal_stays_in_transcript_without_a_write(tmp_path
         assert await agent.list_skills() == ()
         assert approvals == []
         prompt = _system_text(provider.requests[0])
-        assert "inference/one-offs are weak" in prompt
+        assert "one-offs" in prompt
         assert "Never learn raw results" in prompt
         assert "Approval card alone confirms" in prompt
         assert "never ask typed approval" in prompt
@@ -170,5 +171,93 @@ async def test_memory_replace_approves_only_the_edit_and_keeps_other_entries(
         )
         assert len(approvals) == 1
         assert "FY starts in February." not in str(approvals[0].arguments)
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize(
+    ("message", "action", "quote", "cards"),
+    (
+        ("From now on report  revenue in EUR.", "add", "report revenue in eur", 0),
+        # Not the person's words, or none given.
+        ("How much did we sell?", "add", "report revenue in EUR", 1),
+        ("Report revenue in EUR.", "add", None, 1),
+        # Agreeing states nothing.
+        ("Yes. Go on.", "add", "Yes.", 1),
+        # Daita writes this text for a bare /learn.
+        (
+            LEARN_FROM_ANSWER + "'x' and your answer are correct and worth reusing.",
+            "add",
+            "are correct and worth reusing",
+            1,
+        ),
+        # Changing what is saved always asks.
+        ("Report revenue in EUR.", "replace", "Report revenue in EUR.", 1),
+    ),
+)
+async def test_only_adding_what_the_person_said_saves_without_a_card(
+    tmp_path, message, action, quote, cards
+):
+    approvals: list[ApprovalRequest] = []
+
+    async def approve(request):
+        approvals.append(request)
+        return ApprovalDecision.APPROVE
+
+    arguments = {"target": "user", "action": action, "content": "Revenue in EUR."}
+    if action == "replace":
+        arguments["old_text"] = "Revenue in USD."
+    if quote is not None:
+        arguments["quote"] = quote
+    provider = MockModelProvider(
+        (_call(ToolCall("save", "memory_set", arguments)), _stop("Noted."))
+    )
+    agent = await Agent.create(
+        "stated-preference",
+        root=tmp_path,
+        model=provider,
+        model_profile=_profile(provider),
+        limits=EAGER_LIMITS,
+        approval_handler=approve,
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        await agent.set_user_profile("Revenue in USD.")
+        await agent.run(message)
+        assert "Revenue in EUR." in await agent.read_user_profile()
+        assert len(approvals) == cards
+    finally:
+        await agent.close()
+
+
+async def test_a_run_nobody_watches_still_saves_nothing(tmp_path):
+    provider = MockModelProvider(
+        (
+            _call(
+                ToolCall(
+                    "save",
+                    "memory_set",
+                    {
+                        "target": "user",
+                        "action": "add",
+                        "content": "Revenue in EUR.",
+                        "quote": "Report revenue in EUR.",
+                    },
+                )
+            ),
+            _stop("Not saved."),
+        )
+    )
+    agent = await Agent.create(
+        "unattended-preference",
+        root=tmp_path,
+        model=provider,
+        model_profile=_profile(provider),
+        limits=EAGER_LIMITS,
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        await agent.run("Report revenue in EUR.")
+        assert await agent.read_user_profile() == ""
     finally:
         await agent.close()

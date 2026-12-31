@@ -30,6 +30,7 @@ from ..llm.models import (
     ToolResultBlock,
 )
 from ..run_modes import (
+    LEARN_FROM_ANSWER,
     MODE_POLICIES,
     ORIGIN_MODES,
     USER_ORIGINS,
@@ -43,6 +44,8 @@ _MIN_TOOL_RESULT_BYTES = 128
 _MIN_TOOL_RESULT_DEPTH = 3
 _MAX_MACHINE_INSTRUCTION_CHARACTERS = 8 * 1_024
 _MAX_MACHINE_PAYLOAD_BYTES = 64 * 1_024
+# A shorter quote ("yes", "go on") does not state anything to remember.
+_MIN_QUOTE_CHARACTERS = 10
 
 
 def _required_text(value: str, field_name: str) -> None:
@@ -304,6 +307,20 @@ class RunInput:
             ):
                 raise ValueError("run source filter is outside its execution scope")
         object.__setattr__(self, "start", start)
+
+    def person_said(self, quote: object) -> bool:
+        """Whether ``quote`` is in the message a person typed in this chat run."""
+
+        if (
+            self.origin is not RunOrigin.USER
+            or not isinstance(quote, str)
+            or self.message.startswith(LEARN_FROM_ANSWER)
+        ):
+            return False
+        words = " ".join(quote.casefold().split())
+        return len(words) >= _MIN_QUOTE_CHARACTERS and words in " ".join(
+            self.message.casefold().split()
+        )
 
     @property
     def origin(self) -> RunOrigin:

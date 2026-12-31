@@ -35,6 +35,12 @@ unit/integration directory hierarchy.
   and outputs.
 - `tests/memory`, `skills`, `semantics`, `learning`, `storage`, `security`, and
   `hosting` cover advisory state, persistence, permissions, and lifecycle.
+  `tests/live/learning/test_stated_in_chat.py`, gated by
+  `DAITA_RUN_LIVE_CHAT_LEARNING=1`, checks that a real model saves a rule the person
+  states in passing without a card, leaves a one-off request unsaved, and uses the
+  rule in a new chat; that words from a file or table are never saved without a card;
+  and that a changed rule asks first. It also reports, without asserting, how often
+  twelve messages are saved. The smoke runs the first two.
 - `tests/host` covers the background host: codec, protocol, routes, runs,
   events, interactions, security, notifications, service files and the
   subprocess lifecycle.

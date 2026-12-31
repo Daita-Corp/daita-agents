@@ -38,6 +38,7 @@ from .catalog.protocols import CatalogStoreError
 from .llm.models import MessageRole, ModelSensitivity, ToolCall, ToolResultBlock
 from .loop.models import RunInput, Transcript
 from .loop.session import RunSession
+from .run_modes import RunOrigin
 from .scope import resolve_effective_source_scope
 from .storage.sqlite_records import SourcePermissionStateError
 
@@ -93,10 +94,11 @@ SEMANTIC_VIEW_DESCRIPTION = (
 )
 SEMANTIC_SAVE_ACTION_ARGUMENT = "action"
 SEMANTIC_SAVE_DESCRIPTION = (
-    "Create, replace or supersede one resource-scoped business definition via "
-    "the sole approval card. Use only for explicit user assertions or validated "
-    "tool results: evidence kind tool_result names the result_ref of an earlier "
-    "step; the runtime binds run and position. Global definitions belong in "
+    "Create, replace or supersede one resource-scoped business definition from "
+    "user assertions or validated tool results. A new one saves at once when its "
+    "evidence is user_assertion with note = the person's exact words in this "
+    "message; else an approval card asks. tool_result evidence names an earlier "
+    "step's result_ref. Global definitions belong in "
     "MEMORY.md. Needs current catalog table names and fields; Daita binds their "
     "revisions. To replace, supersede or action=delete, semantic_view the "
     "annotation earlier in this run; Daita binds that version."
@@ -1592,7 +1594,7 @@ def semantic_declarations(
             id=SEMANTIC_SAVE_CAPABILITY_ID,
             description=(
                 "Create, replace, or supersede one resource-scoped durable business "
-                "definition through the sole approval card. Use only for explicit "
+                "definition. Use only for explicit "
                 "user assertions/confirmations or validated tool-result evidence. "
                 "Provide evidence kind and, for tool_result, its result_ref; the runtime "
                 "binds the exact current run ID and transcript message position. "
@@ -1687,8 +1689,8 @@ def semantic_declarations(
                         "field definition."
                     ),
                     when_to_use=(
-                        "Use to remember validated resource meaning, or delete "
-                        "an exact annotation, after exact approval."
+                        "Use when the person states what a table or field means, "
+                        "or to save validated meaning or delete an annotation."
                     ),
                     keywords=(
                         "semantic",
@@ -1851,7 +1853,13 @@ class SemanticCapabilityDomain:
         )
         if not facts:
             return ()
-        requested = session is not None and session.options.explicit_learning
+        # A chat can save what the person says about a connected source at any
+        # time; other runs see these tools only for /learn or a note that needs
+        # review.
+        requested = (
+            run.origin is RunOrigin.USER
+            and bool(scope.source_ids - {self._catalog.session_source_id})
+        ) or (session is not None and session.options.explicit_learning)
         if not requested:
             requested = await self._maintenance_requested(run)
         return tuple(view.name for view in self._views) if requested else ()
@@ -2030,7 +2038,36 @@ class SemanticCapabilityDomain:
             issue = await self._annotation_issue(run.agent_id, annotation)
             if issue is not None:
                 raise CapabilityInputError(issue[0], issue[1], issue[2])
+            return SideEffectPlan(
+                approval_required=not await self._states_new_meaning(run, annotation)
+            )
         return SideEffectPlan()
+
+    async def _states_new_meaning(
+        self, run: RunInput, annotation: SemanticAnnotation
+    ) -> bool:
+        """Whether the person just said this, and it touches no saved definition.
+
+        Two definitions of one kind for one subject conflict, and neither is used
+        until a person settles it, so a second one asks first.
+        """
+
+        return (
+            annotation.supersedes_id is None
+            and all(
+                item.kind is SemanticEvidenceKind.USER_ASSERTION
+                and run.person_said(item.note)
+                for item in annotation.evidence
+            )
+            and not any(
+                saved.id == annotation.id
+                or (
+                    saved.kind is annotation.kind
+                    and saved.subject == annotation.subject
+                )
+                for saved in await self._store.list_semantic_annotations(run.agent_id)
+            )
+        )
 
     async def finalize_output(
         self,

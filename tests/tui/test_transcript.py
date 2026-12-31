@@ -10,7 +10,7 @@ from datetime import timedelta
 from textual.widgets import Markdown
 
 from daita import ConversationRun, JobState, Transcript
-from daita.llm.models import CanonicalMessage, MessageRole, TextBlock
+from daita.llm.models import CanonicalMessage, MessageRole, TextBlock, ToolCall
 from daita.loop.models import RunInput
 from daita.tui.models import CommandOutcome
 from daita.tui.projection import project_conversation
@@ -629,6 +629,90 @@ async def test_chat_accumulates_and_resumes_the_full_conversation_transcript(
             await pilot.pause()
             assert app.controller.conversation_id is None
             assert "damaged" in str(chat.query_one(NoticeBar).render())
+            app.exit(0)
+    finally:
+        await opened.close()
+
+
+@pytest.mark.tui_driven
+async def test_chat_shows_what_was_remembered_and_how_to_remove_it(
+    start_host: StartHost,
+):
+    provider = MockModelProvider(
+        (
+            ModelResponse(
+                finish_reason=FinishReason.TOOL_CALLS,
+                tool_calls=(
+                    ToolCall("load", "toolbox_load", {"tool_names": ["memory_set"]}),
+                ),
+            ),
+            ModelResponse(
+                finish_reason=FinishReason.TOOL_CALLS,
+                tool_calls=(
+                    ToolCall(
+                        "save",
+                        "memory_set",
+                        {
+                            "target": "user",
+                            "action": "add",
+                            "content": "Reports revenue in EUR.",
+                            "quote": "report revenue in EUR",
+                        },
+                    ),
+                ),
+            ),
+            ModelResponse(finish_reason=FinishReason.STOP, text="Will do."),
+            ModelResponse(
+                finish_reason=FinishReason.TOOL_CALLS,
+                tool_calls=(
+                    ToolCall("reload", "toolbox_load", {"tool_names": ["memory_set"]}),
+                ),
+            ),
+            ModelResponse(
+                finish_reason=FinishReason.TOOL_CALLS,
+                tool_calls=(
+                    ToolCall(
+                        "save-weeks",
+                        "memory_set",
+                        {
+                            "target": "user",
+                            "action": "add",
+                            "content": "Reports by week from Monday.",
+                            "quote": "report in weeks, starting Monday",
+                        },
+                    ),
+                ),
+            ),
+            # No answer follows, so this run fails after its save.
+        )
+    )
+    harness = await start_host(
+        model=provider, agent_options={"model_profile": _mock_profile(provider)}
+    )
+    opened = await remote_agent(harness, "remembered-notice")
+    app = DaitaApp(
+        root=harness.root, start_bootstrap=False, workspace=host_workspace(harness)
+    )
+    app.controller.agent = opened
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await app._show_chat()
+            await app.submit_composer("Please report revenue in EUR.")
+            assert app._run_task is not None
+            await app._run_task
+            await pilot.pause()
+            shown = app.screen.query_one(TranscriptView).copy_text()
+            assert "Remembered: Reports revenue in EUR." in shown
+            assert "/user edit" in shown
+            # A run that fails after saving says it too, and so does a resumed chat.
+            await app.submit_composer("Also report in weeks, starting Monday.")
+            assert app._run_task is not None
+            await app._run_task
+            await app._handle_command(f"/resume {app.controller.conversation_id}")
+            await pilot.pause()
+            shown = app.screen.query_one(TranscriptView).copy_text()
+            assert "Remembered: Reports revenue in EUR." in shown
+            assert "Remembered: Reports by week from Monday." in shown
             app.exit(0)
     finally:
         await opened.close()

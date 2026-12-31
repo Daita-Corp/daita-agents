@@ -6,6 +6,14 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **Daita remembers what you tell it, without a card.** State a preference,
+  definition or correction in chat and it saves at once; the chat then shows the exact
+  text and the command that removes it. What a table or column means can now be saved
+  from any chat message, not only with `/learn`. A card still asks before Daita replaces
+  or deletes something, saves a skill, saves what it worked out from data, files or its
+  own answer, or gives a table a second definition of the same kind. `daita run`, jobs
+  and routines save nothing this way. In Python, an approval handler is no longer called
+  for these saves; `Agent.tool_evidence` shows them.
 - **A routine can run when something happens, not only at a time.** Ask for "when a new
   order comes in" or "tell me when the CI run finishes". Daita repeats one fixed read,
   a database query or a read-only MCP tool, every 5 minutes or as often as each minute,

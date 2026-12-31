@@ -216,7 +216,9 @@ async def test_live_approved_definition_repeats_survives_reopen_and_detects_drif
             request.tool_name == "semantic_save" for request in approvals
         ),
     }
-    assert evaluation.setup["approved_definition"]["approval_count"] == 1
+    # A quoted definition saves without a card, so check what was saved.
+    saved_statement = definition.annotation.statement.casefold()
+    assert "settlement" in saved_statement and "refund_minor" in saved_statement
 
     await evaluation.agent.close()
     evaluation.agent = await Agent.open(

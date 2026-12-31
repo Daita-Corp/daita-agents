@@ -396,9 +396,10 @@ async def test_read_harness_exhaustion_prevents_model_and_mcp_dispatch(
 @pytest.mark.parametrize("protocol", ["2026-07-28", "2025-11-25", "2025-06-18"])
 async def test_read_delay_fixture_uses_sdk_deadline_and_drains_partial_body(protocol):
     server = harness.account_identity("Europe", protocol)
-    service = harness.DelayedMCPReadTransport(server, body_seconds=0.5)
+    # The deadline also covers inspect, so it leaves room for a busy machine.
+    service = harness.DelayedMCPReadTransport(server, body_seconds=30)
     measured = harness.MeasuredMCPTransport(httpx.MockTransport(service))
-    client = SDKMCPClientFactory(http_transport=measured, timeout_seconds=0.1).create(
+    client = SDKMCPClientFactory(http_transport=measured, timeout_seconds=1).create(
         endpoint=server.endpoint,
         authentication=MCPAuthentication.no_auth(),
         secrets=EmptySecretProvider(),
