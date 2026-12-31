@@ -28,6 +28,7 @@ from .envelope import (
     _has_forbidden_control,
     _new_id,
     _raise_command_failure,
+    _reading_reply,
     _request_document,
     _response_envelope_schema,
     _strict_json,
@@ -538,15 +539,16 @@ class GrokBuildSubscriptionProvider:
         if result.returncode != 0:
             _raise_command_failure("Grok Build", result)
         payload, response_id, usage = _decode_grok_result(result.stdout, self.model)
-        return _decode_model_output(
-            payload,
-            request=request,
-            provider_id=self.provider_id,
-            provider_response_id=response_id,
-            usage=usage,
-            id_factory=self._id_factory,
-            transport="grok_build_cli",
-        )
+        with _reading_reply(usage):
+            return _decode_model_output(
+                payload,
+                request=request,
+                provider_id=self.provider_id,
+                provider_response_id=response_id,
+                usage=usage,
+                id_factory=self._id_factory,
+                transport="grok_build_cli",
+            )
 
     async def _ensure_compatible_client(
         self,

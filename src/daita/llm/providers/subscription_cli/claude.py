@@ -16,11 +16,13 @@ from ...pricing import CostEstimate
 from ...provider_definitions import supports_builtin_request_policy
 from .._fields import usage_int as _optional_usage_integer
 from .envelope import (
-    _CONTROL_PROMPT,
+    _PLAIN_ARGUMENTS_PROMPT,
     _bounded_response_id,
     _decode_model_output,
     _new_id,
+    _parse_json,
     _raise_command_failure,
+    _reading_reply,
     _request_document,
     _response_envelope_schema,
     _strict_json,
@@ -170,7 +172,9 @@ class ClaudeCodeSubscriptionProvider:
                 provider_id=self.provider_id,
             )
         document = _request_document(request, self.max_output_tokens)
-        schema = canonical_json(_response_envelope_schema(request))
+        schema = canonical_json(
+            _response_envelope_schema(request, plain_arguments=True)
+        )
         # One stable folder per provider: Claude Code puts the working directory in
         # its prompt, so a fresh folder per call would defeat prompt caching.
         cwd = self._working_directory()
@@ -196,7 +200,7 @@ class ClaudeCodeSubscriptionProvider:
             "--mcp-config",
             '{"mcpServers":{}}',
             "--system-prompt",
-            _CONTROL_PROMPT + _NO_NATIVE_TOOLS,
+            _PLAIN_ARGUMENTS_PROMPT + _NO_NATIVE_TOOLS,
             "--model",
             self.model,
             *(
@@ -237,15 +241,16 @@ class ClaudeCodeSubscriptionProvider:
         payload, response_id, usage, request_input = _decode_claude_result(
             result.stdout
         )
-        response = _decode_model_output(
-            payload,
-            request=request,
-            provider_id=self.provider_id,
-            provider_response_id=response_id,
-            usage=usage,
-            id_factory=self._id_factory,
-            transport="claude_code_cli",
-        )
+        with _reading_reply(usage):
+            response = _decode_model_output(
+                payload,
+                request=request,
+                provider_id=self.provider_id,
+                provider_response_id=response_id,
+                usage=usage,
+                id_factory=self._id_factory,
+                transport="claude_code_cli",
+            )
         if request_input is None:
             return response
         return replace(response, request_input_tokens=request_input)
@@ -254,7 +259,8 @@ class ClaudeCodeSubscriptionProvider:
 def _decode_claude_result(
     stdout: bytes,
 ) -> tuple[object, str | None, ModelUsage, int | None]:
-    outer = _strict_json(stdout.decode("utf-8"))
+    # The reply inside is checked by _decode_model_output, so an unsafe one is retried.
+    outer = _parse_json(stdout.decode("utf-8"))
     if not isinstance(outer, Mapping):
         raise ValueError("Claude result must be an object")
     if outer.get("is_error") is True or outer.get("subtype") in {
@@ -265,12 +271,13 @@ def _decode_claude_result(
             ProviderErrorCode.PROVIDER_UNAVAILABLE,
             "Claude Code subscription turn failed",
         )
-    payload = outer.get("structured_output")
-    if payload is None:
-        result = outer.get("result")
-        if not isinstance(result, str) or not result.strip():
-            raise ValueError("Claude result did not contain structured output")
-        payload = _strict_json(result)
     response_id = _bounded_response_id(outer.get("session_id"))
     usage = _usage_from_claude(outer.get("usage"))
+    payload = outer.get("structured_output")
+    if payload is None:
+        with _reading_reply(usage):
+            result = outer.get("result")
+            if not isinstance(result, str) or not result.strip():
+                raise ValueError("Claude result did not contain structured output")
+            payload = _strict_json(result)
     return payload, response_id, usage, _request_input(outer.get("num_turns"), usage)

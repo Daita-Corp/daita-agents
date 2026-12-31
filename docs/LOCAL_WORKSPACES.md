@@ -135,7 +135,8 @@ without persisting a workspace inventory.
 
 The SQL contract is one canonical read-only `SELECT` over exactly one relation
 named `data`. It cannot introduce another table, raw path, table/filesystem
-function, URL, setting, secret, extension operation, DDL, or DML. DuckDB 1.5.5
+function, URL, setting, secret, extension operation, DDL, or DML. A query that
+calls a function outside the allow-list is refused by that function's name. DuckDB 1.5.5
 runs only in a fresh private one-call worker with extension installation and
 autoload, community extensions, persistent secrets, external access, and
 network filesystems disabled before configuration is locked. Local file
@@ -145,7 +146,8 @@ One call admits at most 1,000 files and 256 MiB of physical input, with a
 complete encoded manifest capped at 256 KiB. Results expose at most 100 rows
 within a bounded JSON projection; query time is 30 seconds and private spill is
 monitored at 2 GiB. The selected 256 MiB DuckDB `memory_limit` is a
-buffer-manager target, not a hard process-memory ceiling. Parent-side RSS,
+buffer-manager target, not a hard process-memory ceiling. A query that needs more
+fails with `folder_query_out_of_memory`. Parent-side RSS,
 spill, timeout, and cancellation monitoring terminates and reaps the isolated
 worker and removes its private scratch state.
 

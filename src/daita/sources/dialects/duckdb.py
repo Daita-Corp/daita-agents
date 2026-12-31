@@ -23,7 +23,7 @@ from ...domains.data.sql.duckdb_read import (
     ValidatedDuckDBRead,
     _load_sqlglot,
 )
-from ...domains.data.sql.read_validation import out_of_scope
+from ...domains.data.sql.read_validation import function_not_allowed, out_of_scope
 from .base import NO_PARAMETERS, SqlDialect, no_lookups, no_server_names, unchanged
 
 _ALLOWED_FUNCTIONS = frozenset(
@@ -39,11 +39,14 @@ _ALLOWED_FUNCTIONS = frozenset(
         "CONCAT",
         "COUNT",
         "DATE_TRUNC",
+        "DAY",
+        "DAY_OF_WEEK",
         "DENSE_RANK",
         "EXTRACT",
         "FIRST_VALUE",
         "FLOOR",
         "GREATEST",
+        "HOUR",
         "IF",
         "LAG",
         "LAST_VALUE",
@@ -52,15 +55,23 @@ _ALLOWED_FUNCTIONS = frozenset(
         "LENGTH",
         "LOWER",
         "MAX",
+        "MEDIAN",
         "MIN",
+        "MONTH",
         "NTILE",
         "NULLIF",
         "PERCENT_RANK",
+        # quantile_cont parses to this name.
+        "PERCENTILE_CONT",
+        "QUARTER",
         "RANK",
+        # regexp_matches parses to this name.
+        "REGEXP_LIKE",
         "REPLACE",
         "ROUND",
         "ROW_NUMBER",
         "SIGN",
+        "STDDEV",
         "STDDEV_POP",
         "STDDEV_SAMP",
         "SUBSTRING",
@@ -73,6 +84,9 @@ _ALLOWED_FUNCTIONS = frozenset(
         "UPPER",
         "VAR_POP",
         "VAR_SAMP",
+        "VARIANCE",
+        "WEEK",
+        "YEAR",
     }
 )
 _SCHEME_OR_ABSOLUTE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|/|\\\\)")
@@ -257,19 +271,20 @@ def _checked(
         )
 
     # sqlglot models AND/OR as functions; they are boolean operators.
-    functions = tuple(
-        sorted(
-            {
-                _function_name(node)
-                for node in expression.find_all(exp.Func)
-                if not isinstance(node, exp.Connector)
-            }
-        )
+    called = {
+        _function_name(node): node
+        for node in expression.find_all(exp.Func)
+        if not isinstance(node, exp.Connector)
+    }
+    functions = tuple(sorted(called))
+    refused = tuple(
+        _duckdb_name(called[name], name)
+        for name in functions
+        if name not in _ALLOWED_FUNCTIONS
     )
-    if any(name not in _ALLOWED_FUNCTIONS for name in functions):
+    if refused:
         raise DuckDBReadValidationError(
-            "function_forbidden",
-            "SQL contains a function outside the bounded read contract.",
+            "function_forbidden", function_not_allowed(refused)[0].message
         )
     for literal in expression.find_all(exp.Literal):
         if literal.is_string and _SCHEME_OR_ABSOLUTE.match(str(literal.this)):
@@ -311,6 +326,13 @@ def _function_name(node: Any) -> str:
     if name == "ANONYMOUS":
         name = getattr(node, "name", "")
     return str(name).upper()
+
+
+def _duckdb_name(node: Any, name: str) -> str:
+    """The function as DuckDB SQL spells it; the parser's own name may differ."""
+
+    spelled = str(node.sql(dialect="duckdb")).partition("(")[0]
+    return spelled if spelled.isidentifier() else name
 
 
 def _analyze(sql: str, dialect: SqlDialect) -> SqlAnalysis:

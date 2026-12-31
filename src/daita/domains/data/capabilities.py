@@ -177,7 +177,8 @@ _DATA_QUERY_SCRATCHPAD = (
     "source=scratchpad runs DuckDB SQL over saved tables and scratch_tables "
     "(name, row_count, columns, read_at, sources); output exports them. inputs "
     "also take {alias, name} for a CSV, Parquet or XLSX output (book.xlsx#Sheet "
-    "picks a sheet). Results show "
+    "picks a sheet); the joining sql also reads saved tables by name, so one "
+    "input is enough. Results show "
     "when each table's data was read. Stage, join and aggregate here in SQL; "
     "use Python only for what SQL cannot do. "
     f"Limits: {scratch_sizes(RunMode.CHAT)}. Keep what matters as an output."
@@ -947,6 +948,11 @@ _ENGINE_ERRORS = {
     "folder_query_limited": (
         "combined_query_limited",
         "The combining query exceeded a bounded worker limit.",
+    ),
+    "folder_query_out_of_memory": (
+        "combined_query_out_of_memory",
+        "The combining query needed more working memory than one query may use, "
+        "so it did not finish.",
     ),
 }
 

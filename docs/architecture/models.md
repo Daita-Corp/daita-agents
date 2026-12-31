@@ -113,6 +113,9 @@ unsent transport timeout): without a dollar cap it may replay, so a token limit
 can be exceeded by at most one unmeasured attempt per replay. An HTTP rejection
 or unsent request before any native event proves zero usage, so dollar-capped
 routes replay it too; unknown usage under a dollar cap still fails closed.
+A subscription client's complete reply that Daita cannot read is asked for again the
+same way (diagnostic `unreadable_reply`). It is rejected whole, so none of its tool
+calls runs, and the tokens it used count toward the token limit.
 A provider-reported charge alone does not establish advance price coverage.
 Subscription output bounds remain advisory where the external surface does not
 support a wire limit; returned usage still controls loop progression.

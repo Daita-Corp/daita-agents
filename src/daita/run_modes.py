@@ -285,7 +285,8 @@ def scratch_sizes(mode: RunMode) -> str:
     policy = MODE_POLICIES[mode]
     return (
         f"saves {policy.scratch_save_rows:,} rows or "
-        f"{policy.scratch_save_bytes // _MIB} MiB from a source, "
+        f"{policy.scratch_save_bytes // _MIB} MiB from a database or "
+        "inputs, folder files (path_pattern) with no row limit, "
         f"{policy.scratch_area_bytes // _MIB} MiB per scratchpad"
     )
 
