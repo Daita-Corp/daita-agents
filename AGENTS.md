@@ -191,9 +191,11 @@ These protect users. Each comes with the reason it exists.
    Any change to stored records or home files needs a home migration, a golden
    fixture and a refreshed release contract. Released migrations, checksums,
    decoders and fixtures never change. Newer, damaged or unknown homes fail
-   closed without rewriting state. The one exception is catalog rows: they can be
+   closed without rewriting state. The exceptions: catalog rows can be
    rebuilt from the source, so a damaged one is skipped as absent and rebuilt
-   rather than failing closed. Scratchpad areas are disposable working files,
+   rather than failing closed. An ordinary open leaves finished runs to whatever
+   reads them, so a damaged one costs its own conversation; an upgrade checks
+   them all. Scratchpad areas are disposable working files,
    not home records: each carries its own format marker, and one Daita cannot
    read is deleted, never migrated or failed closed. *Why: upgrades must never
    lose user data.*

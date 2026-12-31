@@ -120,7 +120,7 @@ def load_current_artifact_inventory(
 def _initialize(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        validate_current_state_database(path)
+        validate_current_state_database(path, finished_runs=False)
         os.chmod(path, 0o600)
         return
     with _connect(path) as connection:
@@ -159,8 +159,13 @@ def _damaged_state_error(
     )
 
 
-def validate_current_state_database(path: Path) -> AgentIdentity | None:
-    """Validate the entire canonical database without changing it."""
+def validate_current_state_database(
+    path: Path, *, finished_runs: bool = True
+) -> AgentIdentity | None:
+    """Validate the canonical database without changing it.
+
+    Without ``finished_runs``, a finished run is checked when something reads it.
+    """
 
     try:
         with _connect_read_only(path) as connection:
@@ -182,7 +187,7 @@ def validate_current_state_database(path: Path) -> AgentIdentity | None:
                     found_revision=str(revision),
                 )
             require_schema(connection, CURRENT_SCHEMA)
-            return _validate_current_records(connection)
+            return _validate_current_records(connection, finished_runs=finished_runs)
     except HomeMigrationJournalNewerError as error:
         raise StateCompatibilityError(
             StateCompatibilityCode.NEWER_REVISION,
@@ -315,5 +320,7 @@ class _SQLiteConnection:
         self.connection.__exit__(exc_type, exc, traceback)
 
 
-def _validate_current_records(connection: sqlite3.Connection) -> AgentIdentity | None:
-    return _validate_records(_SQLiteConnection(connection))
+def _validate_current_records(
+    connection: sqlite3.Connection, *, finished_runs: bool = True
+) -> AgentIdentity | None:
+    return _validate_records(_SQLiteConnection(connection), finished_runs=finished_runs)

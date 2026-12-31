@@ -56,7 +56,17 @@ from .sqlite_graph import datetime_from_us
 from .sqlite_records import SourceReadScope
 
 
-def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
+def validate_current_records(
+    connection: SQLConnection, *, finished_runs: bool = True
+) -> AgentIdentity | None:
+    """Check the stored records and return the agent's identity.
+
+    Without ``finished_runs``, a finished run, its messages and its analysis
+    evidence are left to whatever reads them: history only grows, and checking
+    all of it made every open slower.
+    """
+
+    unfinished = "SELECT id FROM runs WHERE result IS NULL"
     _mcp_store.validate_stored_bounds(connection)
     identity: AgentIdentity | None = None
     for key, data in connection.execute("SELECT key, data FROM metadata"):
@@ -93,6 +103,7 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
     ) in connection.execute(
         "SELECT a.agent_id, a.run_id, a.evidence_id, a.kind, a.data, a.reserved_bytes, r.agent_id "
         "FROM analysis_evidence a LEFT JOIN runs r ON r.id = a.run_id"
+        + ("" if finished_runs else f" WHERE a.run_id IN ({unfinished})")
     ):
         evidence = decode_analysis_evidence(data)
         if (
@@ -195,8 +206,8 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         input_data,
         result,
     ) in connection.execute(
-        """SELECT id, agent_id, conversation_id, turn_index, input, result
-           FROM runs"""
+        "SELECT id, agent_id, conversation_id, turn_index, input, result FROM runs"
+        + ("" if finished_runs else " WHERE result IS NULL")
     ):
         run_input = decode_run_input(input_data)
         if (
@@ -221,7 +232,9 @@ def validate_current_records(connection: SQLConnection) -> AgentIdentity | None:
         run_ids.add(run_id)
         run_inputs[run_id] = run_input
     for run_id, position, data in connection.execute(
-        "SELECT run_id, position, data FROM messages ORDER BY run_id, position"
+        "SELECT run_id, position, data FROM messages"
+        + ("" if finished_runs else f" WHERE run_id IN ({unfinished})")
+        + " ORDER BY run_id, position"
     ):
         if run_id not in run_ids:
             raise ValueError("stored message belongs to an unknown run")

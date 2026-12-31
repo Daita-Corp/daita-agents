@@ -966,7 +966,10 @@ def _validate_state_directory(
     source: Path, candidate: Path, affected: frozenset[str]
 ) -> None:
     state_home = candidate if candidate == source or "state.db" in affected else source
-    identity = validate_current_state_database(state_home / "state.db")
+    # An upgrade that rewrote the database checks all of it; an ordinary open does not.
+    identity = validate_current_state_database(
+        state_home / "state.db", finished_runs="state.db" in affected
+    )
     config_home = (
         candidate if candidate == source or _MODEL_CONFIG_NAME in affected else source
     )
