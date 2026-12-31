@@ -18,7 +18,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Collapsible, Footer, Label, OptionList, Static
+from textual.widgets import Collapsible, Footer, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from daita.artifacts import ArtifactError, ArtifactPayload, ArtifactRef
@@ -50,6 +50,7 @@ class ArtifactsScreen(ModalScreen[None]):
         Binding("i", "details", "Details", priority=True),
         Binding("left", "previous", "Previous page", priority=True),
         Binding("right", "next", "Next page", priority=True),
+        Binding("slash", "search", "Search", key_display="/", priority=True),
         Binding("escape", "close", "Back", priority=True),
         Binding("r", "refresh", "Refresh", priority=True, show=False),
         Binding("up", "select_previous", "Select previous", priority=True, show=False),
@@ -78,6 +79,10 @@ class ArtifactsScreen(ModalScreen[None]):
         self._newest_first = artifact_id is not None
         self._items: tuple[ArtifactRef, ...] = ()
         self._previewed: str | None = None
+        # The search the list was last asked for.
+        self._search = ""
+        # Letters go to the search box, not to the screen's keys.
+        self._typing = False
         self._offset = 0
         self._has_next = False
         self._busy = False
@@ -88,6 +93,7 @@ class ArtifactsScreen(ModalScreen[None]):
             yield Static(
                 "Loading stored artifacts…", id="artifacts-summary", markup=False
             )
+            yield Input(placeholder="Search by name", id="artifacts-search")
             yield Static(render_artifact_list_row(None), id="artifacts-list-heading")
             yield OptionList(id="artifacts-list")
             yield Static("", id="artifacts-overview", markup=False)
@@ -111,6 +117,10 @@ class ArtifactsScreen(ModalScreen[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # Decides which keys the row shows; each action still checks for itself.
+        if self._typing:
+            return action in {"close", "select_previous", "select_next"}
+        if action == "search":
+            return self._file_id is None
         if action == "preview":
             return self._file_id is None and self._selected() is not None
         if action in {"save", "delete", "details"}:
@@ -125,8 +135,42 @@ class ArtifactsScreen(ModalScreen[None]):
         self.set_class(self.app.size.height < 30, "-compact")
 
     def action_close(self) -> None:
-        if not self._busy:
+        if self.has_class("-searching"):
+            # Esc leaves the search first; the next one leaves the screen.
+            self.remove_class("-searching")
+            self.query_one("#artifacts-search", Input).value = ""
+            self._leave_search_box()
+        elif not self._busy:
             self.dismiss(None)
+
+    def action_search(self) -> None:
+        self.add_class("-searching")
+        self._typing = True
+        self.query_one("#artifacts-search", Input).focus()
+        self.refresh_bindings()
+
+    def _leave_search_box(self) -> None:
+        self._typing = False
+        self.query_one("#artifacts-list", OptionList).focus()
+        self.refresh_bindings()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self._schedule("refresh")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        # Enter opens the first match.
+        self._leave_search_box()
+        self.action_preview()
+
+    def on_descendant_focus(self) -> None:
+        # A click moves the keyboard too. While an action runs the list is
+        # disabled and the keyboard wanders; it is put back when the action ends.
+        if not self._busy:
+            self._typing = (
+                self.has_class("-searching")
+                and self.query_one("#artifacts-search", Input).has_focus
+            )
+            self.refresh_bindings()
 
     def action_refresh(self) -> None:
         self._schedule("refresh")
@@ -153,6 +197,8 @@ class ArtifactsScreen(ModalScreen[None]):
             self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_up(
                 animate=False
             )
+        elif self._typing:
+            self._leave_search_box()
         elif not self._busy:
             listing = self.query_one("#artifacts-list", OptionList)
             listing.action_cursor_up()
@@ -163,6 +209,9 @@ class ArtifactsScreen(ModalScreen[None]):
             self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_down(
                 animate=False
             )
+        elif self._typing:
+            # From the search box the first press only enters the list.
+            self._leave_search_box()
         elif not self._busy:
             listing = self.query_one("#artifacts-list", OptionList)
             listing.action_cursor_down()
@@ -227,6 +276,8 @@ class ArtifactsScreen(ModalScreen[None]):
                     offset -= PAGE_SIZE
                 elif action == "next":
                     offset += PAGE_SIZE
+                elif self._search_text() != self._search:
+                    offset = 0
                 await self._load(offset, selected)
                 selected = self._selected()
                 if self._file_id is None or self._previewed == self._file_id:
@@ -314,20 +365,32 @@ class ArtifactsScreen(ModalScreen[None]):
                 self._busy = False
                 self._update_actions()
                 self.query_one(
-                    "#artifacts-list"
-                    if self._file_id is None
-                    else "#artifacts-detail-scroll"
+                    "#artifacts-search"
+                    if self._typing
+                    else (
+                        "#artifacts-list"
+                        if self._file_id is None
+                        else "#artifacts-detail-scroll"
+                    )
                 ).focus()
+                if self._search_text() != self._search:
+                    # More was typed while the list loaded.
+                    self._schedule("refresh")
+
+    def _search_text(self) -> str:
+        return self.query_one("#artifacts-search", Input).value.strip()
 
     async def _load(self, offset: int, selected: ArtifactRef | None) -> None:
         # One extra row determines whether the next page exists without a count query.
         controller = self.app.controller  # type: ignore[attr-defined]
+        # Recorded before the call, so a failed load is not asked for again.
+        self._search = self._search_text()
+        options: dict[str, object] = {"limit": PAGE_SIZE + 1, "offset": offset}
         if self._newest_first:
-            items = await controller.list_artifacts(
-                limit=PAGE_SIZE + 1, offset=offset, newest_first=True
-            )
-        else:
-            items = await controller.list_artifacts(limit=PAGE_SIZE + 1, offset=offset)
+            options["newest_first"] = True
+        if self._search:
+            options["search"] = self._search
+        items = await controller.list_artifacts(**options)
         if self._target_artifact_id is not None:
             target = self._target_artifact_id
             if not any(item.artifact_id == target for item in items[:PAGE_SIZE]):
@@ -368,13 +431,14 @@ class ArtifactsScreen(ModalScreen[None]):
         ):
             # The file is gone: show what is left.
             self._set_file(None)
+        kind = "matching" if self._search else "stored"
         self.query_one("#artifacts-summary", Static).update(
-            f"All conversations · {len(self._items)} stored artifacts"
+            f"All conversations · {len(self._items)} {kind} artifacts"
             if self._items and offset == 0 and not self._has_next
             else (
-                f"All conversations · artifacts {offset + 1}–{offset + len(self._items)} · page {offset // PAGE_SIZE + 1}"
+                f"All conversations · {kind} artifacts {offset + 1}–{offset + len(self._items)} · page {offset // PAGE_SIZE + 1}"
                 if self._items
-                else "No stored artifacts."
+                else f"No {kind} artifacts."
             )
         )
         self._render_selected()
@@ -402,7 +466,11 @@ class ArtifactsScreen(ModalScreen[None]):
                 else "Press Enter to read this file."
             )
             if selected
-            else "Generated reports and exports will appear here, even after history is cleared."
+            else (
+                "No file's name has every word you typed. Esc clears the search."
+                if self._search
+                else "Generated reports and exports will appear here, even after history is cleared."
+            )
         )
         self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_home(
             animate=False

@@ -550,6 +550,48 @@ async def test_a_file_opened_from_the_artifacts_tab_shows_its_preview(monkeypatc
             app.exit(0)
 
 
+@pytest.mark.tui_driven
+async def test_slash_searches_the_list_by_name_and_esc_clears_it(monkeypatch):
+    ref, _, _ = _surface_records()
+    items = tuple(
+        replace(ref, artifact_id=f"artifact-{index:032x}", filename=filename)
+        for index, filename in enumerate(("revenue.csv", "late-payers.md"))
+    )
+    deleted = []
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+
+    async def listing(*, limit, offset, search=""):
+        return tuple(item for item in items if search in item.filename)
+
+    async def delete(artifact_id):
+        deleted.append(artifact_id)
+        return True
+
+    monkeypatch.setattr(app.controller, "list_artifacts", listing)
+    monkeypatch.setattr(app.controller, "delete_artifact", delete)
+    async with app.run_test(size=(100, 35)) as pilot:
+        try:
+            manager = ArtifactsScreen()
+            await app.push_screen(manager)
+            await _wait_for_actions(manager)
+            await pilot.pause()
+            listing_widget = manager.query_one("#artifacts-list", OptionList)
+            assert listing_widget.option_count == 2
+            # The "d" is part of the search, not the Delete key.
+            await pilot.press("slash", "m", "d")
+            await settle_until(pilot, lambda: listing_widget.option_count == 1)
+            assert listing_widget.get_option_at_index(0).id == items[1].artifact_id
+            assert app.screen is manager and not deleted
+            await pilot.press("escape")
+            await settle_until(pilot, lambda: listing_widget.option_count == 2)
+            assert app.screen is manager
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.screen is not manager
+        finally:
+            app.exit(0)
+
+
 @pytest.mark.parametrize(
     "media_type,content,expected",
     [

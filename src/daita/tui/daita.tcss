@@ -1143,6 +1143,15 @@ ModelSetupScreen #model-help {
     text-style: bold reverse;
 }
 
+/* The search box is there only while a search is. */
+#artifacts-search {
+    display: none;
+}
+
+ArtifactsScreen.-searching #artifacts-search {
+    display: block;
+}
+
 /* Opened for one file, the screen is that file. */
 ArtifactsScreen.-file #artifacts-manager > .title,
 ArtifactsScreen.-file #artifacts-summary,

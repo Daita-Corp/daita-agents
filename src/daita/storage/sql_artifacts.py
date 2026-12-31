@@ -7,6 +7,7 @@ Every function runs inside a caller-owned transaction or read connection;
 from __future__ import annotations
 
 from datetime import datetime
+from itertools import islice
 
 from ..artifacts.models import (
     MAX_ARTIFACT_BYTES_PER_AGENT,
@@ -45,6 +46,7 @@ def list_records(
     offset: int,
     after: tuple[datetime, str] | None,
     newest_first: bool,
+    search: str | None = None,
 ) -> tuple[ArtifactRecord, ...]:
     clauses = ["agent_id = ?"]
     parameters: list[object] = [agent_id]
@@ -60,16 +62,32 @@ def list_records(
     if after is not None:
         clauses.append("(created_at_us, artifact_id) > (?, ?)")
         parameters.extend((_datetime_us(after[0]), after[1]))
+    query = (
+        f"SELECT {_COLUMNS} FROM artifacts WHERE "
+        + " AND ".join(clauses)
+        + (
+            " ORDER BY created_at_us DESC, artifact_id DESC"
+            if newest_first
+            else " ORDER BY created_at_us, artifact_id"
+        )
+    )
+    words = search.casefold().split() if search else []
+    if words:
+        # shortcut: the file name is inside the encoded record, so rows are
+        # decoded until the page is full; give it a column when the home format
+        # next changes.
+        matching = (
+            record
+            for record in map(record_from_row, connection.execute(query, parameters))
+            if all(word in record.ref.filename.casefold() for word in words)
+        )
+        return tuple(
+            islice(matching, offset, None if limit is None else offset + limit)
+        )
     return tuple(
         record_from_row(row)
         for row in connection.execute(
-            f"SELECT {_COLUMNS} FROM artifacts WHERE "
-            + " AND ".join(clauses)
-            + (
-                " ORDER BY created_at_us DESC, artifact_id DESC LIMIT ? OFFSET ?"
-                if newest_first
-                else " ORDER BY created_at_us, artifact_id LIMIT ? OFFSET ?"
-            ),
+            query + " LIMIT ? OFFSET ?",
             (
                 *parameters,
                 limit if limit is not None else 9223372036854775807,

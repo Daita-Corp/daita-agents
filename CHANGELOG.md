@@ -117,6 +117,10 @@ upgraded home; it says the home is newer and leaves it unchanged.
   files again, needed a second Enter and left the file about eight lines. `/artifacts`
   still lists every file: its list is now only as tall as its files, and one row of
   keys, which you can also click, replaces two rows of buttons.
+- **`/` searches `/artifacts` by name.** It looks through every stored file, not only
+  the page shown, and a file matches when its name has every word you type. Enter
+  opens the first match and Esc clears the search. In Python,
+  `Agent.list_artifacts(search="revenue 2025")` does the same.
 - **Colour means one thing each.** One accent, cyan from your terminal's own palette,
   marks what is yours, selected or active; green and red mark outcomes; yellow is kept
   for what needs you. Notices are no longer yellow.

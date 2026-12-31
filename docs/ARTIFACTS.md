@@ -57,19 +57,30 @@ In the TUI, `/artifacts` opens all stored artifacts for the current agent,
 across conversations. The list shows short display names, format, size, and
 local creation time; full filenames and technical metadata are under **Details**.
 Use **↑/↓** to select and **Enter** to preview formatted JSON, Markdown, text,
-or CSV/XLSX tables. **Save copy** uses the configured export folder;
-**Delete** permanently removes the stored artifact after confirmation.
-Use **Previous** and **Next** to browse pages and **Refresh** to reload the
+or CSV/XLSX tables. **s** saves a copy to the configured export folder;
+**d** permanently removes the stored artifact after confirmation.
+**/** searches every stored file by name: a file matches when its name has
+every word you type, in any case. Enter opens the first match and **Esc**
+clears the search.
+**←** and **→** browse pages and **r** reloads the
 inventory. Saved copies and conversation history remain after deletion.
 **PgUp/PgDn** scroll the preview;
-**i** toggles Details and **Esc** closes the screen.
+**i** toggles Details and **Esc** closes the screen. The keys are listed in
+one row at the bottom and can be clicked.
+
+Opening a file from the Artifacts tab shows that file alone, filling the
+window; **Esc** returns to the tab.
 
 The owner API provides the same paged inventory:
 
 ```python
 artifacts = await agent.list_artifacts(limit=50, offset=0)
 recent = await agent.list_artifacts(limit=20, newest_first=True)
+revenue = await agent.list_artifacts(search="revenue 2025")
 ```
+
+`search` keeps the files whose name has every word, in any case, and pages
+the matches.
 
 Hosted listings filter by authenticated `caller_principal_id`. Only ready
 artifacts appear; clearing conversation history does not remove them.

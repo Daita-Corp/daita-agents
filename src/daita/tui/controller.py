@@ -696,10 +696,15 @@ class PresentationController:
         return await self.require_agent().work_board()
 
     async def list_artifacts(
-        self, *, limit: int, offset: int, newest_first: bool = False
+        self,
+        *,
+        limit: int,
+        offset: int,
+        newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         return await self.require_agent().list_artifacts(
-            limit=limit, offset=offset, newest_first=newest_first
+            limit=limit, offset=offset, newest_first=newest_first, search=search
         )
 
     async def read_artifact(self, artifact_id: str) -> ArtifactPayload:
