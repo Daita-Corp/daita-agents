@@ -42,6 +42,13 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `Agent.list_model_connections` and `Agent.disconnect_model` are new. Deleting an
   agent deletes all its saved keys. After the upgrade your current model is the first
   entry; enter each other provider's key once more.
+- **Routines, jobs and sub-runs can each use their own model, from any provider.** Set
+  them below your connections in `/model`: for example chat on one provider, run jobs on
+  another and their sub-runs on a cheaper model. Until you do, everything uses the main
+  model as before, and sub-runs use the model of the job or routine that started them. A
+  task whose model fails never moves to the main one. In Python,
+  `configure_model(task=ModelTask.JOB)`, `clear_task_model`, `Agent.task_routes` and
+  `AgentConfig.task_routes` are new.
 - **Changing the model no longer blocks the chat while a job or routine runs.** The
   next message uses the new model at once, and what is running finishes on the model it
   started with. Before, every message was refused with "close and reopen required" until

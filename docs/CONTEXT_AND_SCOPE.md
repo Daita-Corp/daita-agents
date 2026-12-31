@@ -218,5 +218,5 @@ a routine's run asks the person before each write to a source or external
 action except those in its `allow_writes` or `allow_actions`, and one they deny
 or leave unanswered fails that run; a local save that would need approval is refused. A
 routine needs no model-route or budget choices; each run uses
-the agent's current model and the routine limits in
+the model set for routines and the routine limits in
 [Scheduled routines](SCHEDULED_ROUTINES.md). Machine runs receive no routine-management tools.

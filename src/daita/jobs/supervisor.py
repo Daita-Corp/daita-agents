@@ -39,6 +39,7 @@ from ..hosting.session_models import SessionModels
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import MessageRole, ModelSensitivity, TextBlock
 from ..llm.pricing import STALL_USAGE_UNREPORTED, CostEstimateStatus
+from ..llm.routing import ModelTask
 from ..loop.models import (
     InstructionAuthority,
     LoopExit,
@@ -484,9 +485,9 @@ class JobSupervisor:
         return bool(running) or bool(self._workers)
 
     async def _run_held(self, job_id: str) -> None:
-        # The run and its sub-runs keep this model; the job's next run takes
-        # the one the agent uses then.
-        async with self._models.hold():
+        # The run keeps this model, as do sub-runs without their own; the job's
+        # next run takes the one jobs use then.
+        async with self._models.hold(ModelTask.JOB):
             await self._run_main(job_id)
 
     async def _run_main(self, job_id: str) -> None:
@@ -634,9 +635,15 @@ class JobSupervisor:
             )
         else:
             raise JobError("delegate_unavailable", "Sub-runs cannot start here.")
+
+        async def held() -> tuple[Delegation, ModelSensitivity]:
+            # Its own model if sub-runs have one, else its main run's.
+            async with self._models.hold(ModelTask.SUBRUN):
+                return await work()
+
         if children is None:
-            return await work()
-        children.start(delegation, work())
+            return await held()
+        children.start(delegation, held())
         return delegation, floor
 
     def open_children(self, run_id: str) -> RunChildren:

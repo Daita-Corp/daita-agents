@@ -222,7 +222,7 @@ time slot is due. Fixed code defaults, with no options:
   claim writes missed slots and finalization writes overlapped ones, each in the
   update that moves the routine past them, so a crash neither loses nor repeats a
   count. `routine_projection`, the Work board and `background_status` read them;
-- each run has the agent's current model, its step, token and cost limits and
+- each run has the current model of routines (`ModelTask.ROUTINE`), its step, token and cost limits and
   the `ROUTINE` time limits in `run_modes.MODE_POLICIES`; the execution lease
   wait does not count against its time. A routine has no sensitivity ceiling of
   its own; its prompt counts as internal;

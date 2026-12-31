@@ -154,6 +154,7 @@ def _write_revision_3_config(directory: Path) -> None:
     path = directory / "config.json"
     config = json.loads(path.read_text(encoding="utf-8"))
     del config["connections"]
+    del config["task_routes"]
     for candidate in config["model_route"]["candidates"]:
         del candidate["reasoning_effort"]
     path.write_text(

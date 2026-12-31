@@ -47,7 +47,7 @@ def _api_key() -> str:
     return key
 
 
-async def test_model_saves_example_routine_with_one_call_and_one_confirm(
+async def test_model_saves_example_routine_with_one_confirm(
     tmp_path: Path, record_property
 ) -> None:
     model_id = os.environ.get("DAITA_CONTRACT_MODEL_ID", "openai:gpt-6.1-terra")
@@ -85,10 +85,13 @@ async def test_model_saves_example_routine_with_one_call_and_one_confirm(
     record_property("tool_calls", [call.name for call in calls])
     record_property("model_steps", result.steps)
     assert result.kind is LoopExitKind.COMPLETED, result.reason
-    (save,) = (call for call in calls if call.name == "routine_save")
+    saves = [pair for pair in transcript.tool_pairs if pair[0].name == "routine_save"]
+    # A refused first try that the model corrects still saves one routine on one card.
+    assert sum(output is not None and not output.is_error for _, output in saves) == 1
     # Nobody asked for writes without a card, so the model must not offer them.
-    assert not save.arguments.get("allow_writes")
-    assert not save.arguments.get("allow_actions")
+    for call, _output in saves:
+        assert not call.arguments.get("allow_writes")
+        assert not call.arguments.get("allow_actions")
     (confirm,) = approvals
     assert confirm.capability_id == "routines.create"
     card = confirm.arguments

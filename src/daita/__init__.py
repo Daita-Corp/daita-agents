@@ -76,6 +76,7 @@ from .jobs import (
 from .llm import (
     ModelRoute,
     ModelRouteCandidate,
+    ModelTask,
     RetryPolicy,
     create_llm_provider,
 )
@@ -217,6 +218,7 @@ __all__ = [
     "MCPCompletionSemantics",
     "ModelRoute",
     "ModelRouteCandidate",
+    "ModelTask",
     "NewItems",
     "NonexistentTimePolicy",
     "OnceSchedule",

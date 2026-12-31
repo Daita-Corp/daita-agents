@@ -8,7 +8,7 @@ INSERT INTO "agent_home_migrations" VALUES(1,'agent_home_revision_1','a08bdc56e3
 INSERT INTO "agent_home_migrations" VALUES(2,'0002_durable_adaptive_task_graph','cb98e978fcb6db71cc1cb3ee5532d92ce99117db7359a008a98a4651df1c20e2');
 INSERT INTO "agent_home_migrations" VALUES(3,'0003_framework_caller_authority','3357ee7ad8153e5160d06133082be89dca1e868f1529029f5b63988fae5dca42');
 INSERT INTO "agent_home_migrations" VALUES(4,'0004_foreground_analysis_evidence','462d5ad981152f9c7fb5f8d7253a7e692b87ffc33eb84ae67c079e8091a6957b');
-INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','9f7936c87637cd7ffb1a3ecfca9223c27a9581ab27fb63882747ba83eff23663');
+INSERT INTO "agent_home_migrations" VALUES(5,'0005_routine_skips_and_call_window','1225575843ad64597efa04d8d8149420995da77444292f499e9b27f9e8884e19');
 CREATE TABLE analysis_evidence (
     agent_id TEXT NOT NULL,
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,

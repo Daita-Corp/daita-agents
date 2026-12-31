@@ -63,7 +63,7 @@ from ..hosting.home_upgrade import AgentHomeStatus
 from ..jobs.models import Job, JobState
 from ..llm.discovery import DiscoveredModel
 from ..llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
-from ..llm.routing import ModelRoute, ModelRouteCandidate
+from ..llm.routing import ModelRoute, ModelRouteCandidate, ModelTask
 from ..llm.subscription_auth import CodexDevicePrompt
 from ..loop.models import ConversationRun, LoopExit, Transcript
 from ..observation import AgentObserver
@@ -523,6 +523,12 @@ class RemoteAgent:
         return typing.cast("ModelRoute | None", self._status["model_route"])
 
     @property
+    def task_routes(self) -> Mapping[ModelTask, ModelRoute]:
+        return typing.cast(
+            "Mapping[ModelTask, ModelRoute]", self._status["task_routes"]
+        )
+
+    @property
     def model_configuration_requires_replacement(self) -> bool:
         """The saved model settings could not be admitted, so the agent has no route."""
 
@@ -585,10 +591,15 @@ class RemoteAgent:
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         profile: str | None = None,
+        task: ModelTask | None = None,
     ) -> ModelRoute:
         route = await self._call("configure_model", locals())
         await self._refresh()
         return typing.cast(ModelRoute, route)
+
+    async def clear_task_model(self, *, task: ModelTask) -> None:
+        await self._call("clear_task_model", locals())
+        await self._refresh()
 
     async def discover_models(
         self, *, provider: str, base_url: str | None = None, profile: str | None = None

@@ -33,6 +33,7 @@ from ..hosting.execution_governor import AdmissionClosedError
 from ..hosting.session_models import SessionModels
 from ..llm.errors import ProviderErrorCode
 from ..llm.models import ModelSensitivity
+from ..llm.routing import ModelTask
 from ..loop.models import (
     InstructionAuthority,
     LoopExit,
@@ -117,7 +118,7 @@ class RoutineSupervisor:
         check: Callable[[ScheduledRoutine], Awaitable[CheckResult]] | None = None,
     ) -> None:
         """The model and per-run limits are the agent's own: every occurrence
-        runs with the current model and the normal run limits. ``repeatable``
+        runs with the routines' current model and the normal run limits. ``repeatable``
         names the capabilities a run may use and still be tried again, with
         their current contract digests. ``check`` makes an event routine's read."""
         if not isinstance(agent_id, str) or not agent_id:
@@ -266,7 +267,7 @@ class RoutineSupervisor:
         now = self._clock()
         held = [
             hold[0]
-            for route in self._models.latest.route_ids
+            for route in self._models.for_task(ModelTask.ROUTINE).route_ids
             if (hold := self._quota_holds.get(route))
         ]
         if deadline is not None and any(end > now for end in held):
@@ -557,7 +558,7 @@ class RoutineSupervisor:
 
         assert routine.next_due_at is not None
         try:
-            async with self._models.hold():
+            async with self._models.hold(ModelTask.ROUTINE):
                 found = await check(routine)
         except StorageError:
             raise
@@ -594,8 +595,8 @@ class RoutineSupervisor:
             self._launch(occurrence)
 
     async def _run_held(self, occurrence: RoutineOccurrence) -> None:
-        # The run and its sub-runs keep this model until the run ends.
-        async with self._models.hold():
+        # The run keeps this model until it ends, as do sub-runs without their own.
+        async with self._models.hold(ModelTask.ROUTINE):
             await self._run_claimed(occurrence)
 
     async def _run_claimed(self, occurrence: RoutineOccurrence) -> None:
@@ -670,17 +671,17 @@ class RoutineSupervisor:
             await self._fail_unbound(occurrence, error)
 
     def _quota_held(self, now: datetime) -> bool:
-        """Leave due slots unclaimed while any of the agent's routes is over quota."""
+        """Leave due slots unclaimed while any route of the routines' model is over quota."""
         return any(
             hold[0] > now
-            for route in self._models.latest.route_ids
+            for route in self._models.for_task(ModelTask.ROUTINE).route_ids
             if (hold := self._quota_holds.get(route)) is not None
         )
 
     def _quota_hold_end(self, now: datetime) -> float:
         return max(
             (hold[0] - now).total_seconds()
-            for route in self._models.latest.route_ids
+            for route in self._models.for_task(ModelTask.ROUTINE).route_ids
             if (hold := self._quota_holds.get(route)) is not None and hold[0] > now
         )
 
@@ -804,7 +805,7 @@ class RoutineSupervisor:
     ) -> ExecutionScope:
         """Fix the occurrence's scope now: current sources and capabilities.
 
-        The routine's named sources narrow it; the agent's current model and
+        The routine's named sources narrow it; the routines' current model and
         normal run limits bound it. Nothing else comes from the record
         (invariant 6), and a routine has no sensitivity ceiling of its own.
         """

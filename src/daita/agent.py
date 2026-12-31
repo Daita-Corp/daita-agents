@@ -63,7 +63,7 @@ from .jobs.models import Job, JobState
 from .llm.discovery import DiscoveredModel
 from .llm.models import ModelProfile, ModelSensitivity, ToolCall, ToolResultBlock
 from .llm.protocols import ModelProvider
-from .llm.routing import ModelRoute, ModelRouteCandidate
+from .llm.routing import ModelRoute, ModelRouteCandidate, ModelTask
 from .llm.subscription_auth import CodexDevicePrompt
 from .loop.analysis import AnalysisEvidence
 from .loop.models import ConversationRun, LoopExit, LoopLimits, Transcript
@@ -365,6 +365,16 @@ class Agent:
         return self._embedded.model_route
 
     @property
+    def task_routes(self) -> Mapping[ModelTask, ModelRoute]:
+        """The routes of the tasks that have their own model.
+
+        The others use ``model_route``, and sub-runs the model of the run that
+        started them.
+        """
+
+        return self._embedded.task_routes
+
+    @property
     def model_reopen_required(self) -> bool:
         """Whether a model change waits until this agent is closed and reopened."""
 
@@ -446,6 +456,7 @@ class Agent:
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         profile: str | None = None,
+        task: ModelTask | None = None,
     ) -> ModelRoute:
         """Validate and persist one model route, and use it from the next run on.
 
@@ -461,6 +472,10 @@ class Agent:
         "default" leaves it to the provider. When omitted, a saved connection keeps
         its level and a newly chosen model uses the provider's default. profile names a local platform
         profile, such as an AWS profile, for providers that use one.
+
+        task gives routines, jobs or sub-runs their own model, from any provider,
+        and leaves the main model as it is. A new key replaces that provider's
+        login for every task that uses it at the same address.
         """
 
         credential = api_key
@@ -478,10 +493,16 @@ class Agent:
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
                 profile=profile,
+                task=task,
             )
         finally:
             credential = None
             subscription_secret = None
+
+    async def clear_task_model(self, *, task: ModelTask) -> None:
+        """Have a task use the main model again, or sub-runs their run's model."""
+
+        await self._embedded.clear_task_model(task=task)
 
     async def run(
         self,

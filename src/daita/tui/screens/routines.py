@@ -212,7 +212,7 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
         "",
         "Sources: " + (f"{len(sources)} named" if sources else "all current sources"),
         f"Used: {routine['charged_tokens']} tokens · ${routine['charged_cost_usd']} · {routine['attempt_count']} attempts",
-        "Each run uses the agent's current model and normal run limits.",
+        "Each run uses the model set for routines in /model and normal run limits.",
         *_grant_lines(inspection),
         "",
         "Recent runs",

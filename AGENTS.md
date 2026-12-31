@@ -263,7 +263,7 @@ invariants: change one when a task needs it, and update this section.
   sources, with one `RoutineIntent` shape for the tool, CLI, Python API and
   host. Creating or changing one shows one confirm card. Everything else is a
   fixed code default: delivery to the conversation's Inbox, missed slots
-  skipped, the agent's current model and normal run limits, Needs you after 3
+  skipped, the current model of routines and normal run limits, Needs you after 3
   consecutive failures, a one-time routine ending after it runs, and a run
   the model provider cut short running again only when it provably changed
   nothing. Each run lives in the routine's own conversation, so it never waits
@@ -642,7 +642,7 @@ what protects the user in its place.
 | `src/daita/hosting/embedded.py` | composition and agent-home admission |
 | `src/daita/hosting/agent_home.py` | agent-home directories and the writer lock |
 | `src/daita/hosting/execution_governor.py` | execution admission and resource permits |
-| `src/daita/hosting/session_models.py` | the agent's model and the model each run started with |
+| `src/daita/hosting/session_models.py` | the agent's models, main and per task, and the model each run started with |
 | `src/daita/host/server.py` | the host process: singleton lock, socket, app, graceful shutdown |
 | `src/daita/host/registry.py` | opens and closes agents inside the host, idle policy |
 | `src/daita/host/runs.py` | run submission, cancellation and completion |

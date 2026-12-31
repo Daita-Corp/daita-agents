@@ -53,6 +53,7 @@ from .routing import (
     ModelRoute,
     ModelRouteCandidate,
     ModelRouter,
+    ModelTask,
     RetryPolicy,
     RunRoute,
 )
@@ -80,6 +81,7 @@ __all__ = [
     "ModelRequest",
     "ModelResponse",
     "ModelRouter",
+    "ModelTask",
     "ModelSensitivity",
     "ModelStreamCompleted",
     "ModelStreamEvent",

@@ -25,15 +25,26 @@ from daita import (
     ApprovalRequest,
     IntervalSchedule,
     LoopLimits,
+    ModelTask,
     RoutineIntent,
+    ScheduledRoutine,
     SQLiteSource,
 )
 from daita.distribution import DeliverySubjectKind, OutcomeState
 from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
+from daita.observation import AgentEvent, AgentEventKind
 from daita.work_board import WorkColumn, WorkKind
 from tests.support.host import hosts, remote_agent
 from tests.support.jobs import in_state, wait_for_job
-from tests.support.live_billing import cost_cap, live_provider
+from tests.support.live_billing import (
+    CLAUDE_CODE_MODEL,
+    CLAUDE_CODE_PROVIDER,
+    SUBSCRIPTION_PROVIDER,
+    SubscriptionKeychain,
+    cost_cap,
+    live_provider,
+    subscription_billing,
+)
 from tests.support.postgresql_live import WriteTesterSecrets, live_write_source
 from tests.support.workspace import workspace_for
 
@@ -259,6 +270,22 @@ _ROUTINE_FAN_OUT = (
 )
 
 
+async def _routine_delivery(agent: Agent, routine: ScheduledRoutine) -> Any:
+    deadline = asyncio.get_running_loop().time() + _JOB_TIMEOUT
+    delivered: tuple[Any, ...] = ()
+    while not delivered and asyncio.get_running_loop().time() < deadline:
+        delivered = tuple(
+            item
+            for item in await agent.list_deliveries(
+                conversation_id=routine.conversation_id
+            )
+            if item.subject_kind is DeliverySubjectKind.ROUTINE_OCCURRENCE
+        )
+        await asyncio.sleep(0.5)
+    (item,) = delivered
+    return item
+
+
 async def test_live_routine_fans_out_subruns_and_delivers_from_them(
     tmp_path: Path, record_property: Callable[[str, object], None]
 ) -> None:
@@ -276,18 +303,7 @@ async def test_live_routine_fans_out_subruns_and_delivers_from_them(
         await agent.run_routine_now(
             routine.routine_id, expected_revision=routine.revision
         )
-        deadline = asyncio.get_running_loop().time() + _JOB_TIMEOUT
-        delivered: tuple[Any, ...] = ()
-        while not delivered and asyncio.get_running_loop().time() < deadline:
-            delivered = tuple(
-                item
-                for item in await agent.list_deliveries(
-                    conversation_id=routine.conversation_id
-                )
-                if item.subject_kind is DeliverySubjectKind.ROUTINE_OCCURRENCE
-            )
-            await asyncio.sleep(0.5)
-        (item,) = delivered
+        item = await _routine_delivery(agent, routine)
         route: list[str] = []
         if item.resulting_run_id is not None:
             transcript = await agent.transcript(item.resulting_run_id)
@@ -300,6 +316,104 @@ async def test_live_routine_fans_out_subruns_and_delivers_from_them(
         assert "60.5" in report and "7.5" in report, report
     finally:
         await agent.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("DAITA_RUN_LIVE_TASK_MODELS") != "1",
+    reason="uses the ChatGPT and Claude subscriptions together",
+)
+async def test_live_each_kind_of_work_runs_on_its_own_provider(
+    tmp_path: Path, record_property: Callable[[str, object], None]
+) -> None:
+    if not subscription_billing():
+        pytest.fail("this case runs only on subscription billing")
+    chatgpt = _MODEL.partition(":")[2]
+    root = tmp_path / "root"
+    root.mkdir()
+    _sales_database(root / "sales.db")
+    answered: dict[str, set[str]] = {}
+    tokens: dict[str, int] = {}
+
+    def observe(event: AgentEvent) -> None:
+        if event.kind in {AgentEventKind.MODEL_COMPLETED, AgentEventKind.MODEL_FAILED}:
+            answered.setdefault(event.run_origin, set()).add(
+                str(event.data["provider_id"])
+            )
+        elif event.kind is AgentEventKind.RUN_COMPLETED:
+            used = cast(int, event.data["total_tokens"])
+            tokens[event.run_origin] = tokens.get(event.run_origin, 0) + used
+
+    keychain = SubscriptionKeychain()
+    options: dict[str, Any] = {
+        "root": root,
+        "limits": _LIMITS,
+        "workspace": workspace_for(root),
+        "keychain": keychain,
+        "observer": observe,
+    }
+    agent = await Agent.create("live-task-models", **options)
+    try:
+        await agent.configure_model(
+            provider=SUBSCRIPTION_PROVIDER,
+            model=chatgpt,
+            subscription_credential=await keychain.login(),
+        )
+        for task in (ModelTask.JOB, ModelTask.ROUTINE):
+            await agent.configure_model(
+                provider=CLAUDE_CODE_PROVIDER, model=CLAUDE_CODE_MODEL, task=task
+            )
+        # Already connected, so it reuses the saved login.
+        await agent.configure_model(
+            provider=SUBSCRIPTION_PROVIDER, model=chatgpt, task=ModelTask.SUBRUN
+        )
+        await agent.close()
+        agent = await Agent.open("live-task-models", **options)
+        await agent.attach(SQLiteSource(root / "sales.db", name="Sales"))
+
+        chat = await agent.run("What is the total amount in the orders table?")
+        assert "60.5" in (chat.final_text or ""), chat.reason
+
+        job = await agent.start_job(_TWO_PARTS)
+        done = await wait_for_job(
+            agent,
+            job.job_id,
+            in_state(JobState.DONE, JobState.FAILED, JobState.WAITING_FOR_YOU),
+            timeout=_JOB_TIMEOUT,
+        )
+        _record(record_property, done)
+        assert done.state is JobState.DONE, done.failure_code or done.question
+        _assert_compared(done)
+
+        routine = await agent.create_routine(
+            RoutineIntent(
+                title="Refunds total",
+                prompt="Report the total amount in the refunds table.",
+                schedule=IntervalSchedule(
+                    3_600, datetime.now(UTC) + timedelta(hours=1)
+                ),
+            )
+        )
+        await agent.run_routine_now(
+            routine.routine_id, expected_revision=routine.revision
+        )
+        item = await _routine_delivery(agent, routine)
+        assert item.conclusion_state is OutcomeState.SUCCEEDED, item.failure_code
+        assert "7.5" in (item.conclusion_preview or ""), item.conclusion_preview
+    finally:
+        record_property("answered", {key: sorted(ids) for key, ids in answered.items()})
+        record_property("tokens", tokens)
+        await agent.close()
+        await keychain.forget_copies()
+
+    on_chatgpt = {f"{SUBSCRIPTION_PROVIDER}:{chatgpt}"}
+    on_claude = {f"{CLAUDE_CODE_PROVIDER}:{CLAUDE_CODE_MODEL}"}
+    # No approval handler is attached, so the chat question is a one-shot run.
+    assert answered == {
+        "one_shot": on_chatgpt,
+        "job": on_claude,
+        "job_subrun": on_chatgpt,
+        "scheduled_routine": on_claude,
+    }
 
 
 async def test_live_subrun_asks_and_a_job_never_repeats_what_a_stopped_one_wrote(

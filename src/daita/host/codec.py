@@ -85,7 +85,7 @@ from ..llm.models import (
     ToolCall,
     ToolResultBlock,
 )
-from ..llm.routing import ModelRoute, ModelRouteCandidate, RetryPolicy
+from ..llm.routing import ModelRoute, ModelRouteCandidate, ModelTask, RetryPolicy
 from ..llm.subscription_auth import CodexDevicePrompt
 from ..loop.models import ConversationRun, LoopExit, RunInput, Transcript
 from ..observation import AgentEvent, AgentEventKind, SupervisorStatus
@@ -539,6 +539,7 @@ for _enum in (
     MCPAuthenticationMode,
     MCPCompletionSemantics,
     ModelSensitivity,
+    ModelTask,
     NonexistentTimePolicy,
     OperationalEffect,
     OutcomeConclusionKind,

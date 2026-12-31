@@ -329,6 +329,7 @@ def _make_preproduction_home(home: Path, shape: str) -> None:
     }
     del config["model_call_policy"]
     del config["connections"]
+    del config["task_routes"]
     config_path.write_text(
         json.dumps(config, separators=(",", ":"), sort_keys=True),
         encoding="utf-8",

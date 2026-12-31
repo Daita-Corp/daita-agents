@@ -710,6 +710,7 @@ def test_public_surface_is_focused():
         "MCPToolSelection",
         "ModelRoute",
         "ModelRouteCandidate",
+        "ModelTask",
         "NonexistentTimePolicy",
         "OnceSchedule",
         "OutcomeConclusionKind",

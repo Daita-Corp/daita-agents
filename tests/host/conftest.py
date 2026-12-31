@@ -70,7 +70,7 @@ from daita.llm.models import (
     ToolResultBlock,
 )
 from daita.llm.pricing import CostEstimate
-from daita.llm.routing import ModelRoute, ModelRouteCandidate, RetryPolicy
+from daita.llm.routing import ModelRoute, ModelRouteCandidate, ModelTask, RetryPolicy
 from daita.loop.models import ConversationRun, LoopExit, Transcript
 from daita.security import SecretReference
 from daita.semantics import (
@@ -475,6 +475,12 @@ async def _capture(tmp_path: Path) -> dict[object, tuple[object, ...]]:
             # Records that need PostgreSQL, a model login or a finished effect.
             ModelRoute: (route,),
             ModelRoute | None: (route, agent.model_route),
+            ModelTask: tuple(ModelTask),
+            ModelTask | None: (ModelTask.JOB, None),
+            Mapping[ModelTask, ModelRoute]: (
+                agent.task_routes,
+                MappingProxyType({ModelTask.JOB: route}),
+            ),
             tuple[ModelRouteCandidate, ...]: (route.candidates, ()),
             EffectReceipt: (receipt,),
             EffectReceipt | None: (receipt,),

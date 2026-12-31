@@ -95,6 +95,8 @@ def _upgrade_model_configuration(path: Path) -> None:
         raise ValueError("Historical model call policy is invalid")
     value["model_call_policy"] = _raised_call_policy(policy)
     value["connections"] = _first_connections(value)
+    # One model did everything before.
+    value["task_routes"] = {}
     # The coordinator applies this to a private staged copy and publishes it.
     path.write_bytes(
         json.dumps(
@@ -152,7 +154,8 @@ REVISION_5 = HomeMigration(
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it. "
         "The model configuration gains a list of saved connections, one per provider, that "
-        "starts with the models of the saved route."
+        "starts with the models of the saved route, and an empty list of tasks with their "
+        "own model."
     ),
     affected_paths=("state.db", "config.json"),
     target_schema=SCHEMA_REVISION_5,

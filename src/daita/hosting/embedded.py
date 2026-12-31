@@ -10,7 +10,7 @@ import re
 import secrets
 import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
@@ -20,6 +20,7 @@ from contextlib import (
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar, cast
 from uuid import uuid4
 
@@ -214,6 +215,7 @@ from ..llm.provider_definitions import (
 from ..llm.routing import (
     ModelRoute,
     ModelRouteCandidate,
+    ModelTask,
 )
 from ..llm.subscription_auth import CodexDevicePrompt, login_codex_subscription
 from ..loop.driver import (
@@ -395,8 +397,10 @@ from .configuration import (
     _connection_provider,
     _credential_account,
     _credential_reference_is_owned,
+    _decode_agent_config,
     _diagnostic_sink,
     _encode_agent_config,
+    _encode_model_candidate,
     _injected_concurrency_key,
     _model_execution_contracts,
     _model_route,
@@ -408,10 +412,13 @@ from .configuration import (
     _resolve_configuration,
     _resolve_credential_session,
     _saved_connections,
+    _saved_task_routes,
     _stage_c_model_routes,
     _usable_connections,
+    _usable_task_routes,
     _validate_custom_loop,
     _validate_model_route,
+    _with_login,
     _write_model_configuration,
 )
 from .errors import (
@@ -604,13 +611,17 @@ async def _current_execution_contracts(
 
 
 def _mcp_model_ids(
-    route: ModelRoute | None, profile: ModelProfile | None
+    route: ModelRoute | None,
+    profile: ModelProfile | None,
+    task_routes: Mapping[ModelTask, ModelRoute],
 ) -> tuple[str, ...]:
     """The models that must be able to use every attached MCP tool."""
 
-    if route is not None:
-        return tuple(candidate.provider_id for candidate in route.candidates)
-    return () if profile is None else (profile.id,)
+    routes = [*(() if route is None else (route,)), *task_routes.values()]
+    ids = [item.provider_id for each in routes for item in each.candidates]
+    if route is None and profile is not None:
+        ids.append(profile.id)
+    return tuple(dict.fromkeys(ids))
 
 
 def _validate_conversation_id(value: str) -> None:
@@ -829,6 +840,21 @@ class EmbeddedAgent:
     @property
     def model_route(self) -> ModelRoute | None:
         return self._models.latest.route
+
+    @property
+    def task_routes(self) -> Mapping[ModelTask, ModelRoute]:
+        """The routes of the tasks that have their own model."""
+
+        return MappingProxyType(
+            {
+                task: model.route
+                for task, model in self._models.assigned.items()
+                if task is not None and model.route is not None
+            }
+        )
+
+    def _attached_model_ids(self) -> tuple[str, ...]:
+        return _mcp_model_ids(self.model_route, self.model_profile, self.task_routes)
 
     @property
     def _loop(self) -> AgentLoop | None:
@@ -1128,6 +1154,7 @@ class EmbeddedAgent:
                 analysis_limits=None if config is None else config.analysis_limits,
                 host_capacity=None if config is None else config.host_capacity,
                 config=config,
+                task_routes={} if config is None else config.task_routes,
                 source_types=() if config is None else config.source_types,
                 admission_observations=(
                     False if config is None else config.admission_observations
@@ -1208,6 +1235,7 @@ class EmbeddedAgent:
         )
         runtime_secrets = secret_provider or credential_session
         limit_override = limits
+        task_routes = {} if config is None else config.task_routes
         explicit_configuration = _configuration_was_injected(
             config,
             model=model,
@@ -1297,6 +1325,8 @@ class EmbeddedAgent:
                 )
                 if cancelled:
                     raise asyncio.CancelledError
+                if persisted is not None:
+                    task_routes = persisted.task_routes
                 model, model_profile, model_route, limits, model_call_policy = (
                     _resolve_configuration(
                         persisted,
@@ -1343,6 +1373,7 @@ class EmbeddedAgent:
                 analysis_limits=None if config is None else config.analysis_limits,
                 host_capacity=None if config is None else config.host_capacity,
                 config=config,
+                task_routes=task_routes,
                 source_types=() if config is None else config.source_types,
                 admission_observations=(
                     False if config is None else config.admission_observations
@@ -1460,6 +1491,7 @@ class EmbeddedAgent:
                     limits=resolved_limits,
                     host_capacity=None if config is None else config.host_capacity,
                     config=config,
+                    task_routes={} if config is None else config.task_routes,
                     source_types=() if config is None else config.source_types,
                     admission_observations=(
                         False if config is None else config.admission_observations
@@ -1529,6 +1561,7 @@ class EmbeddedAgent:
         close_state: bool = True,
         admission_cleanup: AsyncExitStack | None = None,
         model_is_saved: bool = False,
+        task_routes: Mapping[ModelTask, ModelRoute] = MappingProxyType({}),
     ) -> Self:
         if model_route is not None and not isinstance(model, ManagedModelProvider):
             raise AgentNotConfiguredError(
@@ -1895,7 +1928,7 @@ class EmbeddedAgent:
                     secrets=secret_provider,
                     connection_provider=mcp_connection_provider,
                     clock=clock,
-                    model_ids=_mcp_model_ids(model_route, model_profile),
+                    model_ids=_mcp_model_ids(model_route, model_profile, task_routes),
                 )
             )
         except MCPAdmissionError as error:
@@ -2137,7 +2170,7 @@ class EmbeddedAgent:
                 clock=clock,
                 bindings=bindings,
                 existing=existing,
-                model_ids=_mcp_model_ids(models.latest.route, models.latest.profile),
+                model_ids=embedded._attached_model_ids(),
             )
             next_domains = (
                 *native_domains,
@@ -2254,6 +2287,14 @@ class EmbeddedAgent:
 
         models = SessionModels(
             build_model(model, model_profile, model_route),
+            tasks={
+                task: build_model(
+                    create_model_route_provider(route, secret_provider=secret_provider),
+                    route.model_profile,
+                    route,
+                )
+                for task, route in task_routes.items()
+            },
             delete_login=keychain.delete,
             close_seconds=model_call_policy.cleanup_timeout_seconds,
         )
@@ -2365,8 +2406,13 @@ class EmbeddedAgent:
                         for key, value in bindings.tool_origins.items()
                         if key in capability_ids
                     },
-                    model_routes=dict(bindings.model_routes),
+                    model_routes={
+                        route_id: models.current.contracts[route_id]
+                        for route_id in models.current.route_ids
+                    },
                 ),
+                # A person chose the model sub-runs use; the run cannot.
+                eligible_model_routes=models.current.route_ids,
             )
 
         async def execute_job_run(
@@ -2378,7 +2424,7 @@ class EmbeddedAgent:
             admitted: Callable[[], Awaitable[bool]] | None = None,
             background: RunChildren | None = None,
         ) -> LoopExit | None:
-            # A sub-run finds its main run's model here, never a newer one.
+            # The model this run holds, never a newer one.
             loop = models.current.loop
             if loop is None:
                 return None
@@ -2803,6 +2849,23 @@ class EmbeddedAgent:
                 raise ValueError(
                     f"{provider} is the model in use; switch to another model first"
                 )
+            tasks = {
+                **_usable_task_routes(document, agent_id=self.identity.id),
+                **self.task_routes,
+            }
+            users = [
+                task.label
+                for task, route in tasks.items()
+                if any(
+                    item.provider_id.partition(":")[0] == provider
+                    for item in route.candidates
+                )
+            ]
+            if users:
+                raise ValueError(
+                    f"{provider} is the model of {' and '.join(users)}; "
+                    "choose another one for them first"
+                )
             # The key goes first: if a later step fails, the connection is still
             # listed and disconnecting it again finishes the job. A key that a
             # run in progress needs goes when that run ends.
@@ -2829,8 +2892,11 @@ class EmbeddedAgent:
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         profile: str | None = None,
+        task: ModelTask | None = None,
     ) -> ModelRoute:
         """Validate and atomically persist one non-secret model route.
+
+        ``task`` gives that work its own model and leaves the main one as it is.
 
         The next run uses it, and runs in progress finish on the model they
         started with. An agent opened with its own configuration, or without a
@@ -2840,6 +2906,8 @@ class EmbeddedAgent:
         saved connection as it was last used, at another reasoning level if given.
         """
 
+        if task is not None and not isinstance(task, ModelTask):
+            raise TypeError("task must be ModelTask or None")
         # "default" clears a saved level; None leaves it as it is.
         effort = None if reasoning_effort == "default" else reasoning_effort
         saved: ModelRouteCandidate | None = None
@@ -2917,10 +2985,21 @@ class EmbeddedAgent:
                     self.identity.id, document
                 )
                 connections = _saved_connections(document)
+                tasks = _usable_task_routes(document, agent_id=self.identity.id)
             except AgentHomeError:
                 # A recovery open replaces settings this release cannot read. They
                 # stay untouched until the replacement is validated and committed.
-                previous_keys, connections = {}, []
+                previous_keys, connections, tasks = {}, [], {}
+            main: ModelRoute | None = None
+            if task is not None:
+                try:
+                    main = _decode_agent_config(
+                        document, agent_id=self.identity.id
+                    ).model_route
+                except Exception:
+                    raise ValueError(
+                        "choose the agent's main model before one for " f"{task.label}"
+                    ) from None
             reference: SecretReference | None = None
             new_key = credential_value is not None
             if new_key:
@@ -2967,9 +3046,30 @@ class EmbeddedAgent:
                 await self._store.list_mcp_bindings(self.identity.id),
                 tuple(candidate.provider_id for candidate in route.candidates),
             )
+            candidate = route.candidates[0]
+            if task is None:
+                main = route
+            else:
+                tasks[task] = route
+                connections = [
+                    _encode_model_candidate(candidate),
+                    *(
+                        entry
+                        for entry in connections
+                        if _connection_provider(entry) != provider_name
+                    ),
+                ]
+            assert main is not None
+            if new_key:
+                # One login per provider: whatever else uses it takes the new key.
+                main = _with_login(main, candidate)
+                tasks = {
+                    item: _with_login(own, candidate) for item, own in tasks.items()
+                }
             replacement = _encode_agent_config(
                 AgentConfig(
-                    model_route=route,
+                    model_route=main,
+                    task_routes=tasks,
                     limits=self._limits,
                     model_call_policy=self._model_call_policy,
                 ),
@@ -3006,45 +3106,54 @@ class EmbeddedAgent:
                     provider_admission=self._provider_admission,
                 )
                 # Built before the commit: what fails here changes nothing.
+                wanted: dict[ModelTask | None, ModelRoute] = {None: main}
+                for item, own in tasks.items():
+                    wanted[item] = own
+                running = self._models.assigned
                 switched = (
-                    None
+                    {}
                     if self._build_model is None
-                    else self._build_model(
-                        create_model_route_provider(
-                            route, secret_provider=self._secret_provider
-                        ),
-                        route.model_profile,
-                        route,
-                    )
+                    else {
+                        item: self._build_model(
+                            create_model_route_provider(
+                                own, secret_provider=self._secret_provider
+                            ),
+                            own.model_profile,
+                            own,
+                        )
+                        for item, own in wanted.items()
+                        if item is task
+                        or item not in running
+                        or running[item].route != own
+                    }
                 )
-                previous = None
+                previous: list[SessionModel | None] = []
                 # No MCP tool is attached between the last check and the switch.
                 async with self._mcp_commit_lock:
                     validate_mcp_model_compatibility(
                         await self._store.list_mcp_bindings(self.identity.id),
-                        _mcp_model_ids(route, None),
+                        _mcp_model_ids(route, None, {}),
                     )
                     await _await_sync_completion(
                         lambda: _write_model_configuration(self.home, replacement)
                     )
                     committed = True
-                    if switched is None:
+                    if self._build_model is None:
                         self._model_reopen_required = True
                     else:
-                        previous = self._models.switch(switched)
+                        previous = [
+                            self._models.switch(model, item)
+                            for item, model in switched.items()
+                        ]
                         self._job_supervisor.model_changed()
                         self._routine_supervisor.model_changed()
-                self._models.retire(
-                    previous_keys[uri]
-                    for uri in previous_keys.keys() - kept_keys.keys()
+                await self._release_models(
+                    previous,
+                    (
+                        previous_keys[uri]
+                        for uri in previous_keys.keys() - kept_keys.keys()
+                    ),
                 )
-                try:
-                    if previous is None:
-                        await self._models.delete_unused()
-                    else:
-                        await self._models.release(previous)
-                except BaseException:  # noqa: BLE001
-                    pass  # The switch is saved; closing the agent cleans up again.
                 return route
             except BaseException:
                 if reference is not None and new_key and not committed:
@@ -3053,6 +3162,60 @@ class EmbeddedAgent:
                     except BaseException:
                         pass
                 raise
+
+    async def _release_models(
+        self,
+        previous: Iterable[SessionModel | None],
+        logins: Iterable[SecretReference],
+    ) -> None:
+        """Clean up after a saved change; what fails is tried again at close."""
+
+        self._models.retire(logins)
+        try:
+            for model in previous:
+                if model is not None:
+                    await self._models.release(model)
+            await self._models.delete_unused()
+        except BaseException:  # noqa: BLE001
+            pass
+
+    async def clear_task_model(self, *, task: ModelTask) -> None:
+        """Have ``task`` use the main model again, or sub-runs their run's."""
+
+        if not isinstance(task, ModelTask):
+            raise TypeError("task must be ModelTask")
+        async with self._admit_owned_system_work(
+            "model-clear-task", self._model_management_lock
+        ):
+            self._require_open()
+            document = await asyncio.to_thread(
+                _read_model_configuration_document, self.home
+            )
+            routes = _saved_task_routes(document)
+            if task.value not in routes:
+                return
+            assert isinstance(document, dict)
+            remaining = {
+                **document,
+                "task_routes": {
+                    name: route for name, route in routes.items() if name != task.value
+                },
+            }
+            before = _owned_model_credential_references(self.identity.id, document)
+            after = _owned_model_credential_references(self.identity.id, remaining)
+            await _await_sync_completion(
+                lambda: _write_model_configuration(self.home, remaining)
+            )
+            previous = None
+            if self._build_model is None:
+                self._model_reopen_required = True
+            else:
+                previous = self._models.switch(None, task)
+                self._job_supervisor.model_changed()
+                self._routine_supervisor.model_changed()
+            await self._release_models(
+                (previous,), (before[uri] for uri in before.keys() - after.keys())
+            )
 
     async def run(
         self,
@@ -4657,7 +4820,7 @@ class EmbeddedAgent:
                     self._mcp_connection_provider, principal_id
                 )
             inspection = await client.inspect(observed_at=self._clock())
-            model_ids = _mcp_model_ids(self.model_route, self.model_profile)
+            model_ids = self._attached_model_ids()
             return replace(
                 inspection,
                 tools=tuple(

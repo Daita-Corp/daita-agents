@@ -65,6 +65,7 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "home",
         "model_profile",
         "model_route",
+        "task_routes",
         "workspace",
         "session_source_id",
         "model_requires_explicit_limits",
@@ -81,6 +82,7 @@ REMOTE_AGENT_SURFACE: Final = frozenset(
         "revoke_conversation_permission",
         # Model
         "configure_model",
+        "clear_task_model",
         "list_model_connections",
         "disconnect_model",
         "authenticate_model_subscription",

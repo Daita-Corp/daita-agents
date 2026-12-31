@@ -3,7 +3,8 @@
 A routine is a title, a prompt and a schedule. Instead of a time, the schedule
 can be [an event](#running-on-events): new rows in a table, a new file in a folder, a
 new email, an API's answer, a job that finished. Optionally it names the sources to use. Each time it is due, Daita runs the agent on the prompt exactly as if
-you had asked it, with the agent's current model, and puts the answer in the
+you had asked it, with the agent's current model (or
+[the one you set for routines](MODEL_PROVIDERS.md#different-models-for-routines-jobs-and-sub-runs)), and puts the answer in the
 conversation's Inbox. Reads just run. A write to a source or an external
 action asks you first, as it would in a chat, unless you
 allowed that [write](#writes-without-asking) or [action](#actions-without-asking) in
@@ -49,7 +50,7 @@ Everything else is a fixed default, with no option to change it:
   `daita host status` names the agent. Slots skipped before home revision 5 were
   only logged, so the counts start at zero.
 - **Run limits:** each run has the agent's normal step, token and cost limits
-  and uses the agent's current model routes. Its time is fixed by Daita: 15
+  and uses the current model of routines. Its time is fixed by Daita: 15
   minutes in total, and a run ends when one model call or tool batch makes no
   progress for 10 minutes. At 80% of the total the model is told how much time
   is left. Waiting for an execution slot does not count. A `data_query` call may

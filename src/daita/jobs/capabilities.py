@@ -740,7 +740,7 @@ def job_run_capability_declarations(
         "summary arrive in a later run note, and this run waits for every "
         "background sub-run before it ends. The sub-run has its own conversation "
         "and sees only goal and context; it shares this run's scratchpad, sources "
-        "(narrow them with sources), model and deadline, and cannot delegate. In "
+        "(narrow them with sources) and deadline, and cannot delegate. In "
         "a job its writes and external actions ask the person; in a routine it "
         "cannot ask, and its summary names what was refused. At most "
         "job_parallelism sub-runs work at once; one still working when this run "

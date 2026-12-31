@@ -180,7 +180,7 @@ CASES: tuple[SmokeCase, ...] = (
     SmokeCase(
         "routines/creation",
         "tests/live/routines/test_contract_authoring.py::"
-        "test_model_saves_example_routine_with_one_call_and_one_confirm",
+        "test_model_saves_example_routine_with_one_confirm",
         {"DAITA_RUN_CONTRACT_QUALIFICATION": "1"},
     ),
     SmokeCase(

@@ -14,6 +14,7 @@ from collections.abc import (
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from enum import Enum
 from typing import cast
 
 from .._json import FrozenJsonObject
@@ -214,6 +215,19 @@ class ModelRoute:
             supports_vision=all(item.supports_vision for item in profiles),
             supports_documents=all(item.supports_documents for item in profiles),
         )
+
+
+class ModelTask(str, Enum):
+    """Work that can use another model than the agent's main one."""
+
+    ROUTINE = "routine"
+    JOB = "job"
+    # A sub-run without its own model uses the one of the run that started it.
+    SUBRUN = "subrun"
+
+    @property
+    def label(self) -> str:
+        return "sub-runs" if self is ModelTask.SUBRUN else f"{self.value}s"
 
 
 @dataclass(slots=True)
@@ -1039,6 +1053,7 @@ __all__ = [
     "ModelRoute",
     "ModelRouteCandidate",
     "ModelRouter",
+    "ModelTask",
     "RetryPolicy",
     "RunRoute",
 ]

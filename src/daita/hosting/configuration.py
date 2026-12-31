@@ -39,6 +39,7 @@ from ..llm.routing import (
     ModelRoute,
     ModelRouteCandidate,
     ModelRouter,
+    ModelTask,
     RetryPolicy,
 )
 from ..loop.driver import ContextBuilder, ToolRuntime
@@ -465,11 +466,14 @@ def _owned_model_credential_references(
     if document is None:
         return {}
     route = document.get("model_route") if isinstance(document, dict) else None
-    candidates = route.get("candidates") if isinstance(route, dict) else None
-    if not isinstance(document, dict) or not isinstance(candidates, list):
-        raise AgentHomeError(
-            "model configuration is invalid; the agent home was preserved"
-        )
+    candidates: list[object] = []
+    for item in (route, *_saved_task_routes(document).values()):
+        listed = item.get("candidates") if isinstance(item, dict) else None
+        if not isinstance(listed, list):
+            raise AgentHomeError(
+                "model configuration is invalid; the agent home was preserved"
+            )
+        candidates.extend(listed)
     references: dict[str, SecretReference] = {}
     for candidate in (*candidates, *_saved_connections(document)):
         if not isinstance(candidate, dict):
@@ -683,6 +687,50 @@ def _saved_connections(document: object | None) -> list[dict[str, object]]:
     return entries
 
 
+def _saved_task_routes(document: object | None) -> dict[str, object]:
+    """The raw saved routes of tasks with their own model, by task name."""
+
+    # A home not upgraded yet can still be deleted, and has none.
+    routes = document.get("task_routes", {}) if isinstance(document, dict) else {}
+    if not isinstance(routes, dict):
+        raise AgentHomeError(
+            "model configuration is invalid; the agent home was preserved"
+        )
+    return routes
+
+
+def _usable_task_routes(
+    document: object | None, *, agent_id: str
+) -> dict[ModelTask, ModelRoute]:
+    """Saved task routes this release and this agent can use."""
+
+    usable: dict[ModelTask, ModelRoute] = {}
+    for name, raw in _saved_task_routes(document).items():
+        try:
+            usable[ModelTask(name)] = _decode_model_route(raw, agent_id=agent_id)
+        except (AgentModelConfigurationError, TypeError, ValueError):
+            continue  # Replacing unusable settings returns it to the main model.
+    return usable
+
+
+def _with_login(route: ModelRoute, login: ModelRouteCandidate) -> ModelRoute:
+    """``route`` using ``login``'s key wherever it uses that provider's address."""
+
+    return replace(
+        route,
+        candidates=tuple(
+            (
+                replace(item, secret_reference=login.secret_reference)
+                if item.provider_id.partition(":")[0]
+                == login.provider_id.partition(":")[0]
+                and item.base_url == login.base_url
+                else item
+            )
+            for item in route.candidates
+        ),
+    )
+
+
 def _connection_provider(entry: Mapping[str, object]) -> str:
     return str(entry["provider_id"]).partition(":")[0]
 
@@ -848,15 +896,23 @@ def _encode_agent_config(
             "max_total_tokens": config.limits.max_total_tokens,
             "max_wall_time_seconds": config.limits.max_wall_time_seconds,
         },
-        "model_route": {
-            "candidates": [
-                _encode_model_candidate(candidate) for candidate in route.candidates
-            ],
-            "retry_policy": {
-                "max_attempts_per_candidate": route.retry_policy.max_attempts_per_candidate,
-                "max_total_attempts": route.retry_policy.max_total_attempts,
-                "backoff_seconds": route.retry_policy.backoff_seconds,
-            },
+        "model_route": _encode_model_route(route),
+        "task_routes": {
+            task.value: _encode_model_route(own)
+            for task, own in config.task_routes.items()
+        },
+    }
+
+
+def _encode_model_route(route: ModelRoute) -> dict[str, object]:
+    return {
+        "candidates": [
+            _encode_model_candidate(candidate) for candidate in route.candidates
+        ],
+        "retry_policy": {
+            "max_attempts_per_candidate": route.retry_policy.max_attempts_per_candidate,
+            "max_total_attempts": route.retry_policy.max_total_attempts,
+            "backoff_seconds": route.retry_policy.backoff_seconds,
         },
     }
 
@@ -1037,17 +1093,8 @@ def _decode_model_candidate(
     )
 
 
-def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
-    document = _strict_mapping(
-        value, {"connections", "limits", "model_route", "model_call_policy"}
-    )
-    providers = [_connection_provider(item) for item in _saved_connections(value)]
-    if len(providers) != len(set(providers)):
-        raise ValueError("a provider has more than one saved connection")
-    route_value = _strict_mapping(
-        document["model_route"],
-        {"candidates", "retry_policy"},
-    )
+def _decode_model_route(value: object, *, agent_id: str) -> ModelRoute:
+    route_value = _strict_mapping(value, {"candidates", "retry_policy"})
     raw_candidates = route_value["candidates"]
     if not isinstance(raw_candidates, list) or not 1 <= len(raw_candidates) <= 5:
         raise ValueError("model route candidates are invalid")
@@ -1058,7 +1105,7 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
         route_value["retry_policy"],
         {"max_attempts_per_candidate", "max_total_attempts", "backoff_seconds"},
     )
-    route = ModelRoute(
+    return ModelRoute(
         candidates,
         RetryPolicy(
             max_attempts_per_candidate=cast(
@@ -1068,6 +1115,17 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
             backoff_seconds=cast(float, raw_retry["backoff_seconds"]),
         ),
     )
+
+
+def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
+    document = _strict_mapping(
+        value,
+        {"connections", "limits", "model_route", "model_call_policy", "task_routes"},
+    )
+    providers = [_connection_provider(item) for item in _saved_connections(value)]
+    if len(providers) != len(set(providers)):
+        raise ValueError("a provider has more than one saved connection")
+    route = _decode_model_route(document["model_route"], agent_id=agent_id)
     raw_limits = _strict_mapping(
         document["limits"],
         {
@@ -1082,6 +1140,10 @@ def _decode_agent_config(value: object, *, agent_id: str) -> AgentConfig:
         raise TypeError("estimated cost must be text or null")
     return AgentConfig(
         model_route=route,
+        task_routes={
+            ModelTask(name): _decode_model_route(raw, agent_id=agent_id)
+            for name, raw in _saved_task_routes(value).items()
+        },
         model_call_policy=_decode_call_policy(document["model_call_policy"]),
         limits=LoopLimits(
             max_steps=cast(int, raw_limits["max_steps"]),

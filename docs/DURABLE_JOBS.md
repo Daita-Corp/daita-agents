@@ -17,7 +17,8 @@ A job is an ordinary agent run that keeps going in the Daita host. It:
 - hands independent pieces to **sub-runs**, several at once, and gets back a
   short summary from each. With `background` the job keeps working while they
   run and their results arrive in the same run; a run that would finish first
-  waits for them. Sub-runs use the job's model, deadline and scratchpad, and
+  waits for them. Sub-runs use the job's deadline and scratchpad, and its model unless
+  [sub-runs have their own](MODEL_PROVIDERS.md#different-models-for-routines-jobs-and-sub-runs);
   `read_only` ones get no tool that writes or acts;
 - **asks you** when it needs you: the job waits as *Needs you* with its
   question, and your answer lets it carry on;
