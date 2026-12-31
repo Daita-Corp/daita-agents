@@ -60,6 +60,9 @@ Everything else is a fixed default, with no option to change it:
   Resuming it clears the count.
 - **Lifetime:** a one-time routine ends (`completed`) after it runs; a
   recurring routine runs until you pause or disable it.
+- **Number:** an agent may have any number of routines. At most 6 run at once;
+  a due one beyond that waits its turn. Lists show unfinished routines first,
+  and finished ones stay as history. Unread results never stop a routine.
 
 A routine has no budget, expiry date, grant or outcome contract of its own.
 

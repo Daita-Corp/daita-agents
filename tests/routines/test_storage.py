@@ -13,7 +13,6 @@ import pytest
 import daita.storage.sql as sqlite_module
 import daita.storage.sql_deliveries as delivery_store_module
 import daita.storage.sql_routines as routine_store_module
-import daita.storage.sql_validation as validation_module
 from daita._json import FrozenJsonObject
 from daita.distribution import DeliverySubjectKind, OutcomeState
 from daita.jobs import JobState
@@ -193,69 +192,74 @@ async def test_pre_run_escalation_finalization_rolls_back_as_one_transaction(
     await store.close()
 
 
-async def test_delivery_retention_limit_rolls_back_the_producer_transition(
+async def test_unread_routine_results_are_kept_and_never_stop_a_routine(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = await SQLiteStateStore.open(tmp_path / "state.db")
     monkeypatch.setattr(delivery_store_module, "MAX_DELIVERIES_PER_AGENT", 1)
+    path = tmp_path / "state.db"
+    store = await SQLiteStateStore.open(path)
     try:
-        first_routine = await store.admit_scheduled_routine(
-            routine_record(routine_id="routine-retention-one")
-        )
-        first = await store.claim_due_routine_occurrence(
-            first_routine.agent_id,
-            first_routine.routine_id,
-            expected_revision=first_routine.revision,
-            expected_due_at=NOW,
-            claimed_at=NOW,
-            claim_token="claim-retention-one",
-        )
-        assert first is not None
-        assert (
-            await store.finalize_routine_occurrence(
-                first_routine.agent_id,
-                first.occurrence_id,
-                delivery_id="delivery-retention-one",
-                finalized_at=NOW + timedelta(seconds=1),
-                failure_code="routine_test_failure",
-            )
-            is not None
-        )
-
-        second_routine = await store.admit_scheduled_routine(
-            routine_record(routine_id="routine-retention-two")
-        )
-        second = await store.claim_due_routine_occurrence(
-            second_routine.agent_id,
-            second_routine.routine_id,
-            expected_revision=second_routine.revision,
-            expected_due_at=NOW,
-            claimed_at=NOW,
-            claim_token="claim-retention-two",
-        )
-        assert second is not None
-        with pytest.raises(ValueError, match="delivery_retention_limit_exceeded"):
-            await store.finalize_routine_occurrence(
-                second_routine.agent_id,
-                second.occurrence_id,
-                delivery_id="delivery-retention-two",
-                finalized_at=NOW + timedelta(seconds=2),
-                failure_code="routine_test_failure",
-            )
-
-        assert len(await store.list_deliveries("agent-1")) == 1
-        persisted_occurrence = await store.load_routine_occurrence(
-            "agent-1", second.occurrence_id
-        )
-        assert persisted_occurrence == second
-        persisted_routine = await store.load_scheduled_routine(
-            "agent-1", second_routine.routine_id
-        )
-        assert persisted_routine is not None
-        assert persisted_routine.active_occurrence_id == second.occurrence_id
+        for name in ("routine-unread-one", "routine-unread-two"):
+            await _finalize_failed_routine(store, name)
     finally:
         await store.close()
+
+    reopened = await SQLiteStateStore.open(path)
+    try:
+        assert {
+            item.delivery_id for item in await reopened.list_deliveries("agent-1")
+        } == {
+            "delivery-routine-unread-one",
+            "delivery-routine-unread-two",
+        }
+    finally:
+        await reopened.close()
+
+
+async def test_many_finished_routines_do_not_hide_or_block_a_due_one(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "state.db"
+    store = await SQLiteStateStore.open(path)
+    try:
+        due = await store.admit_scheduled_routine(routine_record(routine_id="due"))
+        for ordinal in range(130):
+            finished = await store.admit_scheduled_routine(
+                routine_record(routine_id=f"finished-{ordinal}")
+            )
+            assert await store.transition_scheduled_routine(
+                "agent-1",
+                finished.routine_id,
+                expected_revision=finished.revision,
+                state=RoutineState.DISABLED,
+                transitioned_at=NOW + timedelta(seconds=ordinal + 1),
+            )
+
+        assert await store.list_runnable_routines("agent-1", due_by=NOW) == (due,)
+        assert (await store.list_scheduled_routines("agent-1", limit=1)) == (due,)
+        assert len(await store.list_scheduled_routines("agent-1", limit=None)) == 131
+    finally:
+        await store.close()
+
+
+async def test_a_home_with_many_active_routines_reopens(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    store = await SQLiteStateStore.open(path)
+    try:
+        for ordinal in range(40):
+            await store.admit_scheduled_routine(
+                routine_record(routine_id=f"active-{ordinal}")
+            )
+    finally:
+        await store.close()
+
+    reopened = await SQLiteStateStore.open(path)
+    try:
+        runnable = await reopened.list_runnable_routines("agent-1", due_by=NOW)
+        assert len(runnable) == 40
+    finally:
+        await reopened.close()
 
 
 async def test_acknowledged_delivery_is_reclaimed_for_next_atomic_finalization(
@@ -377,8 +381,7 @@ async def test_job_result_deliveries_yield_their_slots_to_routine_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Job results are never acknowledged; the job record stays authoritative.
-    for module in (validation_module, delivery_store_module):
-        monkeypatch.setattr(module, "MAX_DELIVERIES_PER_AGENT", 2)
+    monkeypatch.setattr(delivery_store_module, "MAX_DELIVERIES_PER_AGENT", 2)
     path = tmp_path / "state.db"
     store = await SQLiteStateStore.open(path)
     try:

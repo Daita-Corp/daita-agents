@@ -1107,7 +1107,7 @@ class RemoteAgent:
         self,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> tuple[ScheduledRoutineSummary, ...]:
         return await self._call("list_routines", locals())
 

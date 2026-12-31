@@ -6,7 +6,8 @@ Every function runs inside a caller-owned transaction or read connection;
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 
@@ -31,7 +32,6 @@ from ..loop.models import (
 )
 from ..loop.transcripts import ConversationPredecessor
 from ..routines.models import (
-    MAX_SCHEDULED_ROUTINES_PER_AGENT,
     RoutineOccurrenceDisposition,
     routine_subrun_conversation_range,
 )
@@ -310,6 +310,38 @@ def recover_unfinished_runs(
     return tuple(recovered)
 
 
+@contextmanager
+def _readable_conversation() -> Iterator[None]:
+    """Opening a home skips finished runs, so a damaged one is first met here."""
+
+    try:
+        yield
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(
+            "This conversation has a damaged record and cannot be read. "
+            "Other conversations are not affected."
+        ) from error
+
+
+def _stored_run(
+    turn_index: int,
+    input_data: str,
+    message_data: Iterable[str],
+    result_data: str | None,
+) -> ConversationRun:
+    with _readable_conversation():
+        transcript = Transcript(
+            run=decode_run_input(input_data),
+            messages=tuple(decode_message(data) for data in message_data),
+        )
+        result = None if result_data is None else decode_loop_exit(result_data)
+        if result is not None and result.kind is LoopExitKind.COMPLETED:
+            validate_completed_transcript(transcript, result)
+        return ConversationRun(
+            turn_index=int(turn_index), transcript=transcript, result=result
+        )
+
+
 def load_transcript(connection: SQLConnection, run_id: str) -> Transcript:
     run_row = connection.execute(
         "SELECT input FROM runs WHERE id = ?", (run_id,)
@@ -355,7 +387,7 @@ def conversation_records(
         limit if limit is not None else 9223372036854775807,
     )
     rows = connection.execute(selection, parameters).fetchall()
-    messages: dict[str, list[CanonicalMessage]] = {row[0]: [] for row in rows}
+    messages: dict[str, list[str]] = {row[0]: [] for row in rows}
     if rows:
         for run_id, data in connection.execute(
             "WITH selected AS (" + selection + ") "
@@ -363,15 +395,9 @@ def conversation_records(
             "ORDER BY s.turn_index, m.position",
             parameters,
         ):
-            messages[run_id].append(decode_message(data))
+            messages[run_id].append(data)
     return tuple(
-        ConversationRun(
-            turn_index=int(turn_index),
-            transcript=Transcript(
-                run=decode_run_input(input_data), messages=tuple(messages[run_id])
-            ),
-            result=None if result_data is None else decode_loop_exit(result_data),
-        )
+        _stored_run(turn_index, input_data, messages[run_id], result_data)
         for run_id, turn_index, input_data, result_data in rows
     )
 
@@ -554,7 +580,7 @@ def clear_conversations(connection: SQLConnection, agent_id: str) -> int:
     protected_run_ids.update(
         str(row[0])
         for occurrence in _routine_store.list_active_occurrences(
-            connection, agent_id, limit=MAX_SCHEDULED_ROUTINES_PER_AGENT
+            connection, agent_id, limit=None
         )
         for row in connection.execute(
             "SELECT id FROM runs WHERE agent_id = ? AND conversation_id >= ? "
@@ -625,7 +651,8 @@ def completed_conversation_tail(
         exists = True
         if result_data is None:
             continue
-        result = decode_loop_exit(result_data)
+        with _readable_conversation():
+            result = decode_loop_exit(result_data)
         if result.kind is not LoopExitKind.COMPLETED:
             continue
         if len(records) >= limit:
@@ -637,15 +664,11 @@ def completed_conversation_tail(
             (run_id,),
         ).fetchall()
         records.append(
-            ConversationRun(
-                turn_index=int(turn_index),
-                transcript=Transcript(
-                    run=decode_run_input(input_data),
-                    messages=tuple(
-                        decode_message(message[0]) for message in message_rows
-                    ),
-                ),
-                result=result,
+            _stored_run(
+                turn_index,
+                input_data,
+                (message[0] for message in message_rows),
+                result_data,
             )
         )
     records.reverse()
@@ -667,18 +690,11 @@ def latest_terminal_conversation_run(
     run_id, turn_index, input_data, result_data = row
     if result_data is None:
         raise ValueError("latest conversation run is not terminal")
-    messages = tuple(
-        decode_message(message_row[0])
+    messages = (
+        message_row[0]
         for message_row in connection.execute(
             "SELECT data FROM messages WHERE run_id = ? ORDER BY position",
             (run_id,),
         )
     )
-    return ConversationRun(
-        turn_index=int(turn_index),
-        transcript=Transcript(
-            run=decode_run_input(input_data),
-            messages=messages,
-        ),
-        result=decode_loop_exit(result_data),
-    )
+    return _stored_run(turn_index, input_data, messages, result_data)

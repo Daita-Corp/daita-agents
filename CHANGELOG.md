@@ -159,6 +159,19 @@ upgraded home; it says the home is newer and leaves it unchanged.
   one.** An update to an ordinary column of a table others reference with
   `ON DELETE CASCADE` showed the warning. An upsert that changes a referenced key
   now shows it, and did not before.
+- **Opening an agent no longer slows down as its history grows.** Every open read and
+  checked every run and message ever stored, which took over a minute at 20,000 runs. A
+  finished run is now checked when something reads it, and that open takes about half a
+  second. One damaged old message also no longer stops the agent from opening: only its
+  own conversation cannot be read, and Daita says so. An upgrade still checks everything.
+- **An agent can have any number of routines.** Creating one was refused once 128
+  were stored, counting finished ones, which cannot be deleted, or once 32 were active.
+  At most 6 still run at once. Three faults went with the limits: with more than 50
+  routines stored, those changed longest ago could stop running without a word; pausing
+  a routine, creating another and resuming the first could pass 32, and the agent then
+  would not open again; and 256 unread results stopped every routine from finishing.
+  Unread results are now kept and never stop one. `daita routines list` and `/routines`
+  show every routine, unfinished ones first, as does `Agent.list_routines(limit=None)`.
 - **A routine now records the scheduled times it skipped.** Times missed while the
   host was down, and times that came while the previous run was still going, were
   only logged. `routine_inspect`, `daita routines inspect` and the routine's page

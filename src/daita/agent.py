@@ -803,8 +803,10 @@ class Agent:
         self,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> tuple[ScheduledRoutineSummary, ...]:
+        """List routines, unfinished ones first; ``limit=None`` returns them all."""
+
         return await self._embedded.list_routines(states=states, limit=limit)
 
     async def inspect_routine(

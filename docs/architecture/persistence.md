@@ -88,6 +88,12 @@ rebuilt from the source, so the home opens, a read skips the row as absent, and 
 catalog keeper reads the source again and replaces it. Upgrading a home from before revision 4 still reads
 the old `snapshots` rows and fails closed on a damaged one.
 
+An ordinary open does not check finished runs, their messages or their analysis
+evidence, because history only grows and checking it made every open slower. They are
+checked when read: a damaged one makes its own conversation unreadable and leaves the
+rest of the agent working. Unfinished runs and every other record are still checked on
+open, and an upgrade checks the whole database.
+
 Every supported production revision has one immutable whole-home golden fixture.
 Tests cover every supported-to-current path, durable-data preservation, failure
 and crash boundaries, recovery, rollback, and downgrade refusal. The inclusive

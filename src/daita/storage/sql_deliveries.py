@@ -13,30 +13,21 @@ _RECLAIMABLE_DELIVERIES: tuple[tuple[str, tuple[object, ...]], ...] = (
 )
 
 
-def reserve_delivery_slot(connection: SQLConnection, agent_id: str) -> bool:
-    """Make room for one delivery; return False when nothing is reclaimable."""
+def make_delivery_room(connection: SQLConnection, agent_id: str) -> None:
+    """Drop what can go before one more delivery; unread routine results stay."""
 
     count = connection.execute(
         "SELECT COUNT(*) FROM deliveries WHERE agent_id = ?", (agent_id,)
     ).fetchone()
-    if count is None:
-        raise RuntimeError("delivery count is unavailable")
-    if int(count[0]) < MAX_DELIVERIES_PER_AGENT:
-        return True
+    assert count is not None
+    excess = int(count[0]) - MAX_DELIVERIES_PER_AGENT + 1
     for clause, parameters in _RECLAIMABLE_DELIVERIES:
-        reclaimable = connection.execute(
+        if excess <= 0:
+            return
+        excess -= connection.execute(
+            "DELETE FROM deliveries WHERE agent_id = ? AND delivery_id IN ("
             "SELECT delivery_id FROM deliveries WHERE agent_id = ? AND "
             + clause
-            + " ORDER BY created_at_us, delivery_id LIMIT 1",
-            (agent_id, *parameters),
-        ).fetchone()
-        if reclaimable is None:
-            continue
-        deleted = connection.execute(
-            "DELETE FROM deliveries WHERE agent_id = ? AND delivery_id = ?",
-            (agent_id, reclaimable[0]),
-        )
-        if deleted.rowcount != 1:
-            raise RuntimeError("reclaimable delivery changed during reclamation")
-        return True
-    return False
+            + " ORDER BY created_at_us, delivery_id LIMIT ?)",
+            (agent_id, agent_id, *parameters, excess),
+        ).rowcount
