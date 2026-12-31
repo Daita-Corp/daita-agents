@@ -53,15 +53,16 @@ per-run artifact totals remain bounded.
 
 ## Reading and saving artifacts
 
-In the TUI, `/artifacts` opens all stored artifacts for the current agent,
-across conversations. The list shows short display names, format, size, and
-local creation time; full filenames and technical metadata are under **Details**.
-Use **↑/↓** to select and **Enter** to preview formatted JSON, Markdown, text,
-or CSV/XLSX tables. **s** saves a copy to the configured export folder;
-**d** permanently removes the stored artifact after confirmation.
-**/** searches every stored file by name: a file matches when its name has
-every word you type, in any case. Enter opens the first match and **Esc**
-clears the search.
+In the TUI, the Artifacts tab (`/artifacts`) lists the current agent's 100
+newest stored artifacts, across conversations, with each one's format, size and
+local creation time beside it. Use **↑/↓** to select and **Enter** to open one:
+it fills the window with formatted JSON, Markdown, text, or a CSV/XLSX table.
+There, **s** saves a copy to the configured export folder, **d** permanently
+removes the stored artifact after confirmation, **i** shows the full filename
+and technical metadata, and **Esc** returns to the tab.
+On the tab, **/** searches every stored file by name, also those past the
+newest 100: a file matches when its name has every word you type, in any case.
+Enter opens the first match and **Esc** clears the search.
 **←** and **→** browse pages and **r** reloads the
 inventory. Saved copies and conversation history remain after deletion.
 **PgUp/PgDn** scroll the preview;

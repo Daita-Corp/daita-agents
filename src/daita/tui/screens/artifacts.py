@@ -1,4 +1,4 @@
-"""Browse and manage the open agent's registered artifacts through owner APIs."""
+"""Show one of the open agent's stored files through owner APIs."""
 
 from __future__ import annotations
 
@@ -18,8 +18,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Collapsible, Footer, Input, Label, OptionList, Static
-from textual.widgets.option_list import Option
+from textual.widgets import Collapsible, Footer, Static
 
 from daita.artifacts import ArtifactError, ArtifactPayload, ArtifactRef
 from daita.artifacts.renderers import (
@@ -32,77 +31,37 @@ from daita.artifacts.renderers import (
 from ..sanitization import safe_display, sanitize_terminal_text
 from .confirm import ConfirmScreen
 
-PAGE_SIZE = 50
 MAX_PREVIEW_BYTES = 16_384
 MAX_PREVIEW_ROWS = 20
 MAX_PREVIEW_COLUMNS = 8
 
 
-class ArtifactsScreen(ModalScreen[None]):
-    """Human controls over current inventory, independent of conversation history."""
+class ArtifactScreen(ModalScreen[None]):
+    """One stored file: read it, save a copy of it or delete it."""
 
     # The keys shown are the screen's only row of controls, in this order.
     BINDINGS = [
-        Binding("enter", "preview", "Preview", priority=True),
-        Binding("v", "preview", "Preview", priority=True, show=False),
         Binding("s", "save", "Save copy", priority=True),
         Binding("d", "delete", "Delete", priority=True),
         Binding("i", "details", "Details", priority=True),
-        Binding("left", "previous", "Previous page", priority=True),
-        Binding("right", "next", "Next page", priority=True),
-        Binding("slash", "search", "Search", key_display="/", priority=True),
         Binding("escape", "close", "Back", priority=True),
-        Binding("r", "refresh", "Refresh", priority=True, show=False),
-        Binding("up", "select_previous", "Select previous", priority=True, show=False),
-        Binding("down", "select_next", "Select next", priority=True, show=False),
-        Binding(
-            "pageup",
-            "scroll_preview_up",
-            "Scroll preview up",
-            priority=True,
-            show=False,
-        ),
-        Binding(
-            "pagedown",
-            "scroll_preview_down",
-            "Scroll preview down",
-            priority=True,
-            show=False,
-        ),
+        Binding("up", "scroll(-1)", priority=True, show=False),
+        Binding("down", "scroll(1)", priority=True, show=False),
+        Binding("pageup", "scroll_page(-1)", priority=True, show=False),
+        Binding("pagedown", "scroll_page(1)", priority=True, show=False),
     ]
 
-    def __init__(self, *, artifact_id: str | None = None) -> None:
+    def __init__(self, artifact_id: str) -> None:
         super().__init__()
-        self._target_artifact_id = artifact_id
-        # Opened for one file, the screen is that file: no list to choose from.
-        self._file_id = artifact_id
-        self._newest_first = artifact_id is not None
-        self._items: tuple[ArtifactRef, ...] = ()
-        self._previewed: str | None = None
-        # The search the list was last asked for.
-        self._search = ""
-        # Letters go to the search box, not to the screen's keys.
-        self._typing = False
-        self._offset = 0
-        self._has_next = False
+        self._artifact_id = artifact_id
+        self._ref: ArtifactRef | None = None
         self._busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="artifacts-manager"):
-            yield Label("Artifacts", classes="title", markup=False)
-            yield Static(
-                "Loading stored artifacts…", id="artifacts-summary", markup=False
-            )
-            yield Input(
-                placeholder="Search by name",
-                id="artifacts-search",
-                select_on_focus=False,
-            )
-            yield Static(render_artifact_list_row(None), id="artifacts-list-heading")
-            yield OptionList(id="artifacts-list")
+        with Vertical(id="artifacts-manager", classes="item-view"):
             yield Static("", id="artifacts-overview", markup=False)
             with VerticalScroll(id="artifacts-detail-scroll"):
-                yield Static("", id="artifacts-detail", markup=False)
+                yield Static("Loading preview…", id="artifacts-detail", markup=False)
                 with Collapsible(title="Details", id="artifacts-details"):
                     yield Static("", id="artifacts-metadata", markup=False)
                 yield Static("", id="artifacts-notice", markup=False)
@@ -110,77 +69,19 @@ class ArtifactsScreen(ModalScreen[None]):
             yield Footer()
 
     def on_mount(self) -> None:
-        self._set_file(self._file_id)
-        self.on_resize()
-        self._schedule("refresh")
-
-    def _set_file(self, file_id: str | None) -> None:
-        self._file_id = file_id
-        self.set_class(file_id is not None, "-file")
-        self.refresh_bindings()
+        self.query_one("#artifacts-details", Collapsible).display = False
+        self.query_one("#artifacts-detail-scroll", VerticalScroll).focus()
+        self._schedule("open")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # Decides which keys the row shows; each action still checks for itself.
-        if self._typing:
-            return action in {"close", "select_previous", "select_next"}
-        if action == "search":
-            return self._file_id is None
-        if action == "preview":
-            return self._file_id is None and self._selected() is not None
         if action in {"save", "delete", "details"}:
-            return self._selected() is not None
-        if action == "previous":
-            return self._file_id is None and self._offset > 0
-        if action == "next":
-            return self._file_id is None and self._has_next
+            return self._ref is not None
         return True
 
-    def on_resize(self) -> None:
-        self.set_class(self.app.size.height < 30, "-compact")
-
     def action_close(self) -> None:
-        if self.has_class("-searching"):
-            # Esc leaves the search first; the next one leaves the screen.
-            self.remove_class("-searching")
-            self.query_one("#artifacts-search", Input).value = ""
-            self._leave_search_box()
-        elif not self._busy:
-            self.dismiss(None)
-
-    def action_search(self) -> None:
-        self.add_class("-searching")
-        self._typing = True
-        self.query_one("#artifacts-search", Input).focus()
-        self.refresh_bindings()
-
-    def _leave_search_box(self) -> None:
-        self._typing = False
-        self.query_one("#artifacts-list", OptionList).focus()
-        self.refresh_bindings()
-
-    def on_input_changed(self, event: Input.Changed) -> None:
-        self._schedule("refresh")
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        # Enter opens the first match.
-        self._leave_search_box()
-        self.action_preview()
-
-    def on_descendant_focus(self) -> None:
-        # A click moves the keyboard too. While an action runs the list is
-        # disabled and the keyboard wanders; it is put back when the action ends.
         if not self._busy:
-            self._typing = (
-                self.has_class("-searching")
-                and self.query_one("#artifacts-search", Input).has_focus
-            )
-            self.refresh_bindings()
-
-    def action_refresh(self) -> None:
-        self._schedule("refresh")
-
-    def action_preview(self) -> None:
-        self._schedule("preview")
+            self.dismiss(None)
 
     def action_save(self) -> None:
         self._schedule("save")
@@ -188,117 +89,50 @@ class ArtifactsScreen(ModalScreen[None]):
     def action_delete(self) -> None:
         self._schedule("delete")
 
-    def action_previous(self) -> None:
-        if self._offset:
-            self._schedule("previous")
-
-    def action_next(self) -> None:
-        if self._has_next:
-            self._schedule("next")
-
-    def action_select_previous(self) -> None:
-        if self._file_id is not None:
-            self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_up(
-                animate=False
-            )
-        elif self._typing:
-            self._leave_search_box()
-        elif not self._busy:
-            listing = self.query_one("#artifacts-list", OptionList)
-            listing.action_cursor_up()
-            listing.focus()
-
-    def action_select_next(self) -> None:
-        if self._file_id is not None:
-            self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_down(
-                animate=False
-            )
-        elif self._typing:
-            # From the search box the first press only enters the list.
-            self._leave_search_box()
-        elif not self._busy:
-            listing = self.query_one("#artifacts-list", OptionList)
-            listing.action_cursor_down()
-            listing.focus()
-
     def action_details(self) -> None:
-        if not self._busy and self._selected() is not None:
+        if not self._busy and self._ref is not None:
             details = self.query_one("#artifacts-details", Collapsible)
             details.collapsed = not details.collapsed
             if not details.collapsed:
                 details.scroll_visible(animate=False, top=True)
 
-    def action_scroll_preview_up(self) -> None:
-        self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_page_up(
-            animate=False
+    def action_scroll(self, lines: int) -> None:
+        self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_relative(
+            y=lines, animate=False
         )
 
-    def action_scroll_preview_down(self) -> None:
-        self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_page_down(
-            animate=False
-        )
-
-    def on_option_list_option_highlighted(
-        self, event: OptionList.OptionHighlighted
-    ) -> None:
-        if not self._busy:
-            self._render_selected()
-            self._update_actions()
-
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        self.action_preview()
-
-    def _selected(self) -> ArtifactRef | None:
-        index = self.query_one("#artifacts-list", OptionList).highlighted
-        return (
-            self._items[index]
-            if index is not None and index < len(self._items)
-            else None
-        )
+    def action_scroll_page(self, pages: int) -> None:
+        scroll = self.query_one("#artifacts-detail-scroll", VerticalScroll)
+        scroll.scroll_relative(y=pages * scroll.size.height, animate=False)
 
     def _schedule(self, action: str) -> None:
-        if self._busy:
-            return
-        selected = self._selected()
-        if action in {"preview", "save", "delete"} and selected is None:
+        if self._busy or (action != "open" and self._ref is None):
             return
         self._busy = True
-        self._update_actions()
         self.run_worker(
-            self._handle_action(action, selected),
-            group="artifact-action",
-            exclusive=True,
+            self._handle_action(action), group="artifact-action", exclusive=True
         )
 
-    async def _handle_action(self, action: str, selected: ArtifactRef | None) -> None:
+    async def _handle_action(self, action: str) -> None:
         self.query_one("#artifacts-error", Static).update("")
         self.query_one("#artifacts-notice", Static).update("")
+        controller = self.app.controller  # type: ignore[attr-defined]
         try:
-            if action in {"refresh", "previous", "next"}:
-                offset = self._offset
-                if action == "previous":
-                    offset -= PAGE_SIZE
-                elif action == "next":
-                    offset += PAGE_SIZE
-                elif self._search_text() != self._search:
-                    offset = 0
-                await self._load(offset, selected)
-                selected = self._selected()
-                if self._file_id is None or self._previewed == self._file_id:
-                    return
-                action = "preview"
-            assert selected is not None
-            controller = self.app.controller  # type: ignore[attr-defined]
-            if action == "preview":
-                self.query_one("#artifacts-detail", Static).update("Loading preview…")
-                payload = await controller.read_artifact(selected.artifact_id)
+            if action == "open":
+                payload = await controller.read_artifact(self._artifact_id)
+                self._ref = payload.ref
+                self.query_one("#artifacts-overview", Static).update(
+                    render_artifact_overview(payload.ref)
+                )
+                self.query_one("#artifacts-metadata", Static).update(
+                    render_artifact_details(payload.ref)
+                )
+                self.query_one("#artifacts-details", Collapsible).display = True
                 preview = await asyncio.to_thread(render_artifact_preview, payload)
                 self.query_one("#artifacts-detail", Static).update(preview)
-                self._previewed = selected.artifact_id
-                self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_home(
-                    animate=False
-                )
                 return
+            selected = self._ref
+            assert selected is not None
             if action == "save":
                 destination = await controller.artifact_export_destination()
                 accepted = await self.app.push_screen_wait(
@@ -327,30 +161,13 @@ class ArtifactsScreen(ModalScreen[None]):
                     )
                 )
                 if accepted:
-                    deleted = await controller.delete_artifact(selected.artifact_id)
-                    if self._file_id is not None:
-                        self.dismiss(None)
-                        return
-                    await self._load(self._offset, selected)
-                    self.query_one("#artifacts-notice", Static).update(
-                        "Artifact deleted."
-                        if deleted
-                        else "Artifact is already unavailable."
-                    )
-                    self.query_one("#artifacts-notice", Static).scroll_visible(
-                        animate=False, top=True
-                    )
+                    await controller.delete_artifact(selected.artifact_id)
+                    self.dismiss(None)
         except (ArtifactError, ValueError, RuntimeError, OSError) as error:
-            if action == "preview":
+            if action == "open":
                 self.query_one("#artifacts-detail", Static).update(
                     "Preview is unavailable."
                 )
-            # Cleanup failures can hide the artifact before physical deletion completes.
-            if action == "delete":
-                try:
-                    await self._load(self._offset, selected)
-                except (ArtifactError, ValueError, RuntimeError, OSError):
-                    pass
             message = str(error)
             if isinstance(error, ArtifactError):
                 message = f"{error.code}: {message}"
@@ -367,124 +184,7 @@ class ArtifactsScreen(ModalScreen[None]):
         finally:
             if self.is_mounted:
                 self._busy = False
-                self._update_actions()
-                self.query_one(
-                    "#artifacts-search"
-                    if self._typing
-                    else (
-                        "#artifacts-list"
-                        if self._file_id is None
-                        else "#artifacts-detail-scroll"
-                    )
-                ).focus()
-                if self._search_text() != self._search:
-                    # More was typed while the list loaded.
-                    self._schedule("refresh")
-
-    def _search_text(self) -> str:
-        return self.query_one("#artifacts-search", Input).value.strip()
-
-    async def _load(self, offset: int, selected: ArtifactRef | None) -> None:
-        # One extra row determines whether the next page exists without a count query.
-        controller = self.app.controller  # type: ignore[attr-defined]
-        # Recorded before the call, so a failed load is not asked for again.
-        self._search = self._search_text()
-        options: dict[str, object] = {"limit": PAGE_SIZE + 1, "offset": offset}
-        if self._newest_first:
-            options["newest_first"] = True
-        if self._search:
-            options["search"] = self._search
-        items = await controller.list_artifacts(**options)
-        if self._target_artifact_id is not None:
-            target = self._target_artifact_id
-            if not any(item.artifact_id == target for item in items[:PAGE_SIZE]):
-                if len(items) > PAGE_SIZE:
-                    await self._load(offset + PAGE_SIZE, selected)
-                    return
-            self._target_artifact_id = None
-        else:
-            target = None
-        if not items and offset:
-            await self._load(max(0, offset - PAGE_SIZE), selected)
-            return
-        self._offset = offset
-        self._has_next = len(items) > PAGE_SIZE
-        self._items = items[:PAGE_SIZE]
-        listing = self.query_one("#artifacts-list", OptionList)
-        listing.clear_options()
-        for index, item in enumerate(self._items, offset + 1):
-            listing.add_option(
-                Option(
-                    render_artifact_list_row(item, index),
-                    id=item.artifact_id,
-                )
-            )
-        if self._items:
-            listing.highlighted = next(
-                (
-                    index
-                    for index, item in enumerate(self._items)
-                    if item.artifact_id
-                    == (selected.artifact_id if selected else target)
-                ),
-                0,
-            )
-        current = self._selected()
-        if self._file_id is not None and (
-            current is None or current.artifact_id != self._file_id
-        ):
-            # The file is gone: show what is left.
-            self._set_file(None)
-        kind = "matching" if self._search else "stored"
-        self.query_one("#artifacts-summary", Static).update(
-            f"All conversations · {len(self._items)} {kind} artifacts"
-            if self._items and offset == 0 and not self._has_next
-            else (
-                f"All conversations · {kind} artifacts {offset + 1}–{offset + len(self._items)} · page {offset // PAGE_SIZE + 1}"
-                if self._items
-                else f"No {kind} artifacts."
-            )
-        )
-        self._render_selected()
-
-    def _render_selected(self) -> None:
-        selected = self._selected()
-        self.query_one("#artifacts-overview", Static).update(
-            render_artifact_overview(selected) if selected else ""
-        )
-        details = self.query_one("#artifacts-details", Collapsible)
-        details.collapsed = True
-        details.display = selected is not None
-        self.query_one("#artifacts-metadata", Static).update(
-            render_artifact_details(selected) if selected else ""
-        )
-        # The list reports its highlight again after each load: a preview
-        # already showing for that file stays.
-        if selected is not None and selected.artifact_id == self._previewed:
-            return
-        self._previewed = None
-        self.query_one("#artifacts-detail", Static).update(
-            (
-                "Loading preview…"
-                if self._file_id is not None
-                else "Press Enter to read this file."
-            )
-            if selected
-            else (
-                "No file's name has every word you typed. Esc clears the search."
-                if self._search
-                else "Generated reports and exports will appear here, even after history is cleared."
-            )
-        )
-        self.query_one("#artifacts-detail-scroll", VerticalScroll).scroll_home(
-            animate=False
-        )
-
-    def _update_actions(self) -> None:
-        if not self.is_mounted:
-            return
-        self.query_one("#artifacts-list", OptionList).disabled = self._busy
-        self.refresh_bindings()
+                self.refresh_bindings()
 
 
 def _display_name(ref: ArtifactRef) -> str:
@@ -512,31 +212,6 @@ def _file_size(byte_size: int) -> str:
     if byte_size < 1024 * 1024:
         return f"{byte_size / 1024:.1f} KB"
     return f"{byte_size / (1024 * 1024):.1f} MB"
-
-
-def render_artifact_list_row(ref: ArtifactRef | None, index: int = 0) -> Table:
-    """Use a flexible name column so identifiers cannot push metadata offscreen."""
-    row = Table.grid(padding=(0, 1), expand=True)
-    row.add_column(width=3, justify="right", no_wrap=True)
-    row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
-    row.add_column(width=6, no_wrap=True)
-    row.add_column(width=7, justify="right", no_wrap=True)
-    row.add_column(width=21, no_wrap=True)
-    values = (
-        ("#", "Name", "Type", "Size", "Created (local)")
-        if ref is None
-        else (
-            str(index),
-            _display_name(ref),
-            _format_label(ref),
-            _file_size(ref.byte_size),
-            ref.created_at.astimezone().strftime("%b %d %I:%M:%S %p"),
-        )
-    )
-    row.add_row(
-        *(Text(safe_display(value, fallback="", maximum=256)) for value in values)
-    )
-    return row
 
 
 def render_artifact_overview(ref: ArtifactRef) -> Text:

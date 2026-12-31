@@ -202,10 +202,6 @@ ProjectionList > .option-list--option-highlighted {
     text-style: bold reverse;
 }
 
-#work-actions {
-    height: 2;
-}
-
 #work-board {
     layout: horizontal;
     height: 1fr;
@@ -565,10 +561,6 @@ PermissionsScreen {
 #editor-prompt,
 #review-cost,
 #catalog-browser,
-#jobs-manager,
-#routines-manager,
-#result-manager,
-#artifacts-manager,
 #mcp-management,
 #mcp-setup {
     width: 88%;
@@ -749,8 +741,8 @@ ModelSetupScreen #model-help {
 #onboard-title,
 #confirm-message,
 #catalog-title,
-#jobs-title,
-#routines-title {
+#routines-title,
+#result-title {
     color: $foreground;
     text-style: bold;
     padding-bottom: 1;
@@ -898,12 +890,6 @@ ModelSetupScreen #model-help {
 
 #picker-tertiary {
     color: $error;
-}
-
-#catalog-summary {
-    height: auto;
-    padding-bottom: 1;
-    color: $text-muted;
 }
 
 #catalog-notice {
@@ -1064,44 +1050,20 @@ ModelSetupScreen #model-help {
     margin-right: 1;
 }
 
-#jobs-manager,
-#routines-manager,
-#result-manager {
-    height: 88%;
+/* One item opened from a tab is a page of its own: it takes the window. */
+.item-view {
+    width: 100%;
+    max-width: 120;
+    height: 100%;
+    max-height: 100%;
+    padding: 0 1;
+    background: $background;
 }
 
-#artifacts-manager {
-    height: 90%;
-}
-
-#artifacts-summary,
-#artifacts-list-heading,
 #artifacts-overview,
 #artifacts-notice,
 #artifacts-error {
     height: auto;
-}
-
-#artifacts-summary,
-#artifacts-list-heading {
-    color: $text-muted;
-}
-
-#artifacts-list {
-    height: auto;
-    max-height: 7;
-    padding: 0;
-    border: none;
-    scrollbar-gutter: stable;
-}
-
-#artifacts-list-heading {
-    padding-right: 2;
-}
-
-#artifacts-list > .option-list--option-highlighted {
-    color: $foreground;
-    text-style: bold reverse;
 }
 
 #artifacts-detail-scroll {
@@ -1116,7 +1078,6 @@ ModelSetupScreen #model-help {
 }
 
 #artifacts-overview {
-    padding-top: 1;
     text-wrap: nowrap;
     text-overflow: ellipsis;
 }
@@ -1145,80 +1106,21 @@ ModelSetupScreen #model-help {
     text-style: bold reverse;
 }
 
-/* The search box is there only while a search is. */
-#artifacts-search {
-    display: none;
-}
-
-ArtifactsScreen.-searching #artifacts-search {
-    display: block;
-}
-
-/* Opened for one file, the screen is that file. */
-ArtifactsScreen.-file #artifacts-manager > .title,
-ArtifactsScreen.-file #artifacts-summary,
-ArtifactsScreen.-file #artifacts-list-heading,
-ArtifactsScreen.-file #artifacts-list {
-    display: none;
-}
-
-ArtifactsScreen.-file #artifacts-manager {
-    width: 100%;
-    max-width: 120;
-    height: 100%;
-    max-height: 100%;
-}
-
-ArtifactsScreen.-file #artifacts-overview {
-    padding-top: 0;
-}
-
 #artifacts-error {
     color: $error;
 }
 
-ArtifactsScreen.-compact #artifacts-list {
-    max-height: 2;
-}
-
-ArtifactsScreen.-compact #artifacts-detail-scroll {
-    padding: 0;
-}
-
-ArtifactsScreen.-compact #artifacts-overview {
-    padding-top: 0;
-}
-
-#jobs-summary,
 #jobs-notice {
     height: auto;
     padding-bottom: 1;
-    color: $text-muted;
-}
-
-#jobs-notice {
     color: $foreground;
-}
-
-#jobs-list {
-    height: auto;
-    max-height: 9;
-    padding: 0;
-    border: none;
-    border-top: solid $border;
-}
-
-#jobs-list > .option-list--option-highlighted {
-    color: $foreground;
-    text-style: bold reverse;
 }
 
 #jobs-detail-scroll {
     height: 1fr;
-    min-height: 5;
-    padding: 1 0;
+    min-height: 3;
+    padding: 0 0 1 0;
     border: none;
-    border-top: solid $border;
 }
 
 #jobs-result {
@@ -1230,23 +1132,6 @@ ArtifactsScreen.-compact #artifacts-overview {
 #jobs-detail {
     height: auto;
     color: $foreground;
-}
-
-#jobs-help {
-    height: auto;
-    padding-top: 1;
-    color: $text-muted;
-}
-
-#jobs-actions {
-    height: auto;
-    margin-top: 1;
-}
-
-#jobs-actions Button {
-    width: auto;
-    min-width: 10;
-    margin-right: 1;
 }
 
 #jobs-answer {
@@ -1275,17 +1160,6 @@ ArtifactsScreen.-compact #artifacts-overview {
     height: auto;
     padding-top: 1;
     color: $text-muted;
-}
-
-#result-actions {
-    height: auto;
-    margin-top: 1;
-}
-
-#result-actions Button {
-    width: auto;
-    min-width: 10;
-    margin-right: 1;
 }
 
 #result-error {
@@ -1416,28 +1290,9 @@ SourceSetupScreen #onboard-error.-error {
     color: $foreground;
 }
 
-#routines-summary {
-    height: auto;
-    padding-bottom: 1;
-    color: $text-muted;
-}
-
-#routines-list {
-    height: 9;
-    min-height: 4;
-    padding: 0;
-    border: none;
-    border-top: solid $border;
-}
-
-#routines-list > .option-list--option-highlighted {
-    color: $foreground;
-    text-style: bold reverse;
-}
-
 #routines-detail-scroll {
     height: 1fr;
-    min-height: 5;
+    min-height: 3;
     padding: 1 0;
     border: none;
     border-top: solid $border;
@@ -1446,23 +1301,6 @@ SourceSetupScreen #onboard-error.-error {
 #routines-detail {
     height: auto;
     color: $foreground;
-}
-
-#routines-help {
-    height: auto;
-    padding-top: 1;
-    color: $text-muted;
-}
-
-#routines-actions {
-    height: auto;
-    margin-top: 1;
-}
-
-#routines-actions Button {
-    width: auto;
-    min-width: 8;
-    margin-right: 1;
 }
 
 #routines-error {
@@ -1476,8 +1314,7 @@ SourceSetupScreen #onboard-error.-error {
 }
 
 /* A short window: the dialog takes all of it and its buttons take one row. */
-CatalogScreen.-compact #catalog-browser,
-RoutinesScreen.-compact #routines-manager {
+CatalogScreen.-compact #catalog-browser {
     width: 100%;
     max-width: 100%;
     height: 100%;
@@ -1486,8 +1323,7 @@ RoutinesScreen.-compact #routines-manager {
 }
 
 CatalogScreen.-compact #source-actions Button,
-CatalogScreen.-compact #catalog-graph-actions Button,
-RoutinesScreen.-compact #routines-actions Button {
+CatalogScreen.-compact #catalog-graph-actions Button {
     height: 1;
     border: none;
 }
@@ -1497,33 +1333,17 @@ CatalogScreen.-compact #catalog-help {
     padding-top: 0;
 }
 
-CatalogScreen.-compact #catalog-title,
-CatalogScreen.-compact #catalog-summary {
+CatalogScreen.-compact #catalog-title {
     padding-bottom: 0;
 }
 
-/* The S and G keys in the footer switch the view. */
+/* The R and G keys in the footer switch the view. */
 CatalogScreen.-compact #catalog-modes {
     display: none;
 }
 
 CatalogScreen.-compact #catalog-graph-actions {
     height: 2;
-}
-
-RoutinesScreen.-compact #routines-list {
-    height: 1fr;
-    min-height: 3;
-}
-
-RoutinesScreen.-compact #routines-detail-scroll {
-    min-height: 2;
-}
-
-RoutinesScreen.-compact #routines-help,
-RoutinesScreen.-compact #routines-refresh,
-RoutinesScreen.-compact #routines-close {
-    display: none;
 }
 
 .permission-actions {

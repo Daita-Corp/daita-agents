@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
 
 import pytest
-from textual.widgets import Button, Label, OptionList, Static, Tab
+from textual.widgets import Label, OptionList, Static, Tab
 
 from daita import (
     DeliveryInspection,
@@ -16,6 +16,7 @@ from daita import (
     OutcomeConclusionKind,
     OutcomeState,
     RoutineState,
+    ScheduledRoutineInspection,
     ScheduledRoutineSummary,
     WorkBoard,
     WorkCard,
@@ -29,9 +30,9 @@ from daita.llm.models import ModelSensitivity
 from daita.routines.models import ScheduleKind
 from daita.tui.app import DaitaApp
 from daita.tui.commands import SLASH_COMMAND_COMPLETIONS
-from daita.tui.screens.jobs import JobsScreen
+from daita.tui.screens.jobs import JobScreen
 from daita.tui.screens.result import ResultScreen, render_result
-from daita.tui.screens.routines import RoutinesScreen
+from daita.tui.screens.routines import RoutineScreen
 from daita.tui.widgets.command_center import WorkBoardView
 from daita.tui.widgets.transcript import TranscriptView
 from tests.support.distribution import inbox_distribution_plan
@@ -138,11 +139,7 @@ def _option_ids(listing: OptionList) -> list[str | None]:
 async def test_work_command_routes_to_the_work_tab_without_a_model_call(
     start_host: StartHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert (
-        "/work",
-        "/work",
-        "See scheduled, running, waiting and finished work",
-    ) in SLASH_COMMAND_COMPLETIONS
+    assert any(item[0] == "/work" for item in SLASH_COMMAND_COMPLETIONS)
     assert not any(item[0].startswith("/inbox") for item in SLASH_COMMAND_COMPLETIONS)
     app, agent = await _app_with_board(start_host, monkeypatch, [_board()])
     outcome = await app.controller.dispatch_command("/work")
@@ -264,12 +261,12 @@ async def test_an_empty_board_says_so_and_fits_a_narrow_terminal(
 
 @pytest.mark.tui_driven
 @pytest.mark.parametrize(
-    "card,screen_type,selector,expected_id",
+    "card,screen_type,holds,expected_id",
     [
         (
             _card(WorkKind.JOB, "job-target", WorkColumn.RUNNING, started_at=NOW),
-            JobsScreen,
-            "#jobs-list",
+            JobScreen,
+            "_job_id",
             "job-target",
         ),
         (
@@ -280,8 +277,8 @@ async def test_an_empty_board_says_so_and_fits_a_narrow_terminal(
                 routine_id="routine-target",
                 due_at=NOW + timedelta(hours=1),
             ),
-            RoutinesScreen,
-            "#routines-list",
+            RoutineScreen,
+            "_routine_id",
             "routine-target",
         ),
         (
@@ -292,8 +289,8 @@ async def test_an_empty_board_says_so_and_fits_a_narrow_terminal(
                 routine_id="routine-target",
                 started_at=NOW,
             ),
-            RoutinesScreen,
-            "#routines-list",
+            RoutineScreen,
+            "_routine_id",
             "routine-target",
         ),
         (
@@ -306,17 +303,17 @@ async def test_an_empty_board_says_so_and_fits_a_narrow_terminal(
                 status="succeeded",
             ),
             ResultScreen,
-            None,
+            "_delivery_id",
             "delivery-1",
         ),
     ],
 )
-async def test_enter_opens_each_card_kind_in_its_owner_screen(
+async def test_enter_opens_each_card_alone_and_esc_returns_to_the_work_tab(
     start_host: StartHost,
     monkeypatch: pytest.MonkeyPatch,
     card: WorkCard,
     screen_type: type,
-    selector: str | None,
+    holds: str,
     expected_id: str,
 ) -> None:
     app, agent = await _app_with_board(start_host, monkeypatch, [_board(card)])
@@ -332,17 +329,23 @@ async def test_enter_opens_each_card_kind_in_its_owner_screen(
         consecutive_failures=0,
     )
 
-    async def list_jobs():
-        return (job,)
+    async def inspect_job(job_id: str):
+        return job if job_id == job.job_id else None
 
     async def list_routines():
         return (routine,)
 
+    async def inspect_routine(routine_id: str):
+        from tests.routines._storage_support import routine_record
+
+        return ScheduledRoutineInspection(routine_record(routine_id=routine_id), ())
+
     async def inspect_delivery(delivery_id: str) -> DeliveryInspection | None:
         return _result_inspection(delivery_id)
 
-    monkeypatch.setattr(app.controller, "list_jobs", list_jobs)
+    monkeypatch.setattr(app.controller, "inspect_job", inspect_job)
     monkeypatch.setattr(app.controller, "list_routines", list_routines)
+    monkeypatch.setattr(app.controller, "inspect_routine", inspect_routine)
     monkeypatch.setattr(app.controller, "inspect_delivery", inspect_delivery)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
@@ -359,29 +362,16 @@ async def test_enter_opens_each_card_kind_in_its_owner_screen(
                 await pilot.pause(0.02)
                 if isinstance(app.screen, screen_type):
                     break
+            # The screen is that one item: no list of the others to pick from.
             assert isinstance(app.screen, screen_type)
-            if selector is None:
-                for _ in range(100):
-                    await pilot.pause(0.02)
-                    if "Result run" in str(
-                        app.screen.query_one("#result-detail", Static).content
-                    ):
-                        break
-                screen = app.screen
-                assert isinstance(screen, ResultScreen)
-                assert screen._delivery_id == expected_id
-            else:
-                selected = app.screen.query_one(selector, OptionList)
-                for _ in range(100):
-                    await pilot.pause(0.02)
-                    if selected.highlighted is not None:
-                        break
-                highlighted = selected.highlighted
-                assert highlighted is not None
-                assert selected.get_option_at_index(highlighted).id == expected_id
+            assert getattr(app.screen, holds) == expected_id
+            assert not app.screen.query(OptionList)
             await pilot.press("escape")
-            await pilot.pause()
-            assert app.chat() is chat
+            for _ in range(100):
+                await pilot.pause(0.02)
+                if app.screen is chat:
+                    break
+            assert app.screen is chat and chat.section == "work"
             assert chat.composer().text == "keep this draft"
             app.exit(0)
     finally:
@@ -576,7 +566,7 @@ async def test_result_screen_shows_a_sanitized_result_and_dismisses_it(
             assert "no longer exists" in str(
                 app.screen.query_one("#result-error", Static).content
             )
-            assert app.screen.query_one("#result-dismiss", Button).disabled
+            assert not app.screen.check_action("dismiss_result", ())
             await pilot.press("escape")
             await pilot.pause()
 
@@ -596,8 +586,8 @@ async def test_result_screen_shows_a_sanitized_result_and_dismisses_it(
             assert "never reruns" in str(
                 screen.query_one("#result-help", Static).content
             )
-            assert screen.query_one("#result-dismiss", Button).disabled is False
-            assert await pilot.click("#result-dismiss") is True
+            assert screen.check_action("dismiss_result", ())
+            await pilot.press("d")
             for _ in range(100):
                 await pilot.pause(0.02)
                 if app.screen is not screen:
@@ -680,7 +670,7 @@ async def test_a_review_card_opens_memory_not_routines(
                 if opened:
                     break
             assert opened == ["/memory"]
-            assert not isinstance(app.screen, RoutinesScreen)
+            assert not isinstance(app.screen, RoutineScreen)
             app.exit(0)
     finally:
         await agent.close()
@@ -722,6 +712,47 @@ async def test_text_sent_during_a_run_waits_and_returns_if_the_run_stops(
             assert chat.composer().text == "and by month" and not app._queued
             app._run_task.cancel()
             app._run_task = None
+            app.exit(0)
+    finally:
+        await agent.close()
+
+
+@pytest.mark.tui_driven
+async def test_a_paused_routine_is_listed_on_the_work_tab(
+    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, agent = await _app_with_board(start_host, monkeypatch, [_board()])
+    paused = ScheduledRoutineSummary(
+        routine_id="routine-paused",
+        title="Weekly totals",
+        state=RoutineState.PAUSED,
+        schedule_kind=ScheduleKind.INTERVAL,
+        next_due_at=None,
+        revision=2,
+        occurrence_count=0,
+        consecutive_failures=0,
+    )
+
+    async def list_routines():
+        return (paused,)
+
+    monkeypatch.setattr(app.controller, "list_routines", list_routines)
+    try:
+        async with app.run_test(size=(140, 40)) as pilot:
+            await app._show_chat()
+            chat = app.chat()
+            assert chat is not None
+            chat.action_section("work")
+            await app.refresh_background_status(notify_new=False)
+            await pilot.pause()
+            listing = chat.query_one("#work-list", OptionList)
+            rows = {
+                listing.get_option_at_index(index).id: str(
+                    listing.get_option_at_index(index).prompt
+                )
+                for index in range(listing.option_count)
+            }
+            assert "paused" in rows["routine:routine-paused"]
             app.exit(0)
     finally:
         await agent.close()

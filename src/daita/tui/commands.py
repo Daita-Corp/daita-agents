@@ -43,8 +43,11 @@ COMMAND_GROUPS = (
     (
         "Work",
         (
-            ("/work", "/work", "See scheduled, running, waiting and finished work"),
-            ("/routines", "/routines", "View, pause and run your routines"),
+            (
+                "/work",
+                "/work",
+                "Routines and jobs: coming up, running, waiting, finished, paused",
+            ),
             (
                 "/routines create ",
                 "/routines create <instruction>",
@@ -55,8 +58,7 @@ COMMAND_GROUPS = (
                 "/routines update <routine-id> <instruction>",
                 "Change one routine's instruction",
             ),
-            ("/jobs", "/jobs", "Multi-step background jobs"),
-            ("/artifacts", "/artifacts", "Files Daita created: preview, save, delete"),
+            ("/artifacts", "/artifacts", "Files Daita created: read, save, delete"),
         ),
     ),
     (
@@ -121,8 +123,11 @@ NEXT_STEPS = (
 )
 
 
-UNADVERTISED_SOURCE_COMMANDS = frozenset(
+# Still answered, not offered: each opens a page a listed command also opens.
+UNADVERTISED_COMMANDS = frozenset(
     {
+        "/jobs",
+        "/routines",
         "/catalog",
         "/source",
         "/source add",
@@ -135,7 +140,7 @@ UNADVERTISED_SOURCE_COMMANDS = frozenset(
 BUILTIN_SLASH_COMMAND_ROOTS = frozenset(
     display.split(maxsplit=1)[0]
     for _insertion, display, _description in SLASH_COMMAND_COMPLETIONS
-) | frozenset(command.split(maxsplit=1)[0] for command in UNADVERTISED_SOURCE_COMMANDS)
+) | frozenset(command.split(maxsplit=1)[0] for command in UNADVERTISED_COMMANDS)
 BUILTIN_SLASH_COMMANDS = BUILTIN_SLASH_COMMAND_ROOTS
 
 

@@ -11,14 +11,19 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static
+from textual.widgets import ContentSwitcher, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from daita import SourceTypeRegistry, WorkBoard, WorkCard, WorkColumn, WorkKind
 from daita.artifacts import ArtifactRef
+from daita.routines.models import RoutineState, ScheduledRoutineSummary
 
 from ..models import HOST_GUIDANCE, source_type_label
 from ..sanitization import safe_display
+
+# As many files as one listing call returns.
+ARTIFACT_ROWS = 100
+_ARTIFACTS_HELP = "Files Daita created. Open one to read it, save a copy or delete it."
 
 
 class CommandCenterNavigate(Message):
@@ -221,6 +226,26 @@ def artifact_detail(item: ArtifactRef) -> Text:
     )
 
 
+def paused_cards(
+    routines: tuple[ScheduledRoutineSummary, ...], now: datetime
+) -> tuple[WorkCard, ...]:
+    """Paused routines as cards: the board itself lists only work that will run."""
+
+    return tuple(
+        WorkCard(
+            kind=WorkKind.ROUTINE,
+            id=routine.routine_id,
+            column=WorkColumn.SCHEDULED,
+            title=" ".join(routine.title.split())[:120] or "Routine",
+            status="paused",
+            summary="",
+            updated_at=now,
+        )
+        for routine in routines
+        if routine.state is RoutineState.PAUSED
+    )
+
+
 def _work_target(card: WorkCard) -> tuple[str, str | None]:
     if card.kind is WorkKind.JOB:
         return "jobs", card.id
@@ -258,7 +283,7 @@ class WorkBoardView(Widget):
         yield OptionList(id="work-list", classes="work-cards")
         yield Static("", id="detail-work", classes="section-detail", markup=False)
 
-    def update_board(self, board: WorkBoard) -> None:
+    def update_board(self, board: WorkBoard, paused: tuple[WorkCard, ...] = ()) -> None:
         """Replace the list, keeping the selected card selected."""
 
         listing = self._listing()
@@ -266,9 +291,14 @@ class WorkBoardView(Widget):
         self._cards = {}
         self._now = board.generated_at
         options: list[Option] = []
-        for column, title, style in _HOME_SECTIONS:
-            cards = board.columns[column]
-            hidden = board.truncated[column]
+        for title, style, cards, hidden in (
+            *(
+                (title, style, board.columns[column], board.truncated[column])
+                for column, title, style in _HOME_SECTIONS
+            ),
+            # Last: a paused routine waits for nobody until it is resumed.
+            ("Paused", "bold", paused, 0),
+        ):
             if not cards and not hidden:
                 continue
             options.append(
@@ -368,6 +398,7 @@ class CommandSections(ContentSwitcher):
     """
 
     BINDINGS = [
+        Binding("a", "add_source", "Add source"),
         Binding("slash", "search", "Search", key_display="/"),
         Binding("escape", "clear_search", "Clear search"),
         Binding("down", "leave_search", show=False),
@@ -378,9 +409,6 @@ class CommandSections(ContentSwitcher):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="section-sources", classes="command-section"):
-            yield Button(
-                "Manage sources ›", id="open-sources", classes="section-action"
-            )
             yield Static(
                 "Connected sources available for questions. Sources are optional.",
                 classes="section-description",
@@ -388,15 +416,10 @@ class CommandSections(ContentSwitcher):
             )
             with Horizontal(classes="section-body"):
                 yield ProjectionList(
-                    "sources", "No connected sources. Open Manage sources to add one."
+                    "sources", "No connected sources. Press a to add one."
                 )
                 yield Static("", id="detail-sources", classes="section-detail")
         with Vertical(id="section-work", classes="command-section"):
-            with Horizontal(id="work-actions"):
-                yield Button("All jobs ›", id="open-jobs", classes="section-action")
-                yield Button(
-                    "All routines ›", id="open-routines", classes="section-action"
-                )
             yield WorkBoardView()
             yield Static(
                 HOST_GUIDANCE,
@@ -404,11 +427,9 @@ class CommandSections(ContentSwitcher):
                 markup=False,
             )
         with Vertical(id="section-artifacts", classes="command-section"):
-            yield Button(
-                "Manage artifacts ›", id="open-artifacts", classes="section-action"
-            )
             yield Static(
-                "Recent stored files. Open a file to preview, save, or delete it.",
+                _ARTIFACTS_HELP,
+                id="artifacts-help",
                 classes="section-description",
                 markup=False,
             )
@@ -449,8 +470,8 @@ class CommandSections(ContentSwitcher):
             },
         )
 
-    def update_work(self, board: WorkBoard) -> None:
-        self.query_one(WorkBoardView).update_board(board)
+    def update_work(self, board: WorkBoard, paused: tuple[WorkCard, ...] = ()) -> None:
+        self.query_one(WorkBoardView).update_board(board, paused)
 
     @property
     def artifact_search(self) -> str:
@@ -467,6 +488,11 @@ class CommandSections(ContentSwitcher):
             {item.artifact_id: artifact_detail(item) for item in items},
             "No file's name has every word you typed." if search else None,
         )
+        self.query_one("#artifacts-help", Static).update(
+            f"The newest {ARTIFACT_ROWS} files. Search by name to find older ones."
+            if len(items) >= ARTIFACT_ROWS and not search
+            else _ARTIFACTS_HELP
+        )
 
     def _update_list(
         self,
@@ -482,6 +508,8 @@ class CommandSections(ContentSwitcher):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         box = self.query_one("#artifact-search", Input)
         on_artifacts = self.current == "section-artifacts"
+        if action == "add_source":
+            return self.current == "section-sources"
         if action == "search":
             return on_artifacts and not box.has_focus
         if action == "clear_search":
@@ -489,6 +517,9 @@ class CommandSections(ContentSwitcher):
         if action == "leave_search":
             return box.has_focus
         return True
+
+    def action_add_source(self) -> None:
+        self.post_message(CommandCenterNavigate("sources"))
 
     def action_search(self) -> None:
         self.query_one("#artifact-search", Input).focus()
@@ -523,9 +554,3 @@ class CommandSections(ContentSwitcher):
         if isinstance(event.option_list, ProjectionList):
             event.stop()
             self._show_detail(event.option_list)
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        event.stop()
-        self.post_message(
-            CommandCenterNavigate((event.button.id or "").removeprefix("open-"))
-        )

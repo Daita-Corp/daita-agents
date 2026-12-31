@@ -13,8 +13,8 @@ upgraded home; it says the home is newer and leaves it unchanged.
   share a run, each is given to one run across restarts, and a one-time trigger ends
   after its run. The confirm card shows the exact read and says that whoever can change
   what it reads can start a run. A check that keeps failing, or events that start more
-  than 20 runs in an hour, stop the routine for you to look at. `/routines` shows which
-  event started each run. In Python the schedule is an `EventSchedule`.
+  than 20 runs in an hour, stop the routine for you to look at. The routine's page shows
+  which event started each run. In Python the schedule is an `EventSchedule`.
 - **Files, tables, APIs and finished work can start a routine too.** Ask for "when a new
   invoice lands in this folder", "when a column is dropped", "when the build API says it
   failed" or "when that job finishes". A file counts once it has stopped changing, an API
@@ -47,7 +47,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   next write card. The table must already be enabled for writing.
   Any other write still asks, as does one whose foreign keys cascade into another
   table. A new prompt, new sources or a change to the table's write permission
-  ends it, and `w` in `/routines` revokes it. Each such write has a receipt marked
+  ends it, and `w` on the routine's page revokes it. Each such write has a receipt marked
   `approved_in_advance`. Routines saved before the upgrade keep asking.
 - **"Always allow" on a chat's or job's card.** Press `a` and this conversation,
   the jobs it starts and their sub-runs make the same kind of write to that table
@@ -111,17 +111,22 @@ upgraded home; it says the home is newer and leaves it unchanged.
 - **The Work tab is one list grouped by state**, with what needs you first and the
   selected item's details beside it in a wide window. Before, four narrow columns cut
   titles short.
-- **The Sources manager takes the whole window**, so the list of tables gets the room
-  its buttons used to take.
-- **A file opened from the Artifacts tab fills the window.** It opened the list of
-  files again, needed a second Enter and left the file about eight lines. `/artifacts`
-  still lists every file: its list is now only as tall as its files, and one row of
-  keys, which you can also click, replaces two rows of buttons.
-- **Search stored files by name.** The Artifacts tab has a search box, and `/` opens
-  one in `/artifacts`. It looks through every stored file, not only the ones shown,
-  and a file matches when its name has every word you type. Enter opens the first
-  match and Esc clears the search. In Python,
-  `Agent.list_artifacts(search="revenue 2025")` does the same.
+- **The Sources, Work and Artifacts tabs are the only pages.** `/sources`, `/work` and
+  `/artifacts` open their tab, and `/jobs` and `/routines` open Work. Enter on a row
+  opens that one source, routine, job, result or file, which fills the window, and Esc
+  returns to the tab. Before, each tab led to a second screen that listed everything
+  again, and an opened file got about eight lines. The Work tab now also lists paused
+  routines, and `a` on the Sources tab adds a source. Jobs that finished more than 7
+  days ago and routines that have ended are no longer listed in the terminal app;
+  `daita jobs list` and `daita routines list` show them.
+- **A routine, a job and a result each have one row of keys** where they had a row of
+  buttons as well, and it shows only the keys that apply: a paused routine offers
+  Resume, not Pause. A routine opens on its schedule, instruction and recent runs,
+  with its next run in your time zone; `x` shows the full record.
+- **Search stored files by name.** Press `/` on the Artifacts tab. It looks through
+  every stored file, not only the 100 newest the tab lists, and a file matches when
+  its name has every word you type. Enter opens the first match and Esc clears the
+  search. In Python, `Agent.list_artifacts(search="revenue 2025")` does the same.
 - **Colour means one thing each.** One accent, cyan from your terminal's own palette,
   marks what is yours, selected or active; green and red mark outcomes; yellow is kept
   for what needs you. Notices are no longer yellow.
@@ -135,7 +140,7 @@ upgraded home; it says the home is newer and leaves it unchanged.
   and mark what later calls may change. A call that differs in anything else
   still asks. A new prompt, new sources, or a change to the server's address,
   sign-in or the action itself ends it; checking the server again or connecting
-  another one does not. `w` in `/routines` now revokes writes and actions.
+  another one does not. `w` on the routine's page now revokes writes and actions.
 - **A continuing job is told what it has already written.** It was given only a
   receipt id and a time for each write, and only the first 256. Now it gets rows
   and writes for each table, and calls for each MCP action, counting every write.
@@ -264,10 +269,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   pushed "approve" and "deny" out of view. The details now use the rows the window has
   instead of 11, and Page Up and Page Down scroll them. A card from a routine or job
   still shows at most 11 rows, so it does not cover the chat.
-- **`/sources` and `/routines` fit an 80 × 24 window.** The table tree and the six source
-  actions were out of view, and only one routine showed. In a window under 30 rows both
-  now fill it and their buttons take one row. The Sources and Tree graph buttons are
-  left out there; `s` and `g` still switch.
+- **A source's page fits an 80 × 24 window.** The table tree and the source's actions
+  were out of view. In a window under 30 rows its buttons take one row, and the
+  Resources and Tree graph buttons are left out; `r` and `g` still switch.
 
 ## 1.3.11 (2026-12-21)
 

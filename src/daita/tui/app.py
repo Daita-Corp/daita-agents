@@ -53,13 +53,13 @@ from .models import (
 from .observer import ObserverEvent, RunObserver
 from .projection import capability_label, project_conversation
 from .sanitization import render_model_answer, safe_display, sanitize_terminal_text
-from .screens.artifacts import ArtifactsScreen
+from .screens.artifacts import ArtifactScreen
 from .screens.catalog import CatalogScreen, SourceManagerAction
 from .screens.chat import ChatScreen
 from .screens.confirm import ConfirmScreen
 from .screens.editing import ScheduleScreen, SkillNameScreen
 from .screens.help import HelpScreen
-from .screens.jobs import JobsScreen
+from .screens.jobs import JobScreen
 from .screens.mcp import MCPManagementScreen, MCPSetupScreen
 from .screens.onboarding import (
     AgentCreateScreen,
@@ -69,11 +69,16 @@ from .screens.onboarding import (
 )
 from .screens.permissions import PermissionsScreen
 from .screens.result import ResultScreen
-from .screens.routines import RoutinesScreen, conversation_permission_text
+from .screens.routines import RoutineScreen, conversation_permission_text
 from .screens.selection import SelectionScreen
 from .screens.source_edit import SourceEditScreen
 from .widgets.approval import ApprovalPanel
-from .widgets.command_center import CommandSections, home_text
+from .widgets.command_center import (
+    ARTIFACT_ROWS,
+    CommandSections,
+    home_text,
+    paused_cards,
+)
 from .widgets.composer import (
     ComposerExitRequested,
     ComposerLimitReached,
@@ -607,6 +612,9 @@ class DaitaApp(App[int]):
     async def refresh_artifacts(self) -> None:
         """List the Artifacts tab's newest files, or the newest its search matches."""
 
+        # shortcut: one listing call's worth of rows; the search reaches older
+        # files. Page the list if browsing past the newest 100 is ever wanted.
+
         screen = self.chat()
         agent = self.controller.agent
         if screen is None or agent is None or agent.connection != "connected":
@@ -615,7 +623,7 @@ class DaitaApp(App[int]):
         search = sections.artifact_search
         try:
             items = await self.controller.list_artifacts(
-                limit=20, offset=0, newest_first=True, search=search or None
+                limit=ARTIFACT_ROWS, offset=0, newest_first=True, search=search or None
             )
         except asyncio.CancelledError:
             raise
@@ -655,7 +663,20 @@ class DaitaApp(App[int]):
                     for column in WorkColumn
                 }
                 if screen is not None:
-                    screen.query_one(CommandSections).update_work(board)
+                    paused: tuple[WorkCard, ...] = ()
+                    if screen.section == "work":
+                        # shortcut: the 50 routines the list call returns; page
+                        # it if an agent ever keeps more than that.
+                        try:
+                            paused = paused_cards(
+                                await self.controller.list_routines(),
+                                board.generated_at,
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            pass
+                    screen.query_one(CommandSections).update_work(board, paused)
                     screen.set_home(home_text(board))
                 # Waiting jobs first: only the first few lines show.
                 self._job_cards = tuple(
@@ -886,15 +907,18 @@ class DaitaApp(App[int]):
             return
         try:
             if section == "sources":
-                await self._manage_sources(initial_source_id=item_id)
-            elif section == "jobs":
-                await self._await_modal(JobsScreen(job_id=item_id))
-            elif section == "routines":
-                await self._await_modal(RoutinesScreen(routine_id=item_id))
+                if item_id is None:
+                    await self._add_source()
+                else:
+                    await self._manage_sources(item_id)
+            elif section == "jobs" and item_id is not None:
+                await self._await_modal(JobScreen(item_id))
+            elif section == "routines" and item_id is not None:
+                await self._await_modal(RoutineScreen(item_id))
             elif section == "result" and item_id is not None:
                 await self._await_modal(ResultScreen(delivery_id=item_id, title=title))
-            elif section == "artifacts":
-                await self._await_modal(ArtifactsScreen(artifact_id=item_id))
+            elif section == "artifacts" and item_id is not None:
+                await self._await_modal(ArtifactScreen(item_id))
             elif section == "memory":
                 await self._handle_command("/memory")
             await self.refresh_background_status(notify_new=False)
@@ -902,7 +926,12 @@ class DaitaApp(App[int]):
             chat.show_notice(safe_display(str(error), maximum=512))
         finally:
             if self.chat() is chat:
-                chat.action_focus_conversation()
+                # Closing an item returns to the tab it was opened from; only
+                # /memory answers in the chat.
+                if section == "memory":
+                    chat.action_focus_conversation()
+                else:
+                    chat.focus_section()
 
     async def _manage_conversation_permissions(self) -> None:
         """List what this conversation does without asking; choosing one revokes it."""
@@ -1196,23 +1225,15 @@ class DaitaApp(App[int]):
             result = await self._await_modal(MCPSetupScreen())
             await self._complete_mcp_screen(result)
             return
-        if screen_name == "jobs":
-            await self._await_modal(JobsScreen())
-            return
-        if screen_name == "routines":
-            await self._await_modal(RoutinesScreen())
-            await self.refresh_background_status(notify_new=False)
-            return
-        if screen_name == "work":
+        if screen_name in {"sources", "work", "artifacts"}:
+            # The tab is the page; its command only goes there.
             chat = self.chat()
             if chat is not None:
-                chat.action_section("work")
-            return
-        if screen_name == "artifacts":
-            await self._await_modal(ArtifactsScreen())
+                chat.action_section(screen_name)
             return
         if screen_name == "catalog":
             await self._manage_sources(
+                str(payload.get("source_id", "")),
                 notice=message,
                 notice_warning=bool(payload.get("catalog_notice_warning", False)),
             )
@@ -1304,24 +1325,56 @@ class DaitaApp(App[int]):
                     )
             return
 
+    async def _add_source(self) -> None:
+        """Connect a source from the Sources tab, then open it."""
+
+        known = {item.id for item in await self.controller.list_sources()}
+        setup = SourceSetupScreen()
+        if not await self._await_modal(setup):
+            return
+        await self._reload_sources()
+        await self._refresh_status()
+        notice, notice_warning = setup.connection_notice
+        added = [
+            item.id
+            for item in await self.controller.list_sources()
+            if item.active and item.id not in known
+        ]
+        if added:
+            await self._manage_sources(
+                added[0],
+                notice=notice or "Source attached.",
+                notice_warning=notice_warning,
+            )
+
     async def _manage_sources(
         self,
+        selected_source_id: str,
         *,
         notice: str = "",
         notice_warning: bool = False,
-        initial_source_id: str | None = None,
     ) -> None:
-        selected_source_id = initial_source_id
+        """Show one source and carry out what is chosen for it, until closed."""
+
         while True:
             sources = tuple(
                 source
                 for source in await self.controller.list_sources()
                 if source.active
             )
+            source = next(
+                (item for item in sources if item.id == selected_source_id),
+                None,
+            )
+            if source is None:
+                # Detached meanwhile: its tab no longer lists it either.
+                await self._show_home_guidance()
+                return
+            # Every source's resources: a relationship can lead to another source.
             resources_by_source = await asyncio.gather(
                 *(
-                    self.controller.list_catalog_resources(source_id=source.id)
-                    for source in sources
+                    self.controller.list_catalog_resources(source_id=item.id)
+                    for item in sources
                 )
             )
             resources = tuple(
@@ -1331,8 +1384,7 @@ class DaitaApp(App[int]):
             )
             action = await self._await_modal(
                 CatalogScreen(
-                    summary=await self.controller.catalog_summary(),
-                    sources=sources,
+                    sources=(source,),
                     resources=resources,
                     notice=notice,
                     notice_warning=notice_warning,
@@ -1346,26 +1398,6 @@ class DaitaApp(App[int]):
                 return
             if not isinstance(action, SourceManagerAction):
                 raise RuntimeError("invalid source manager action")
-            selected_source_id = action.source_id
-
-            if action.kind == "add":
-                setup = SourceSetupScreen()
-                if await self._await_modal(setup):
-                    notice, notice_warning = setup.connection_notice
-                    notice = notice or "Source attached."
-                    await self._reload_sources()
-                    await self._refresh_status()
-                continue
-
-            source = next(
-                (item for item in sources if item.id == selected_source_id),
-                None,
-            )
-            if source is None or selected_source_id is None:
-                notice = "The selected source is no longer active."
-                notice_warning = True
-                selected_source_id = None
-                continue
 
             if action.kind == "refresh":
                 try:
@@ -1461,16 +1493,16 @@ class DaitaApp(App[int]):
                     self.controller.conversation_id = None
                     self._reset_context_usage()
                     await self._replace_conversation_transcript()
-                    notice = (
-                        safe_display(
-                            source.display_name,
-                            fallback="Source",
-                        )
-                        + " detached. Started a new conversation."
-                    )
-                    selected_source_id = None
                     await self._reload_sources()
                     await self._refresh_status()
+                    await self._show_home_guidance()
+                    chat = self.chat()
+                    if chat is not None:
+                        chat.show_notice(
+                            safe_display(source.display_name, fallback="Source")
+                            + " detached. Started a new conversation."
+                        )
+                    return
                 continue
 
             raise RuntimeError("unknown source manager action")

@@ -186,7 +186,7 @@ class ChatScreen(Screen[None]):
                         else (
                             ("f2", "enter", "d", "escape", "f1")
                             if self.section == "work"
-                            else ("f2", "enter", "slash", "escape", "f1")
+                            else ("f2", "enter", "a", "slash", "escape", "f1")
                         )
                     )
                 )

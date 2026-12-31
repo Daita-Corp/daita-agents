@@ -11,7 +11,6 @@ from tests.tui._support import (
     SLASH_COMMAND_COMPLETIONS,
     App,
     Button,
-    CatalogScreen,
     ChatScreen,
     CompletionPopup,
     Composer,
@@ -47,6 +46,7 @@ def test_every_advertised_slash_root_is_the_recognized_builtin_set():
     assert BUILTIN_SLASH_COMMANDS == BUILTIN_SLASH_COMMAND_ROOTS
     assert BUILTIN_SLASH_COMMAND_ROOTS - advertised_roots == {
         "/catalog",
+        "/jobs",
         "/source",
     }
 
@@ -118,8 +118,10 @@ async def test_typed_command_menu_navigates_completes_and_runs(
                 await pilot.press("/")
                 await settle_until(pilot, lambda: popup.display is True)
                 await pilot.press("down", "down", "enter")
-                await settle_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
-                assert isinstance(app.screen, CatalogScreen)
+                chat = app.screen
+                assert isinstance(chat, ChatScreen)
+                await settle_until(pilot, lambda: chat.section == "sources")
+                assert app.screen is chat and chat.section == "sources"
                 await pilot.press("escape")
                 await pilot.pause()
                 assert composer.text == ""
