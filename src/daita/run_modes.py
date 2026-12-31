@@ -38,6 +38,10 @@ class RunOrigin(str, Enum):
     ONE_SHOT = "one_shot"
 
 
+# Daita writes this message for a bare /learn, so it holds no statement of the
+# person's to quote.
+LEARN_FROM_ANSWER = "/learn The approach and facts behind my question "
+
 # Runs that start from a person's own message.
 USER_ORIGINS = frozenset({RunOrigin.USER, RunOrigin.ONE_SHOT})
 ORIGIN_MODES = {
@@ -307,6 +311,7 @@ __all__ = [
     "IDLE_TIMEOUT",
     "JOB_RUN_LIMIT",
     "JOB_TOKEN_LIMIT_RUNS",
+    "LEARN_FROM_ANSWER",
     "MAX_QUERY_STATEMENT_SECONDS",
     "MODE_POLICIES",
     "ORIGIN_MODES",

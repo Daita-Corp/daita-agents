@@ -280,8 +280,11 @@ invariants: change one when a task needs it, and update this section.
 - **SQLite behind `SQLStateStore`**, with no event sourcing or replay
   projections.
 - **Advisory learning.** Memory, user profile, skills and semantic notes are
-  bounded advisory text, created through the ordinary foreground loop. There is
-  no background learning agent.
+  bounded advisory text, created through the ordinary foreground loop. In a chat,
+  a new memory entry or note saves without a card when code finds the quote the
+  model gives in the person's own message (`RunInput.person_said`); the terminal
+  chat then shows it. Every other learning change asks. There is no background
+  learning agent.
 - **Concrete mechanisms first.** There are no general-purpose frameworks for
   workflows, policy, middleware, lifecycle hooks, vectors or telemetry; a
   concrete mechanism in the owner that needs it usually comes first.

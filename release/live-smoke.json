@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:be8dae97ef57ea5aeae2c86093d927771eabec587d9669237aa5eab8e77c22a1",
-  "recorded_on": "2026-12-30",
+  "surface_digest": "sha256:7eca40b9e773ed326764bf13df4ea16d92a7d5d6a1d0109e88e0a404e5e622a7",
+  "recorded_on": "2026-12-31",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -24,11 +24,12 @@
     "tests/live/jobs/test_jobs.py::test_live_job_interrupted_by_a_restart_resumes_and_finishes": "passed",
     "tests/live/jobs/test_jobs.py::test_live_job_performs_one_approved_write": "passed",
     "tests/live/jobs/test_jobs.py::test_live_two_part_analysis_job_delegates_and_delivers": "passed",
+    "tests/live/learning/test_stated_in_chat.py::test_live_model_remembers_a_stated_rule_and_uses_it_in_a_new_chat": "passed",
     "tests/live/mcp/test_actions.py::test_live_research_and_honest_action_evidence[openai:gpt-6.1-terra-0-success]": "passed",
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed",
-    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed_on_rerun",
+    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[each-new-row]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[new-file]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed",

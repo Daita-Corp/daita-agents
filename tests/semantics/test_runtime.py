@@ -33,8 +33,9 @@ from daita.llm.models import (
     ToolCall,
     ToolResultBlock,
 )
-from daita.loop.models import LoopLimits, RunInput
+from daita.loop.models import LoopLimits, RunInput, RunStartEnvelope
 from daita.loop.session import RunSessionOptions
+from daita.run_modes import RunOrigin
 from daita.semantics import (
     SEMANTIC_DELETE_CAPABILITY_ID,
     SEMANTIC_LIST_CAPABILITY_ID,
@@ -194,8 +195,11 @@ def _semantic_call(
     evidence_kind: str = "user_assertion",
     tool_call_id: str | None = None,
     supersedes_id: str | None = None,
+    note: str | None = None,
 ) -> ToolCall:
     evidence: dict[str, object] = {"kind": evidence_kind}
+    if note is not None:
+        evidence["note"] = note
     if tool_call_id is not None:
         evidence["result_ref"] = result_ref(tool_call_id)
     arguments: dict[str, object] = {
@@ -316,24 +320,26 @@ async def test_semantic_tools_use_fixed_identities_and_the_existing_runtime_bran
                 source_scope_ids=(source.id,),
             )
         )
-        assert not {
-            SEMANTIC_VIEW_TOOL_NAME,
-            SEMANTIC_SAVE_TOOL_NAME,
-        }.intersection(item.view.name for item in ordinary.entries)
-        incidental = await runtime.prepare_run(
+        # Any chat message may state what a table means.
+        assert {SEMANTIC_VIEW_TOOL_NAME, SEMANTIC_SAVE_TOOL_NAME} <= {
+            item.view.name for item in ordinary.entries
+        }
+        message = "Which invoice has the largest value?"
+        one_shot = await runtime.prepare_run(
             RunInput(
-                id="incidental-run",
+                id="one-shot-run",
                 agent_id=agent.id,
-                message="Remember the definition while answering this semantic query.",
+                message=message,
+                start=RunStartEnvelope.user(message, RunOrigin.ONE_SHOT),
                 created_at=NOW,
-                conversation_id="incidental-conversation",
+                conversation_id="one-shot-conversation",
                 source_scope_ids=(source.id,),
             )
         )
         assert not {
             SEMANTIC_VIEW_TOOL_NAME,
             SEMANTIC_SAVE_TOOL_NAME,
-        }.intersection(item.view.name for item in incidental.entries)
+        }.intersection(item.view.name for item in one_shot.entries)
     finally:
         await agent.close()
 
@@ -762,7 +768,7 @@ async def test_natural_language_and_learn_route_to_semantics_without_new_command
         )
         assert "semantic_save=current resource/field meaning" in prompt
         assert "resource/field-scoped semantic annotation" in prompt
-        assert "approval card is the only confirmation" in prompt
+        assert "never ask for a typed approval phrase" in prompt
         assert len(approvals) == 1
     finally:
         await agent.close()
@@ -925,5 +931,53 @@ async def test_a_note_on_a_table_the_catalog_has_not_seen_is_refused_by_name(
         assert _error_code(refusal) == "semantic_unknown_resource"
         assert "catalog-resource:" not in repr(refusal.output)
         assert await agent.list_semantic_annotations() == ()
+    finally:
+        await agent.close()
+
+
+async def test_a_stated_definition_saves_at_once_but_a_conflicting_one_asks(tmp_path):
+    _, source, resource = await _seed_source(tmp_path, "semantic-stated")
+    approvals: list[ApprovalRequest] = []
+
+    async def deny(request: ApprovalRequest) -> ApprovalDecision:
+        approvals.append(request)
+        return ApprovalDecision.DENY
+
+    first = "Booked revenue uses invoices.booked_at."
+    second = "Booked revenue uses the invoice month."
+    provider = MockModelProvider(
+        (
+            _call(_semantic_call(source.id, resource.id, statement=first, note=first)),
+            _stop("Noted."),
+            _call(
+                _semantic_call(
+                    source.id,
+                    resource.id,
+                    annotation_id="other-revenue",
+                    statement=second,
+                    note=second,
+                )
+            ),
+            _stop("Not changed."),
+        )
+    )
+    agent = await Agent.open(
+        "semantic-stated",
+        root=tmp_path,
+        model=provider,
+        model_profile=_profile(provider),
+        limits=EAGER_LIMITS,
+        approval_handler=deny,
+        clock=lambda: NOW,
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        await agent.run(first)
+        assert approvals == []
+        await agent.run(second)
+        assert len(approvals) == 1
+        (saved,) = await agent.list_semantic_annotations()
+        assert saved.annotation.statement == first
+        assert saved.usable_as_current_meaning
     finally:
         await agent.close()

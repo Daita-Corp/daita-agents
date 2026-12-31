@@ -1,4 +1,7 @@
-"""Declare and execute approval-gated entry edits to agent memory documents."""
+"""Declare and execute entry edits to agent memory documents.
+
+Adding what the person just said needs no approval; every other edit asks.
+"""
 
 from __future__ import annotations
 
@@ -101,8 +104,11 @@ def memory_set_declarations(store: MemoryStore) -> MemoryDeclarations:
     capability = Capability(
         id=MEMORY_SET_CAPABILITY_ID,
         description=(
-            "Edit one entry of MEMORY.md or USER.md via the sole approval card; "
-            "never resend the whole document. USER.md(target=user)=durable "
+            "Edit one entry of MEMORY.md or USER.md; never resend the whole "
+            "document. An add whose quote is the person's exact words from their "
+            "current message saves at once; any other edit shows an approval card. "
+            "Omit quote for anything they did not state themselves, including your "
+            "own findings they only agreed with. USER.md(target=user)=durable "
             "preferences; MEMORY.md(target=memory)=schema-independent "
             "definitions/conventions; SKILL.md=procedures. action=add appends "
             "content; replace swaps old_text for content; remove deletes old_text. "
@@ -130,6 +136,10 @@ def memory_set_declarations(store: MemoryStore) -> MemoryDeclarations:
                     "maxLength": MEMORY_MAX_CHARACTERS,
                 },
                 "old_text": {
+                    "type": "string",
+                    "maxLength": MEMORY_MAX_CHARACTERS,
+                },
+                "quote": {
                     "type": "string",
                     "maxLength": MEMORY_MAX_CHARACTERS,
                 },
@@ -164,7 +174,10 @@ def memory_set_declarations(store: MemoryStore) -> MemoryDeclarations:
                     load_mode=ToolLoadMode.ON_DEMAND,
                     text_trust=ToolTextTrust.CODE,
                     summary="Add, replace or remove one memory or user-profile entry.",
-                    when_to_use="Use only for explicit durable definitions or preferences.",
+                    when_to_use=(
+                        "Use when the person states a durable definition, "
+                        "preference or correction."
+                    ),
                     keywords=("memory", "user", "preference", "remember"),
                 ),
             ),
@@ -246,7 +259,12 @@ class MemoryCapabilityDomain:
         execution: ToolExecution,
         fingerprint: FrozenJsonObject,
     ) -> SideEffectPlan:
-        return SideEffectPlan()
+        arguments = execution.arguments
+        return SideEffectPlan(
+            approval_required=not (
+                arguments["action"] == "add" and run.person_said(arguments.get("quote"))
+            )
+        )
 
     async def finalize_output(
         self,

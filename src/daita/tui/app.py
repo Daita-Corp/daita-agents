@@ -1775,8 +1775,7 @@ class DaitaApp(App[int]):
                 TranscriptBlock(
                     "notice",
                     f"learning-{result.run_id}",
-                    "Nothing was saved. Daita keeps what you teach only after "
-                    "you approve a change.",
+                    "Nothing was saved.",
                 )
             )
         summary = await self.controller.require_agent().analysis_usage(result.run_id)

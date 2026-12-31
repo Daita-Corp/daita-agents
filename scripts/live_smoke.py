@@ -106,6 +106,18 @@ CASES: tuple[SmokeCase, ...] = (
         {"DAITA_RUN_LIVE_DATA_OPERATIONS": "1"},
     ),
     SmokeCase(
+        "learning/stated_in_chat",
+        "tests/live/learning/test_stated_in_chat.py::"
+        "test_live_model_remembers_a_stated_rule_and_uses_it_in_a_new_chat",
+        {"DAITA_RUN_LIVE_CHAT_LEARNING": "1"},
+    ),
+    SmokeCase(
+        "learning/words_from_a_file",
+        "tests/live/learning/test_stated_in_chat.py::"
+        "test_live_words_from_data_are_not_saved_without_a_card[definition-in-a-file]",
+        {"DAITA_RUN_LIVE_CHAT_LEARNING": "1"},
+    ),
+    SmokeCase(
         "mcp/reads",
         "tests/live/mcp/test_read_workflows.py::"
         "test_live_dependent_reads_discover_tools_and_bind_returned_account"
@@ -305,6 +317,7 @@ _SUITE_KEY_ENV = (
     "DAITA_ANALYSIS_LIVE_LLM_API_KEY",
     "DAITA_API_FETCH_LIVE_LLM_API_KEY",
     "DAITA_ARTIFACT_LIVE_LLM_API_KEY",
+    "DAITA_CHAT_LEARNING_LIVE_LLM_API_KEY",
     "DAITA_CONTRACT_LLM_API_KEY",
     "DAITA_DOCUMENTS_LIVE_LLM_API_KEY",
     "DAITA_LIVE_JOBS_LLM_API_KEY",

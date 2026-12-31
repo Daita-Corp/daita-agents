@@ -67,6 +67,7 @@ from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
 from daita.routines.models import RoutineIntent
+from daita.run_modes import LEARN_FROM_ANSWER
 from daita.security import EmptySecretProvider, SecretReference
 from daita.semantics import SEMANTIC_SAVE_TOOL_NAME
 from daita.skills import Skill, validate_skill_name
@@ -1185,12 +1186,12 @@ class PresentationController:
                 conversation_id=conversation_id,
             )
         material = (
-            f"The approach and facts behind my question {question!r} and your answer "
+            f"{LEARN_FROM_ANSWER}{question!r} and your answer "
             f"(run {run_id}) are correct and worth reusing."
         )
         return CommandOutcome(
             "run",
-            run_message=learning_invocation_message("/learn " + material),
+            run_message=learning_invocation_message(material),
             conversation_id=conversation_id,
         )
 

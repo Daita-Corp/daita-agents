@@ -24,6 +24,7 @@ from daita.llm.models import MessageRole, ToolCall, ToolResultBlock
 
 from .models import ToolCardDetails, ToolCardState, ToolTablePreview, TranscriptBlock
 from .sanitization import (
+    MAX_DISPLAY_CHARACTERS,
     MAX_RENDER_CHARACTERS,
     one_logical_line,
     safe_display,
@@ -360,6 +361,40 @@ def tool_result_error_code(result: ToolResultBlock) -> str:
     return "tool_failed"
 
 
+def _remembered_blocks(
+    run_id: str, pairs: tuple[tuple[ToolCall, ToolResultBlock | None], ...]
+) -> tuple[TranscriptBlock, ...]:
+    """What one run added to memory, in full, and how to remove it.
+
+    Most of these saves showed no card, so a stopped or failed run says it too.
+    """
+
+    blocks: list[TranscriptBlock] = []
+    for call, result in pairs:
+        if result is None or result.is_error:
+            continue
+        data = result.output.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        if call.name == "memory_set" and call.arguments.get("action") == "add":
+            text = call.arguments.get("content")
+            remove = "/user edit" if data.get("target") == "user" else "/memory edit"
+        elif call.name == "semantic_save" and data.get("saved") is True:
+            text = call.arguments.get("statement")
+            remove = "/memory delete " + safe_display(data.get("id"), fallback="<id>")
+        else:
+            continue
+        shown = safe_display(text, fallback="entry", maximum=MAX_DISPLAY_CHARACTERS)
+        blocks.append(
+            TranscriptBlock(
+                "notice",
+                f"{run_id}:remembered:{call.id}",
+                f"Remembered: {shown}\nTo remove it: {remove}",
+            )
+        )
+    return tuple(blocks)
+
+
 def artifact_delivery_messages(
     pairs: tuple[tuple[ToolCall, ToolResultBlock | None], ...],
 ) -> tuple[str, ...]:
@@ -633,6 +668,9 @@ def project_conversation(
                 show_thinking=show_thinking,
                 source_names=source_names,
             )
+        )
+        blocks.extend(
+            _remembered_blocks(run.transcript.run.id, tool_pairs[run.transcript.run.id])
         )
         if run.result is not None and run.result.kind is not LoopExitKind.COMPLETED:
             blocks.append(

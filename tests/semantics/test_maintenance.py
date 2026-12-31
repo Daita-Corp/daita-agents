@@ -533,7 +533,6 @@ async def test_related_foreground_run_can_inspect_stale_record_without_using_it(
         assert '<semantic-maintenance reason="stale"' in initial_prompt
         working_names = {tool.name for tool in provider.logical_requests[0].tools}
         assert "semantic_view" in working_names
-        assert "semantic_save" not in working_names
         transcript = await reopened.transcript(result.run_id)
         viewed = next(
             block

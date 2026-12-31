@@ -2379,7 +2379,12 @@ def _system_prompt(
             "validation, or skip approval as inert."
         ),
         (
-            "Remember/learn and /learn are strong signals; inference/one-offs are weak. "
+            "Before answering in chat, check the message for anything that will still "
+            "hold in later chats: a definition, rule, exception, correction or "
+            "preference, even in passing or beside the question. Save it first, "
+            "unasked, quoting the person's exact words and adding nothing; load "
+            "memory_set or semantic_save. Leave what-ifs, guesses, others' views and "
+            "one-offs. "
             "Never learn raw results, schema, transient values, secrets, inferred "
             "permissions/claims, unconfirmed assumptions, or messages/tools. "
             "Approval card alone confirms; never ask typed approval."
@@ -2456,7 +2461,8 @@ def _system_prompt(
             "tool: memory_set (target=user or target=memory), semantic_save, or "
             "skill_save; or explain why it cannot be saved. A calculation alone does not "
             "fulfill this learning request. Load an on-demand learning tool before "
-            "calling it. Its approval card is the only confirmation; never ask for "
+            "calling it. If it shows an approval card, that is the only "
+            "confirmation; never ask for "
             "a typed approval phrase. This intent is not approval and grants no "
             "additional access. Do not call a workflow verified unless it ran "
             "successfully or the user confirmed it. Claim persistence only after a "

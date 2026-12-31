@@ -5,7 +5,7 @@
 **An autonomous data operations agent that learns your data systems.**
 
 Data systems are more than tables. Daita maps their structure, learns the
-business meaning you approve, and turns individual investigations into durable
+business meaning you give it, and turns individual investigations into durable
 jobs and recurring checks. It answers from current evidence and carries out
 admitted actions. The goal is fully autonomous data operations within the
 access, budgets, and actions you authorize.
@@ -28,8 +28,9 @@ access, budgets, and actions you authorize.
 - **Produce files.** Create reports, charts, and CSV or XLSX exports with a record
   of where the data came from. Search and read local files, and edit them with
   your approval.
-- **Learn your business.** Teach definitions, preferences and reusable procedures
-  with `/learn`; every change waits for your approval.
+- **Learn your business.** Daita remembers the definitions, preferences and
+  corrections you state in chat and shows you each one. Teach procedures with
+  `/learn`; anything you did not say yourself waits for your approval.
 - **Take controlled action.** Insert, update and delete rows in PostgreSQL,
   MySQL and SQLite tables you allow, create tables in a SQLite file, and call the
   MCP actions you admit. You approve each one, and a receipt records what
@@ -87,9 +88,9 @@ Compare paid revenue by region across our admitted sources.
 Every Monday, summarize last week's revenue and send me the result.
 ```
 
-Use `/learn <material>` to teach Daita a business definition or procedure with
-approval. `/work` lists routines and jobs, `/artifacts` the files Daita created
-and `/sources` your connected data;
+Tell Daita a definition or preference and it remembers it, or use
+`/learn <material>` to teach it on purpose. `/work` lists routines and jobs,
+`/artifacts` the files Daita created and `/sources` your connected data;
 `@` narrows a question to one source. Type `/help` for the full command list.
 
 The terminal app has four tabs: Chat, Sources, Work, and Artifacts. Click one or

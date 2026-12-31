@@ -132,7 +132,7 @@ async def test_learning_tool_descriptions_route_documents_and_require_write_firs
         assert "Text ends run: call first" in memory_description
         assert "Replace instead of duplicating" in memory_description
         assert "never resend the whole document" in memory_description
-        assert "sole approval card" in memory_description
+        assert "approval card" in memory_description
         # Replacement is checked against this run's view; no digest is copied.
         assert "current_sha256" not in skill_view_description
         assert "reusable validated steps with use, verification, and failure" in (
