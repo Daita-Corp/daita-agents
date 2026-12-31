@@ -604,6 +604,27 @@ class DaitaApp(App[int]):
                 sources, self.controller.source_types()
             )
 
+    async def refresh_artifacts(self) -> None:
+        """List the Artifacts tab's newest files, or the newest its search matches."""
+
+        screen = self.chat()
+        agent = self.controller.agent
+        if screen is None or agent is None or agent.connection != "connected":
+            return
+        sections = screen.query_one(CommandSections)
+        search = sections.artifact_search
+        try:
+            items = await self.controller.list_artifacts(
+                limit=20, offset=0, newest_first=True, search=search or None
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+        # More may have been typed while the list loaded.
+        if sections.artifact_search == search:
+            sections.update_artifacts(items, search)
+
     async def refresh_background_status(self, *, notify_new: bool) -> None:
         """Refresh bounded read-only background indicators for the open TUI."""
 
@@ -658,19 +679,8 @@ class DaitaApp(App[int]):
                     }
                 self._known_work = current
             await self._reload_sources()
-            if screen is not None:
-                sections = screen.query_one(CommandSections)
-                if screen.section == "artifacts":
-                    try:
-                        sections.update_artifacts(
-                            await self.controller.list_artifacts(
-                                limit=20, offset=0, newest_first=True
-                            )
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        pass
+            if screen is not None and screen.section == "artifacts":
+                await self.refresh_artifacts()
             await self._refresh_status()
             needs_you = new_work.get(WorkColumn.NEEDS_YOU, 0)
             finished = new_work.get(WorkColumn.DONE, 0)

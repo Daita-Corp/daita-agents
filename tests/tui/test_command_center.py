@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from rich.text import Text
-from textual.widgets import OptionList, Static, Tab, Tabs
+from textual.widgets import Input, OptionList, Static, Tab, Tabs
 
 from daita import connect
 from daita.tui.app import DaitaApp
@@ -220,5 +220,48 @@ async def test_projection_opens_exact_owner_item_and_restores_composer(
             assert app.chat() is chat
             assert chat.focused is chat.composer()
             assert chat.composer().text == "keep this draft"
+        finally:
+            app.exit(0)
+
+
+async def test_artifacts_tab_searches_by_name_and_esc_clears_it(
+    tmp_path, start_host: StartHost
+):
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    harness = await start_host()
+    built, artifact = await _create_artifact_agent(harness.root, "search", downloads)
+    await built.close()
+    agent = await connect("search", cwd=harness.work(), root=harness.root)
+    app = DaitaApp(
+        root=harness.root, start_bootstrap=False, workspace=host_workspace(harness)
+    )
+    app.controller.agent = agent
+    async with app.run_test(size=(140, 40)) as pilot:
+        try:
+            await app._show_chat()
+            chat = app.chat()
+            assert chat is not None
+            chat.action_section("artifacts")
+            listing = chat.query_one("#command-artifacts", ProjectionList)
+            box = chat.query_one("#artifact-search", Input)
+
+            def shown() -> list[str | None]:
+                return [
+                    listing.get_option_at_index(index).id
+                    for index in range(listing.option_count)
+                ]
+
+            await settle_until(pilot, lambda: shown() == [artifact.artifact_id])
+            await pilot.press("slash", *"zzz")
+            assert chat.focused is box
+            # No file has that name: only the line saying so is left.
+            await settle_until(pilot, lambda: shown() == [None])
+            await pilot.press("escape")
+            await settle_until(pilot, lambda: shown() == [artifact.artifact_id])
+            assert chat.section == "artifacts" and chat.focused is listing
+            assert box.value == ""
+            await pilot.press("slash", *artifact.filename[:3], "enter")
+            await settle_until(pilot, lambda: isinstance(app.screen, ArtifactsScreen))
         finally:
             app.exit(0)

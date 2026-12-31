@@ -11,7 +11,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Button, ContentSwitcher, OptionList, Static
+from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from daita import SourceTypeRegistry, WorkBoard, WorkCard, WorkColumn, WorkKind
@@ -40,30 +40,32 @@ class ProjectionList(OptionList):
         super().__init__(id=f"command-{section}")
         self.section = section
         self._empty = empty
-        self._rows: tuple[tuple[str, str], ...] | None = None
+        self._shown: tuple[tuple[tuple[str, str], ...], str] | None = None
         self.details: dict[str, Text] = {}
 
     def update_rows(
         self,
         rows: tuple[tuple[str, str], ...],
         details: dict[str, Text] | None = None,
+        empty: str | None = None,
     ) -> None:
         self.details = details or {}
-        if rows == self._rows:
+        shown = (rows, empty or self._empty)
+        if shown == self._shown:
             return
         selected = (
             self.get_option_at_index(self.highlighted).id
             if self.highlighted is not None
             else None
         )
-        self._rows = rows
+        self._shown = shown
         self.clear_options()
         self.add_options(
             [
                 Option(Text(label, no_wrap=True, overflow="ellipsis"), id=identity)
                 for identity, label in rows
             ]
-            or [Option(Text(self._empty, style="dim"), disabled=True)]
+            or [Option(Text(shown[1], style="dim"), disabled=True)]
         )
         self.highlighted = (
             next((i for i, row in enumerate(rows) if row[0] == selected), 0)
@@ -365,6 +367,12 @@ class CommandSections(ContentSwitcher):
     and exact-item navigation, without changing execution or approval owners.
     """
 
+    BINDINGS = [
+        Binding("slash", "search", "Search", key_display="/"),
+        Binding("escape", "clear_search", "Clear search"),
+        Binding("down", "leave_search", show=False),
+    ]
+
     def __init__(self) -> None:
         super().__init__(initial="section-sources", id="command-sections")
 
@@ -404,6 +412,11 @@ class CommandSections(ContentSwitcher):
                 classes="section-description",
                 markup=False,
             )
+            yield Input(
+                placeholder="Search by name",
+                id="artifact-search",
+                select_on_focus=False,
+            )
             with Horizontal(classes="section-body"):
                 yield ProjectionList("artifacts", "No stored artifacts")
                 yield Static("", id="detail-artifacts", classes="section-detail")
@@ -439,11 +452,20 @@ class CommandSections(ContentSwitcher):
     def update_work(self, board: WorkBoard) -> None:
         self.query_one(WorkBoardView).update_board(board)
 
-    def update_artifacts(self, items: tuple[ArtifactRef, ...]) -> None:
+    @property
+    def artifact_search(self) -> str:
+        """The words the Artifacts tab's files must have in their name."""
+
+        return self.query_one("#artifact-search", Input).value.strip()
+
+    def update_artifacts(
+        self, items: tuple[ArtifactRef, ...], search: str = ""
+    ) -> None:
         self._update_list(
             "artifacts",
             tuple((item.artifact_id, safe_display(item.filename)) for item in items),
             {item.artifact_id: artifact_detail(item) for item in items},
+            "No file's name has every word you typed." if search else None,
         )
 
     def _update_list(
@@ -451,10 +473,40 @@ class CommandSections(ContentSwitcher):
         section: str,
         rows: tuple[tuple[str, str], ...],
         details: dict[str, Text],
+        empty: str | None = None,
     ) -> None:
         listing = self.query_one(f"#command-{section}", ProjectionList)
-        listing.update_rows(rows, details)
+        listing.update_rows(rows, details, empty)
         self._show_detail(listing)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        box = self.query_one("#artifact-search", Input)
+        on_artifacts = self.current == "section-artifacts"
+        if action == "search":
+            return on_artifacts and not box.has_focus
+        if action == "clear_search":
+            return on_artifacts and bool(box.value or box.has_focus)
+        if action == "leave_search":
+            return box.has_focus
+        return True
+
+    def action_search(self) -> None:
+        self.query_one("#artifact-search", Input).focus()
+
+    def action_clear_search(self) -> None:
+        self.query_one("#artifact-search", Input).clear()
+        self.action_leave_search()
+
+    def action_leave_search(self) -> None:
+        self.query_one("#command-artifacts", ProjectionList).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        # Enter opens the first match.
+        # shortcut: pressed in the instant before the list catches up, it opens
+        # the row shown then; wait for the listing if that is ever seen.
+        event.stop()
+        self.action_leave_search()
+        self.query_one("#command-artifacts", ProjectionList).action_select()
 
     def _show_detail(self, listing: ProjectionList) -> None:
         option = (

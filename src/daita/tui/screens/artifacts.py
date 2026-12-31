@@ -93,7 +93,11 @@ class ArtifactsScreen(ModalScreen[None]):
             yield Static(
                 "Loading stored artifacts…", id="artifacts-summary", markup=False
             )
-            yield Input(placeholder="Search by name", id="artifacts-search")
+            yield Input(
+                placeholder="Search by name",
+                id="artifacts-search",
+                select_on_focus=False,
+            )
             yield Static(render_artifact_list_row(None), id="artifacts-list-heading")
             yield OptionList(id="artifacts-list")
             yield Static("", id="artifacts-overview", markup=False)

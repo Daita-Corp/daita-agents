@@ -28,6 +28,7 @@ _KEYS = (
     ("F6", "Move focus to the tabs"),
     ("PgUp/PgDn", "Scroll; Ctrl-Home start, Ctrl-End latest"),
     ("Work tab", "Arrows move, Enter opens, d dismisses a result"),
+    ("Artifacts", "Arrows move, Enter opens, / searches by name"),
     ("Ctrl-D", "Quit"),
 )
 

@@ -68,8 +68,11 @@ inventory. Saved copies and conversation history remain after deletion.
 **i** toggles Details and **Esc** closes the screen. The keys are listed in
 one row at the bottom and can be clicked.
 
-Opening a file from the Artifacts tab shows that file alone, filling the
-window; **Esc** returns to the tab.
+The Artifacts tab lists the 20 newest files. Its search box, reached with
+**/** or a click, keeps the newest files whose name has every word typed,
+looking through every stored file; **Enter** opens the first match and
+**Esc** clears the search. Opening a file from the tab shows that file alone,
+filling the window; **Esc** returns to the tab.
 
 The owner API provides the same paged inventory:
 

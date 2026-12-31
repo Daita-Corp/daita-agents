@@ -609,7 +609,8 @@ SourceEditScreen .control-panel {
 }
 
 ModalScreen Input,
-.control-panel Input {
+.control-panel Input,
+.command-section Input {
     height: 2;
     padding: 0 1;
     color: $foreground;
@@ -618,7 +619,8 @@ ModalScreen Input,
 }
 
 ModalScreen Input:focus,
-.control-panel Input:focus {
+.control-panel Input:focus,
+.command-section Input:focus {
     border: none;
     border-bottom: heavy $border;
 }

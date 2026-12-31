@@ -14,7 +14,7 @@ from textual.app import ComposeResult
 from textual.binding import ActiveBinding, Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import Footer, OptionList, Static, Tab, Tabs, TextArea
+from textual.widgets import Footer, Input, OptionList, Static, Tab, Tabs, TextArea
 
 from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
 
@@ -186,7 +186,7 @@ class ChatScreen(Screen[None]):
                         else (
                             ("f2", "enter", "d", "escape", "f1")
                             if self.section == "work"
-                            else ("f2", "enter", "escape", "f1")
+                            else ("f2", "enter", "slash", "escape", "f1")
                         )
                     )
                 )
@@ -195,7 +195,11 @@ class ChatScreen(Screen[None]):
         labels = (
             {"enter": "Run", "escape": "Close"}
             if menu
-            else {"escape": "Stop", "enter": "Send next"} if running else {}
+            else (
+                {"escape": "Stop", "enter": "Send next"}
+                if running
+                else {"enter": "Open"} if self._searching_artifacts() else {}
+            )
         )
         return {
             key: value._replace(
@@ -208,6 +212,16 @@ class ChatScreen(Screen[None]):
             for key in (*leading, *bindings)
             if (value := bindings.get(key)) is not None
         }
+
+    def _searching_artifacts(self) -> bool:
+        return self.focused is not None and self.focused.id == "artifact-search"
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "artifact-search":
+            return
+        self.refresh_bindings()
+        # Each letter asks again; the app keeps only the answer to the latest.
+        self.run_worker(self.daita_app.refresh_artifacts(), name="artifact-search")
 
     def on_mount(self) -> None:
         composer = self.query_one(Composer)
