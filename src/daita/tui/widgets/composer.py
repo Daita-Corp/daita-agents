@@ -34,7 +34,6 @@ class Composer(TextArea):
     ]
 
     can_focus = True
-    # The class closes the gap between the composer and the menu below it.
     completion_active = reactive(False, toggle_class="-completing")
 
     def __init__(self) -> None:
@@ -42,6 +41,8 @@ class Composer(TextArea):
         self.compact = True
         self._escape_armed = False
         self.disabled_reason = ""
+        # A run is working: Enter queues the next message and Escape stops the run.
+        self.running = False
 
     def on_mount(self) -> None:
         self.tab_behavior = "indent"
@@ -76,7 +77,7 @@ class Composer(TextArea):
         if self.disabled:
             return
         if self.completion_active:
-            self.post_message(ComposerCompletionAccepted())
+            self.post_message(ComposerCompletionAccepted(run=True))
             return
         self.post_message(ComposerSubmitted(self.text))
 
@@ -108,6 +109,9 @@ class Composer(TextArea):
             self._escape_armed = False
             self.post_message(ComposerCompletionDismissed())
             return
+        if self.running:
+            self.post_message(ComposerStopRequested())
+            return
         if self._escape_armed:
             self.clear()
             self._escape_armed = False
@@ -124,7 +128,7 @@ class Composer(TextArea):
         self.post_message(ComposerExitRequested())
 
     def set_submitting(self, submitting: bool) -> None:
-        self.disabled = submitting
+        self.running = submitting
         if submitting:
             self.completion_active = False
 
@@ -142,8 +146,16 @@ class ComposerExitRequested(Message):
     pass
 
 
+class ComposerStopRequested(Message):
+    """Escape, while a run is working."""
+
+
 class ComposerCompletionAccepted(Message):
-    pass
+    """Tab completes the highlighted row; Enter also runs it when it is whole."""
+
+    def __init__(self, *, run: bool = False) -> None:
+        super().__init__()
+        self.run = run
 
 
 class ComposerCompletionDismissed(Message):
@@ -184,13 +196,20 @@ class CompletionPopup(Static):
     matches: reactive[tuple[tuple[str, str, str], ...]] = reactive(())
 
     def compose(self):
+        yield Static(id="completion-title", markup=False)
         yield OptionList(id="completion-list")
-        yield Static(id="completion-count", markup=False)
 
-    def update_matches(self, matches: tuple[tuple[str, str, str], ...]) -> None:
+    def update_matches(
+        self, matches: tuple[tuple[str, str, str], ...], typed: str = ""
+    ) -> None:
         listing = self.query_one(OptionList)
         listing.clear_options()
         self.matches = matches[: self.MAX_MATCHES]
+        kind = "sources" if typed.startswith("@") else "commands"
+        word = sanitize_terminal_text(
+            typed[1:], maximum=48, preserve_lines=False, fallback=""
+        )
+        self._title = f"{kind} matching “{word}”" if word else kind
         self._rows = [_completion_row(*match[1:]) for match in self.matches]
         self._name_width = min(
             self.MAX_NAME_WIDTH,
@@ -199,9 +218,6 @@ class CompletionPopup(Static):
         listing.add_options(
             Option(self._row_label(index), id=f"completion-{index}")
             for index in range(len(self.matches))
-        )
-        self.query_one("#completion-count").display = (
-            len(self.matches) > self.VISIBLE_ROWS
         )
         self.display = bool(self.matches)
         if self.matches:
@@ -228,8 +244,12 @@ class CompletionPopup(Static):
         listing.scroll_to(
             y=index - listing.size.height // 2, animate=False, immediate=True
         )
-        self.query_one("#completion-count", Static).update(
-            f"  ({index + 1}/{len(self.matches)})"
+        count = len(self.matches)
+        self.query_one("#completion-title", Static).update(
+            f"{self._title} · {count}"
+            # Past what the list shows at once, say where the selection is.
+            if count <= self.VISIBLE_ROWS
+            else f"{self._title} · {index + 1} of {count}"
         )
 
     def _row_label(self, index: int, *, selected: bool = False) -> Text:

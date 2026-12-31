@@ -33,6 +33,7 @@ from tests.tui._support import (
     Tree,
     _create_sqlite_source,
     asyncio,
+    open_source,
     settle_until,
     sqlite3,
     workspace_for,
@@ -574,10 +575,7 @@ async def test_a_damaged_catalog_row_does_not_stop_the_app_or_sources(
     try:
         async with app.run_test(size=(100, 34)) as pilot:
             await app._show_chat()
-            composer = app.screen.query_one(Composer)
-            composer.load_text("/sources")
-            composer.action_submit()
-            await settle_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
+            await open_source(app, pilot, "Records")
             assert isinstance(app.screen, CatalogScreen)
             assert source.id in app.screen._sources_by_id
 
@@ -586,7 +584,7 @@ async def test_a_damaged_catalog_row_does_not_stop_the_app_or_sources(
         await opened.close()
 
 
-async def test_catalog_command_opens_grouped_named_resource_tree(
+async def test_a_source_opens_from_the_tab_alone_with_its_named_resources(
     tmp_path: Path, start_host: StartHost
 ):
     first_path = tmp_path / "first.sqlite"
@@ -606,28 +604,15 @@ async def test_catalog_command_opens_grouped_named_resource_tree(
             try:
                 await app._show_chat()
                 await pilot.pause()
-                composer = app.screen.query_one(Composer)
-                composer.load_text("/sources")
-                composer.action_submit()
-                await settle_until(
-                    pilot,
-                    lambda: (
-                        isinstance(app.screen, CatalogScreen)
-                        and any(
-                            tree.has_focus for tree in app.screen.query("#catalog-tree")
-                        )
-                    ),
-                )
+                chat = app.screen
+                await open_source(app, pilot, "Sales")
 
+                # The page is that source: the other one stays on the tab.
                 assert isinstance(app.screen, CatalogScreen)
-                assert str(app.screen.query_one("#catalog-title").render()) == "Sources"
-                summary = app.screen.query_one("#catalog-summary", Static)
-                assert "2 sources  ·  2 resources  ·  0 relationships" in str(
-                    summary.content
-                )
+                assert str(app.screen.query_one("#catalog-title").render()) == "Sales"
+                assert not app.screen.query("#source-add")
                 tree = app.screen.query_one("#catalog-tree", Tree)
                 browser = app.screen.query_one("#catalog-browser")
-                assert browser.styles.border_left[0] == "solid"
                 assert browser.styles.background.ansi == -1
                 assert tree.styles.border_left[0] == ""
                 assert tree.styles.border_top[0] == "solid"
@@ -648,14 +633,13 @@ async def test_catalog_command_opens_grouped_named_resource_tree(
                 assert tree.has_focus is True
                 assert tree.cursor_line == 0
                 source_labels = tuple(str(node.label) for node in tree.root.children)
-                assert source_labels[0] == "Sales  SQLite · 1 resource"
-                assert source_labels[1] == "Support  SQLite · 1 resource"
+                assert source_labels == ("Sales  SQLite · 1 resource",)
                 resource_labels = tuple(
                     str(node.label)
                     for source_node in tree.root.children
                     for node in source_node.children
                 )
-                assert resource_labels == ("main.orders  table", "main.tickets  table")
+                assert resource_labels == ("main.orders  table",)
                 assert "resource" not in resource_labels
 
                 await pilot.press("down")
@@ -694,32 +678,11 @@ async def test_catalog_command_opens_grouped_named_resource_tree(
                     "Catalog refresh succeeded · Sales · 1 resource"
                 )
 
+                # Esc returns to the tab, which lists both sources.
                 await pilot.press("escape")
-                await pilot.pause()
-                assert isinstance(app.screen, ChatScreen)
-
-                composer = app.screen.query_one(Composer)
-                composer.load_text("/catalog")
-                composer.action_submit()
-                # The footer mounts its keys after the screen switch and lays them
-                # out later; until then a click lands on another widget.
-                for _ in range(200):
-                    await pilot.pause(0.05)
-                    current = app.screen
-                    keys = current.query("FooterKey")
-                    if (
-                        isinstance(current, CatalogScreen)
-                        and keys
-                        and keys.first().region.area
-                    ):
-                        break
-                assert isinstance(app.screen, CatalogScreen)
-                # The footer can rebuild its keys between lookup and click, so
-                # pilot.click's widget-identity result is unreliable; assert
-                # the outcome instead.
-                await pilot.click("FooterKey")
-                await settle_until(pilot, lambda: isinstance(app.screen, ChatScreen))
-                assert isinstance(app.screen, ChatScreen)
+                await settle_until(pilot, lambda: app.screen is chat)
+                assert app.screen is chat and chat.section == "sources"
+                assert chat.query_one("#command-sources", OptionList).option_count == 2
 
                 composer = app.screen.query_one(Composer)
                 composer.load_text(f"/source refresh {first.id}")
@@ -764,10 +727,7 @@ async def test_catalog_tree_graph_explores_relationship_neighborhoods(
     try:
         async with app.run_test(size=(100, 34)) as pilot:
             await app._show_chat()
-            composer = app.screen.query_one(Composer)
-            composer.load_text("/sources")
-            composer.action_submit()
-            await settle_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
+            await open_source(app, pilot, "Sales")
 
             screen = app.screen
             assert isinstance(screen, CatalogScreen)
@@ -824,7 +784,7 @@ async def test_catalog_tree_graph_explores_relationship_neighborhoods(
             await pilot.pause()
             assert screen.query_one("#catalog-graph-view").has_class("-compact")
 
-            await pilot.press("s")
+            await pilot.press("r")
             assert screen.query_one("#catalog-tree", Tree).display is True
             assert screen.query_one("#source-actions").display is True
             assert screen.query_one("#catalog-tree", Tree).has_focus is True
@@ -833,7 +793,7 @@ async def test_catalog_tree_graph_explores_relationship_neighborhoods(
         await opened.close()
 
 
-async def test_sources_manager_routes_actions_for_the_selected_source(
+async def test_a_source_page_routes_its_actions_for_that_source(
     tmp_path: Path, start_host: StartHost
 ):
     database = tmp_path / "managed.sqlite"
@@ -848,10 +808,7 @@ async def test_sources_manager_routes_actions_for_the_selected_source(
     try:
         async with app.run_test(size=(100, 34)) as pilot:
             await app._show_chat()
-            composer = app.screen.query_one(Composer)
-            composer.load_text("/sources")
-            composer.action_submit()
-            await settle_until(pilot, lambda: isinstance(app.screen, CatalogScreen))
+            await open_source(app, pilot, "Managed source")
 
             assert isinstance(app.screen, CatalogScreen)
             assert await pilot.click("#source-edit") is True
@@ -904,9 +861,6 @@ async def test_catalog_notice_and_tree_are_ready_before_mount_completes():
             await release.wait()
 
     screen = DelayedCatalog(
-        summary=SimpleNamespace(
-            active_source_count=1, resource_count=0, relationship_count=0
-        ),
         sources=(
             SimpleNamespace(
                 id="source-empty", display_name="Empty source", adapter_id="sqlite"
@@ -1000,9 +954,6 @@ def _agent_checking(check_source: Any) -> Any:
 
 def _sources_screen(*names: str) -> CatalogScreen:
     return CatalogScreen(
-        summary=SimpleNamespace(
-            active_source_count=len(names), resource_count=0, relationship_count=0
-        ),
         sources=tuple(
             SimpleNamespace(id=f"source-{name}", display_name=name, adapter_id="sqlite")
             for name in names

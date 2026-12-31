@@ -1,24 +1,14 @@
-"""List background jobs and show one: checklist, sub-runs, question, answer."""
+"""Show one background job: checklist, sub-runs, question, answer."""
 
 from __future__ import annotations
 
 from typing import ClassVar
 
-from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import (
-    Button,
-    Footer,
-    Input,
-    Label,
-    Markdown,
-    OptionList,
-    Static,
-)
-from textual.widgets.option_list import Option
+from textual.widgets import Footer, Input, Markdown, Static
 
 from daita.jobs import ChecklistStatus, DelegationState, Job, JobState
 
@@ -35,47 +25,59 @@ _ITEM_MARKS = {
 }
 
 
-class JobsScreen(ModalScreen[None]):
-    """The agent's background jobs; answer or cancel the selected one."""
+class JobScreen(ModalScreen[None]):
+    """One background job: its result or progress; answer it or cancel it."""
 
+    # Plain letters stay free for the answer box, so these are not priority keys.
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape", "close", "Back", priority=True),
+        Binding("enter", "answer", "Answer"),
+        Binding("c", "cancel_job", "Cancel job"),
         Binding("r", "refresh", "Refresh"),
-        Binding("c", "cancel_job", "Cancel"),
+        Binding("escape", "close", "Back", priority=True),
     ]
 
-    def __init__(self, *, job_id: str | None = None) -> None:
+    def __init__(self, job_id: str) -> None:
         super().__init__()
-        self._target_job_id = job_id
-        self._jobs: tuple[Job, ...] = ()
+        self._job_id = job_id
+        self._job: Job | None = None
         self._busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="jobs-manager"):
-            yield Label("Background jobs", id="jobs-title", markup=False)
-            yield Static("Loading…", id="jobs-summary", markup=False)
+        with Vertical(id="jobs-manager", classes="item-view"):
             yield Static("", id="jobs-notice", markup=False)
-            yield OptionList(id="jobs-list")
             with VerticalScroll(id="jobs-detail-scroll"):
                 # A finished job's result comes first, rendered like a chat answer.
                 yield Markdown("", id="jobs-result")
-                yield Static("", id="jobs-detail", markup=False)
+                yield Static("Loading…", id="jobs-detail", markup=False)
             yield Input(placeholder="Answer the job's question", id="jobs-answer")
-            yield Static(
-                "Jobs keep going in the host and ask you when they need you.",
-                id="jobs-help",
-                markup=False,
-            )
-            with Horizontal(id="jobs-actions"):
-                yield Button("Answer", id="jobs-answer-send", variant="primary")
-                yield Button("Refresh", id="jobs-refresh")
-                yield Button("Cancel job", id="jobs-cancel")
-                yield Button("Close", id="jobs-close")
             yield Static("", id="jobs-error", markup=False)
             yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#jobs-detail-scroll", VerticalScroll).focus()
+        self._update_actions()
         self._schedule("refresh")
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Decides which keys the row shows. While an answer is typed its
+        # letters are text, so the letter keys are not offered.
+        typing = self.query_one("#jobs-answer", Input).has_focus
+        if action == "answer":
+            return self._answerable() and not typing
+        if action in {"cancel_job", "refresh"}:
+            live = self._job is not None and self._job.state in _LIVE
+            return live and not typing
+        return True
+
+    def _answerable(self) -> bool:
+        job = self._job
+        return job is not None and (
+            job.state is JobState.WAITING_FOR_YOU
+            or (job.state is JobState.FAILED and job.failure_code in _LIMIT_FAILURES)
+        )
+
+    def action_answer(self) -> None:
+        self.query_one("#jobs-answer", Input).focus()
 
     def action_close(self) -> None:
         if not self._busy:
@@ -87,26 +89,8 @@ class JobsScreen(ModalScreen[None]):
     def action_cancel_job(self) -> None:
         self._schedule("cancel")
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        actions = {
-            "jobs-answer-send": "answer",
-            "jobs-refresh": "refresh",
-            "jobs-cancel": "cancel",
-        }
-        if event.button.id == "jobs-close":
-            self.action_close()
-        elif (action := actions.get(event.button.id or "")) is not None:
-            self._schedule(action)
-
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id == "jobs-answer":
-            self._schedule("answer")
-
-    def on_option_list_option_highlighted(
-        self, event: OptionList.OptionHighlighted
-    ) -> None:
-        del event
-        self._render_selected()
+        self._schedule("send")
 
     def _schedule(self, action: str) -> None:
         if not self._busy:
@@ -122,19 +106,17 @@ class JobsScreen(ModalScreen[None]):
         self.query_one("#jobs-error", Static).update("")
         controller = self.app.controller  # type: ignore[attr-defined]
         try:
-            job = self._selected()
-            if action == "answer":
-                if job is None:
-                    raise ValueError("Select a job first.")
+            job = self._job
+            if action == "send":
                 answer = self.query_one("#jobs-answer", Input)
-                if not answer.value.strip():
+                if job is None or not answer.value.strip():
                     raise ValueError("Type an answer first.")
                 await controller.answer_job(job.job_id, answer.value)
                 answer.value = ""
                 self._notice("Answered; the job continues.")
             elif action == "cancel":
                 if job is None or job.state not in _LIVE:
-                    raise ValueError("Select a running or waiting job first.")
+                    raise ValueError("Only a running or waiting job can be cancelled.")
                 accepted = await self.app._await_modal(  # type: ignore[attr-defined]
                     ConfirmScreen(
                         "Cancel this job?\n"
@@ -146,8 +128,13 @@ class JobsScreen(ModalScreen[None]):
                     return
                 await controller.cancel_job(job.job_id)
                 self._notice("Job cancelled.")
-            await self._load()
+            self._job = await controller.inspect_job(self._job_id)
+            if self._job is None:
+                raise ValueError("This job no longer exists.")
+            self._show()
         except (ValueError, RuntimeError, OSError) as error:
+            if self._job is None:
+                self.query_one("#jobs-detail", Static).update("")
             self.query_one("#jobs-error", Static).update(
                 sanitize_terminal_text(
                     str(error),
@@ -160,54 +147,16 @@ class JobsScreen(ModalScreen[None]):
             if self.is_mounted:
                 self._set_busy(False)
 
-    async def _load(self) -> None:
-        selected = self._selected_id() or self._target_job_id
-        self._jobs = await self.app.controller.list_jobs()  # type: ignore[attr-defined]
-        listing = self.query_one("#jobs-list", OptionList)
-        listing.clear_options()
-        for job in self._jobs:
-            listing.add_option(Option(Text(_list_label(job)), id=job.job_id))
-        if self._jobs:
-            listing.highlighted = next(
-                (i for i, job in enumerate(self._jobs) if job.job_id == selected), 0
-            )
-            listing.focus()
-        live = sum(job.state in _LIVE for job in self._jobs)
-        waiting = sum(job.state is JobState.WAITING_FOR_YOU for job in self._jobs)
-        self.query_one("#jobs-summary", Static).update(
-            f"{len(self._jobs)} jobs  ·  {live} live  ·  {waiting} waiting for you"
-        )
-        self._render_selected()
-
     def _notice(self, text: str) -> None:
         self.query_one("#jobs-notice", Static).update(text)
 
-    def _selected_id(self) -> str | None:
-        listing = self.query_one("#jobs-list", OptionList)
-        if listing.highlighted is None:
-            return None
-        option = listing.get_option_at_index(listing.highlighted)
-        return None if option.id is None else str(option.id)
-
-    def _selected(self) -> Job | None:
-        selected = self._selected_id()
-        return next((job for job in self._jobs if job.job_id == selected), None)
-
-    def _render_selected(self) -> None:
-        if not self.is_mounted:
-            return
-        job = self._selected()
+    def _show(self) -> None:
+        job = self._job
+        assert job is not None
         result = self.query_one("#jobs-result", Markdown)
-        summary = None if job is None else job.final_summary
-        result.display = bool(summary)
-        result.update(sanitize_markdown(summary or ""))
-        self.query_one("#jobs-detail", Static).update(
-            "No background jobs yet. Ask the agent to start one for long or "
-            "multi-part work."
-            if job is None
-            else render_job(job)
-        )
-        self._update_actions()
+        result.display = bool(job.final_summary)
+        result.update(sanitize_markdown(job.final_summary or ""))
+        self.query_one("#jobs-detail", Static).update(render_job(job))
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
@@ -216,44 +165,20 @@ class JobsScreen(ModalScreen[None]):
     def _update_actions(self) -> None:
         if not self.is_mounted:
             return
-        job = self._selected()
-        answerable = job is not None and (
-            job.state is JobState.WAITING_FOR_YOU
-            or (job.state is JobState.FAILED and job.failure_code in _LIMIT_FAILURES)
-        )
-        for widget in (
-            self.query_one("#jobs-answer", Input),
-            self.query_one("#jobs-answer-send", Button),
-        ):
-            widget.display = answerable
-            widget.disabled = self._busy or not answerable
-        self.query_one("#jobs-cancel", Button).disabled = (
-            self._busy or job is None or job.state not in _LIVE
-        )
-        self.query_one("#jobs-refresh", Button).disabled = self._busy
-        self.query_one("#jobs-close", Button).disabled = self._busy
+        answer = self.query_one("#jobs-answer", Input)
+        if answer.has_focus and not self._answerable():
+            self.query_one("#jobs-detail-scroll", VerticalScroll).focus()
+        answer.display = self._answerable()
         # Lines with nothing to say take no rows from the result.
         for line_id in ("#jobs-notice", "#jobs-error"):
             line = self.query_one(line_id, Static)
             line.display = bool(str(line.content))
-        live = job is not None and job.state in _LIVE
-        self.query_one("#jobs-help", Static).display = live
-        self.query_one("#jobs-cancel", Button).display = live
+        self.refresh_bindings()
 
 
 def _clean(value: str, maximum: int, *, lines: bool = False) -> str:
     return sanitize_terminal_text(
         value, maximum=maximum, preserve_lines=lines, fallback=""
-    )
-
-
-def _list_label(job: Job) -> str:
-    done, total = job.progress
-    progress = f" · {done} of {total} done" if total else ""
-    return _clean(
-        f"{job.state.value.replace('_', ' ').upper():<16} "
-        f"{' '.join(job.objective.split())[:80]}{progress}",
-        512,
     )
 
 
@@ -268,7 +193,7 @@ def render_job(job: Job) -> str:
         f"State: {job.state.value.replace('_', ' ')}"
         + (f" ({_clean(job.failure_code, 128)})" if job.failure_code else "")
         + f"  ·  {done} of {total} done  ·  run {job.run_count} of {job.run_limit}",
-        f"Updated: {job.updated_at.strftime('%Y-%m-%d %H:%M UTC')}",
+        f"Updated: {job.updated_at.astimezone().strftime('%Y-%m-%d %H:%M')}",
     ]
     if job.question:
         lines += ["", "Question for you:", _clean(job.question, 2_000, lines=True)]
@@ -299,4 +224,4 @@ def render_job(job: Job) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["JobsScreen", "render_job"]
+__all__ = ["JobScreen", "render_job"]

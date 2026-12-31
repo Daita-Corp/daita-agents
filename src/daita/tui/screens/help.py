@@ -27,7 +27,9 @@ _KEYS = (
     ("F2", "Answer an approval you put aside or that waits on your draft"),
     ("F6", "Move focus to the tabs"),
     ("PgUp/PgDn", "Scroll; Ctrl-Home start, Ctrl-End latest"),
+    ("Sources", "Arrows move, Enter opens, a adds a source"),
     ("Work tab", "Arrows move, Enter opens, d dismisses a result"),
+    ("Artifacts", "Arrows move, Enter opens, / searches by name"),
     ("Ctrl-D", "Quit"),
 )
 

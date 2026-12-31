@@ -88,14 +88,15 @@ Every Monday, summarize last week's revenue and send me the result.
 ```
 
 Use `/learn <material>` to teach Daita a business definition or procedure with
-approval. `/work` shows the work board, `/jobs` manages durable work, and
-`/routines` manages saved assignments. `/artifacts` previews, saves, and deletes
-stored files. `/sources` explores connections and relationships;
+approval. `/work` lists routines and jobs, `/artifacts` the files Daita created
+and `/sources` your connected data;
 `@` narrows a question to one source. Type `/help` for the full command list.
 
 The terminal app has four tabs: Chat, Sources, Work, and Artifacts. Click one or
-press `Ctrl+1` through `Ctrl+4`. Work is a board of everything long-running:
-Scheduled, Running, Needs you, and Done. `F1` shows all the controls.
+press `Ctrl+1` through `Ctrl+4`; each of those commands opens its tab. Work lists
+everything long-running: what needs you, what is running, what comes up, what
+finished and what is paused. Enter on a row opens that one source, routine, job
+or file, and `Esc` returns to the tab. `F1` shows all the controls.
 
 When a routine or job needs your approval, its card waits until you stop typing
 and your message box is empty; `F2` answers it sooner.

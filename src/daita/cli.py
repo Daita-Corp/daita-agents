@@ -1078,7 +1078,9 @@ def _resolve_cli_workspace(args: argparse.Namespace) -> LocalWorkspace:
 
 
 def _host_workspace(workspace: LocalWorkspace) -> None:
-    if workspace.sensitivity is not LocalWorkspace(workspace.root).sensitivity:
+    # The same access as the folder in use: the default access refuses the home folder.
+    default = LocalWorkspace(workspace.root, access=workspace.access)
+    if workspace.sensitivity is not default.sensitivity:
         raise ValueError(
             f"--workspace-sensitivity {workspace.sensitivity.value} needs --no-host: "
             "the Daita host opens folders at the default sensitivity"

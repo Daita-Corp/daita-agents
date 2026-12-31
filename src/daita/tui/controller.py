@@ -696,10 +696,15 @@ class PresentationController:
         return await self.require_agent().work_board()
 
     async def list_artifacts(
-        self, *, limit: int, offset: int, newest_first: bool = False
+        self,
+        *,
+        limit: int,
+        offset: int,
+        newest_first: bool = False,
+        search: str | None = None,
     ) -> tuple[ArtifactRef, ...]:
         return await self.require_agent().list_artifacts(
-            limit=limit, offset=offset, newest_first=newest_first
+            limit=limit, offset=offset, newest_first=newest_first, search=search
         )
 
     async def read_artifact(self, artifact_id: str) -> ArtifactPayload:
@@ -910,7 +915,7 @@ class PresentationController:
         if name == "/sources" and len(parts) == 1:
             return CommandOutcome(
                 "screen",
-                screen="catalog",
+                screen="sources",
                 conversation_id=conversation_id,
             )
         if name == "/mcp":
@@ -941,7 +946,7 @@ class PresentationController:
         if name == "/catalog" and len(parts) == 1:
             return CommandOutcome(
                 "screen",
-                screen="catalog",
+                screen="sources",
                 conversation_id=conversation_id,
             )
         if name == "/settings" and len(parts) == 1:
@@ -999,7 +1004,7 @@ class PresentationController:
             )
         if name == "/source" and len(parts) == 1:
             return CommandOutcome(
-                "screen", screen="catalog", conversation_id=conversation_id
+                "screen", screen="sources", conversation_id=conversation_id
             )
         if name == "/source" and parts[1:] == ["add"]:
             return CommandOutcome(
@@ -1045,7 +1050,10 @@ class PresentationController:
                 message,
                 screen="catalog",
                 conversation_id=conversation_id,
-                payload={"catalog_notice_warning": not resources},
+                payload={
+                    "catalog_notice_warning": not resources,
+                    "source_id": refreshed.id,
+                },
             )
         if name == "/source" and parts[1:] == ["permissions"]:
             return CommandOutcome(
@@ -1096,9 +1104,10 @@ class PresentationController:
     async def _routines_command(self, parts: list[str], command: str) -> CommandOutcome:
         conversation_id = self.conversation_id
         if len(parts) == 1:
+            # Routines are on the Work tab.
             return CommandOutcome(
                 "screen",
-                screen="routines",
+                screen="work",
                 conversation_id=conversation_id,
             )
         if len(parts) >= 3 and parts[1] == "create":
@@ -1188,9 +1197,10 @@ class PresentationController:
     async def _jobs_command(self, parts: list[str]) -> CommandOutcome:
         conversation_id = self.conversation_id
         if len(parts) == 1:
+            # Jobs are on the Work tab.
             return CommandOutcome(
                 "screen",
-                screen="jobs",
+                screen="work",
                 conversation_id=conversation_id,
             )
         return CommandOutcome("notice", "Usage: /jobs", conversation_id=conversation_id)

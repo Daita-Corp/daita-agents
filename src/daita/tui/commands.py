@@ -43,8 +43,11 @@ COMMAND_GROUPS = (
     (
         "Work",
         (
-            ("/work", "/work", "See scheduled, running, waiting and finished work"),
-            ("/routines", "/routines", "View, pause and run your routines"),
+            (
+                "/work",
+                "/work",
+                "Routines and jobs: coming up, running, waiting, finished, paused",
+            ),
             (
                 "/routines create ",
                 "/routines create <instruction>",
@@ -55,8 +58,7 @@ COMMAND_GROUPS = (
                 "/routines update <routine-id> <instruction>",
                 "Change one routine's instruction",
             ),
-            ("/jobs", "/jobs", "Multi-step background jobs"),
-            ("/artifacts", "/artifacts", "Files Daita created: preview, save, delete"),
+            ("/artifacts", "/artifacts", "Files Daita created: read, save, delete"),
         ),
     ),
     (
@@ -121,8 +123,11 @@ NEXT_STEPS = (
 )
 
 
-UNADVERTISED_SOURCE_COMMANDS = frozenset(
+# Still answered, not offered: each opens a page a listed command also opens.
+UNADVERTISED_COMMANDS = frozenset(
     {
+        "/jobs",
+        "/routines",
         "/catalog",
         "/source",
         "/source add",
@@ -135,7 +140,7 @@ UNADVERTISED_SOURCE_COMMANDS = frozenset(
 BUILTIN_SLASH_COMMAND_ROOTS = frozenset(
     display.split(maxsplit=1)[0]
     for _insertion, display, _description in SLASH_COMMAND_COMPLETIONS
-) | frozenset(command.split(maxsplit=1)[0] for command in UNADVERTISED_SOURCE_COMMANDS)
+) | frozenset(command.split(maxsplit=1)[0] for command in UNADVERTISED_COMMANDS)
 BUILTIN_SLASH_COMMANDS = BUILTIN_SLASH_COMMAND_ROOTS
 
 
@@ -169,15 +174,29 @@ def matching_completions(
     skill_completions: tuple[tuple[str, str], ...] = (),
     source_completions: tuple[tuple[str, str, str], ...] = (),
 ) -> tuple[tuple[str, str, str], ...]:
+    """Names that start with what was typed, then names and descriptions holding it."""
+
     display, descriptions = slash_completion_maps(skill_completions)
-    matches: list[tuple[str, str, str]] = []
-    for insertion, shown in display.items():
+    candidates = [
+        (insertion, shown, descriptions[insertion])
+        for insertion, shown in display.items()
+    ]
+    candidates.extend(source_completions)
+    # One word finds a command by what it does ("/run" finds /routines); once an
+    # argument is being typed, only the command's own start may match.
+    word = prefix[1:].casefold() if len(prefix.split()) == 1 else ""
+    ranked: list[tuple[int, tuple[str, str, str]]] = []
+    for candidate in candidates:
+        insertion, shown, description = candidate
         if insertion.startswith(prefix) or shown.startswith(prefix):
-            matches.append((insertion, shown, descriptions[insertion]))
-    for insertion, shown, description in source_completions:
-        if insertion.startswith(prefix) or shown.startswith(prefix):
-            matches.append((insertion, shown, description))
-    return tuple(matches)
+            ranked.append((0, candidate))
+        elif word and shown[:1] == prefix[:1]:
+            if word in shown.casefold():
+                ranked.append((1, candidate))
+            elif word in description.casefold():
+                ranked.append((2, candidate))
+    ranked.sort(key=lambda item: item[0])
+    return tuple(candidate for _rank, candidate in ranked)
 
 
 def learning_invocation_message(message: str) -> str | None:

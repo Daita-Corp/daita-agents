@@ -305,6 +305,8 @@ class ToolCardState:
     capability_id: str | None
     label: str
     state: str = "queued"
+    # What came back, in a few words: "4 rows", or why it failed.
+    outcome: str = ""
     duration_ms: int | None = None
     error_code: str | None = None
     approval_outcome: str | None = None

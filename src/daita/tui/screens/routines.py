@@ -8,159 +8,103 @@ from typing import ClassVar
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Label, OptionList, Static
-from textual.widgets.option_list import Option
+from textual.widgets import Footer, Static
 
 from daita import (
     ConversationPermission,
     EventSchedule,
     RoutineState,
     ScheduledRoutineInspection,
-    ScheduledRoutineSummary,
 )
 from daita._json import FrozenJsonObject, canonical_json
 from daita.grants import Grant, TableWriteGrant
 from daita.routines.capabilities import (
     routine_inspection_projection,
 )
-from daita.routines.models import RoutineCheckState, ScheduleKind
+from daita.routines.models import RoutineCheckState
 
 from ..sanitization import safe_display, sanitize_terminal_text
 from .confirm import ConfirmScreen
 
+_ENDED = frozenset(
+    {RoutineState.COMPLETED, RoutineState.EXPIRED, RoutineState.DISABLED}
+)
 
-class RoutinesScreen(ModalScreen[None]):
-    """Bounded lifecycle view over the public Agent routine surface."""
 
+class RoutineScreen(ModalScreen[None]):
+    """One routine: what it does, when it runs, and the controls its state allows."""
+
+    # The keys shown are the screen's only row of controls, in this order.
     BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("escape", "close", "Back", priority=True),
-        Binding("r", "refresh", "Refresh", priority=True),
-        Binding("i", "details", "Details", priority=True),
+        Binding("p", "control('pause')", "Pause", priority=True),
+        Binding("u", "control('resume')", "Resume", priority=True),
+        Binding("n", "control('run_now')", "Run now", priority=True),
+        Binding("w", "control('revoke_writes')", "Ask every time", priority=True),
+        Binding("d", "control('disable')", "Disable", priority=True),
         Binding("x", "record", "Full record", priority=True),
-        Binding("p", "pause", "Pause", priority=True),
-        Binding("u", "resume", "Resume", priority=True),
-        Binding("n", "run_now", "Run now", priority=True),
-        Binding("w", "revoke_writes", "Ask every time", priority=True),
-        Binding("d", "disable", "Disable", priority=True),
+        Binding("escape", "close", "Back", priority=True),
     ]
 
-    def __init__(self, *, routine_id: str | None = None) -> None:
+    def __init__(self, routine_id: str) -> None:
         super().__init__()
-        self._routines: tuple[ScheduledRoutineSummary, ...] = ()
-        self._target_routine_id = routine_id
+        self._routine_id = routine_id
+        self._inspection: ScheduledRoutineInspection | None = None
+        self._exact = False
         self._busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="routines-manager"):
-            yield Label("Saved assignments", id="routines-title", markup=False)
-            yield Static("Loading…", id="routines-summary", markup=False)
-            yield OptionList(id="routines-list")
+        with Vertical(id="routines-manager", classes="item-view"):
+            yield Static("Loading…", id="routines-title", markup=False)
             with VerticalScroll(id="routines-detail-scroll"):
                 yield Static("", id="routines-detail", markup=False)
-            yield Static(
-                "Assignments run while this agent is open and share the run lock with chat.",
-                id="routines-help",
-                markup=False,
-            )
-            with Horizontal(id="routines-actions"):
-                yield Button("Refresh", id="routines-refresh")
-                yield Button("Details", id="routines-details", variant="primary")
-                yield Button("Full record", id="routines-record")
-                yield Button("Pause", id="routines-toggle")
-                yield Button("Run now", id="routines-run-now")
-                yield Button("Disable", id="routines-disable", variant="error")
-                yield Button("Close", id="routines-close")
             yield Static("", id="routines-error", markup=False)
             yield Footer()
 
     def on_mount(self) -> None:
-        self._apply_responsive_layout()
-        self.run_worker(
-            self._handle("refresh"),
-            name="routines-initial-load",
-            group="routines-interaction",
-            exclusive=True,
-        )
+        self.query_one("#routines-detail-scroll", VerticalScroll).focus()
+        self._schedule("refresh")
 
-    def on_resize(self) -> None:
-        self._apply_responsive_layout()
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Decides which keys the row shows; each action still checks for itself.
+        if action == "record":
+            return self._inspection is not None
+        if action == "control":
+            return parameters[0] in self._controls()
+        return True
 
-    def _apply_responsive_layout(self) -> None:
-        if self.is_mounted:
-            self.set_class(
-                self.size.width < 90 or self.size.height < 30,
-                "-compact",
-            )
+    def _controls(self) -> frozenset[str]:
+        if self._inspection is None:
+            return frozenset()
+        routine = self._inspection.routine
+        controls = set()
+        if routine.state is RoutineState.ACTIVE:
+            controls |= {"pause", "run_now"}
+        if routine.state in {RoutineState.PAUSED, RoutineState.NEEDS_ATTENTION}:
+            controls.add("resume")
+        if routine.state not in _ENDED:
+            controls.add("disable")
+            if routine.grants:
+                controls.add("revoke_writes")
+        return frozenset(controls)
 
     def action_close(self) -> None:
         if not self._busy:
             self.dismiss(None)
 
-    def action_refresh(self) -> None:
-        self._schedule("refresh")
-
-    def action_details(self) -> None:
-        self._schedule("details")
+    def action_control(self, action: str) -> None:
+        self._schedule(action)
 
     def action_record(self) -> None:
-        self._schedule("record")
-
-    def action_pause(self) -> None:
-        self._schedule("pause")
-
-    def action_resume(self) -> None:
-        self._schedule("resume")
-
-    def action_run_now(self) -> None:
-        self._schedule("run_now")
-
-    def action_revoke_writes(self) -> None:
-        self._schedule("revoke_writes")
-
-    def action_disable(self) -> None:
-        self._schedule("disable")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id
-        if button_id == "routines-close":
-            self.action_close()
-            return
-        if button_id == "routines-toggle":
-            summary = self._selected_summary()
-            if summary is not None:
-                self._schedule(
-                    "pause" if summary.state is RoutineState.ACTIVE else "resume"
-                )
-            return
-        action = {
-            "routines-refresh": "refresh",
-            "routines-details": "details",
-            "routines-record": "record",
-            "routines-run-now": "run_now",
-            "routines-disable": "disable",
-        }.get(button_id or "")
-        if action is not None:
-            self._schedule(action)
-
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        del event
-        self._schedule("details")
-
-    def on_option_list_option_highlighted(
-        self, event: OptionList.OptionHighlighted
-    ) -> None:
-        del event
-        if not self._busy:
-            summary = self._selected_summary()
-            if summary is not None:
-                self._render_overview(summary)
-        self._update_actions()
+        if not self._busy and self._inspection is not None:
+            self._exact = not self._exact
+            self._show()
 
     def _schedule(self, action: str) -> None:
-        if self._busy:
+        if self._busy or (action != "refresh" and action not in self._controls()):
             return
+        self._busy = True
         self.run_worker(
             self._handle(action),
             name=f"routines-{action}",
@@ -169,37 +113,34 @@ class RoutinesScreen(ModalScreen[None]):
         )
 
     async def _handle(self, action: str) -> None:
-        self._busy = True
         self._set_error("")
+        controller = self.app.controller  # type: ignore[attr-defined]
         try:
-            if action == "refresh":
-                await self._refresh()
-                return
-            summary = self._selected_summary()
-            if summary is None:
-                raise ValueError("Select a routine first.")
-            if action in {"details", "record"}:
-                await self._show_inspection(
-                    summary.routine_id, exact=action == "record"
+            if action != "refresh":
+                assert self._inspection is not None
+                routine = self._inspection.routine
+                title = safe_display(routine.title, fallback="this routine")
+                accepted = await self.app._await_modal(  # type: ignore[attr-defined]
+                    ConfirmScreen(
+                        f"Make routine {title} ask before every write and action?"
+                        if action == "revoke_writes"
+                        else f"{action.replace('_', ' ').title()} routine {title}?"
+                    )
                 )
-                return
-            title = safe_display(summary.title, fallback="selected routine")
-            accepted = await self.app._await_modal(  # type: ignore[attr-defined]
-                ConfirmScreen(
-                    f"Make routine {title} ask before every write and action?"
-                    if action == "revoke_writes"
-                    else f"{action.replace('_', ' ').title()} routine {title}?"
+                if not accepted:
+                    return
+                await controller.control_routine(
+                    self._routine_id,
+                    expected_revision=routine.revision,
+                    action=action,
                 )
-            )
-            if not accepted:
-                return
-            await self.app.controller.control_routine(  # type: ignore[attr-defined]
-                summary.routine_id,
-                expected_revision=summary.revision,
-                action=action,
-            )
-            await self._refresh(target_id=summary.routine_id)
+            self._inspection = await controller.inspect_routine(self._routine_id)
+            if self._inspection is None:
+                raise ValueError("This routine no longer exists.")
+            self._show()
         except (ValueError, RuntimeError, OSError) as error:
+            if self._inspection is None:
+                self.query_one("#routines-title", Static).update("Routine")
             self._set_error(
                 sanitize_terminal_text(
                     str(error),
@@ -210,146 +151,30 @@ class RoutinesScreen(ModalScreen[None]):
             )
         finally:
             self._busy = False
-            self._update_actions()
+            self.refresh_bindings()
 
-    async def _refresh(self, *, target_id: str | None = None) -> None:
-        wanted = target_id or self._target_routine_id or self._selected_routine_id()
-        routines = await self.app.controller.list_routines()  # type: ignore[attr-defined]
-        self._routines = routines
-        option_list = self.query_one("#routines-list", OptionList)
-        option_list.clear_options()
-        for summary in routines:
-            option_list.add_option(
-                Option(
-                    Text(render_routine_list_label(summary)),
-                    id=summary.routine_id,
-                )
+    def _show(self) -> None:
+        inspection = self._inspection
+        assert inspection is not None
+        self.query_one("#routines-title", Static).update(
+            Text(
+                safe_display(inspection.routine.title, fallback="Routine", maximum=128),
+                style="bold",
             )
-        active = sum(item.state is RoutineState.ACTIVE for item in routines)
-        self.query_one("#routines-summary", Static).update(
-            f"{len(routines)} assignment{'s' if len(routines) != 1 else ''}  ·  "
-            f"{active} active"
         )
-        self._target_routine_id = None
-        if routines:
-            index = next(
-                (
-                    position
-                    for position, item in enumerate(routines)
-                    if item.routine_id == wanted
-                ),
-                0,
-            )
-            option_list.highlighted = index
-            self._render_overview(routines[index])
-        else:
-            self.query_one("#routines-detail", Static).update(
-                "No saved assignments yet. Use /routines create <instruction> in chat."
-            )
-        option_list.focus()
-        self._update_actions()
-
-    async def _show_inspection(self, routine_id: str, *, exact: bool) -> None:
-        inspection = await self.app.controller.inspect_routine(  # type: ignore[attr-defined]
-            routine_id
-        )
-        if inspection is None:
-            raise ValueError("Routine no longer exists.")
         self.query_one("#routines-detail", Static).update(
             render_routine_inspection(inspection)
-            if exact
+            if self._exact
             else render_routine_details(inspection)
         )
-
-    def _selected_routine_id(self) -> str | None:
-        listing = self.query_one("#routines-list", OptionList)
-        if listing.highlighted is None:
-            return None
-        option = listing.get_option_at_index(listing.highlighted)
-        return str(option.id) if option.id is not None else None
-
-    def _selected_summary(self) -> ScheduledRoutineSummary | None:
-        selected = self._selected_routine_id()
-        return next(
-            (item for item in self._routines if item.routine_id == selected), None
+        self.query_one("#routines-detail-scroll", VerticalScroll).scroll_home(
+            animate=False
         )
-
-    def _render_overview(self, summary: ScheduledRoutineSummary) -> None:
-        self.query_one("#routines-detail", Static).update(
-            render_routine_overview(summary)
-        )
-
-    def _update_actions(self) -> None:
-        summary = self._selected_summary()
-        state = None if summary is None else summary.state
-        self.query_one("#routines-refresh", Button).disabled = self._busy
-        self.query_one("#routines-details", Button).disabled = (
-            self._busy or summary is None
-        )
-        self.query_one("#routines-record", Button).disabled = (
-            self._busy or summary is None
-        )
-        toggle = self.query_one("#routines-toggle", Button)
-        toggle.label = (
-            "Resume"
-            if state in {RoutineState.PAUSED, RoutineState.NEEDS_ATTENTION}
-            else "Pause"
-        )
-        toggle.disabled = self._busy or state not in {
-            RoutineState.ACTIVE,
-            RoutineState.PAUSED,
-            RoutineState.NEEDS_ATTENTION,
-        }
-        self.query_one("#routines-run-now", Button).disabled = (
-            self._busy or state is not RoutineState.ACTIVE
-        )
-        self.query_one("#routines-disable", Button).disabled = self._busy or state in {
-            None,
-            RoutineState.COMPLETED,
-            RoutineState.EXPIRED,
-            RoutineState.DISABLED,
-        }
-        self.query_one("#routines-close", Button).disabled = self._busy
 
     def _set_error(self, message: str) -> None:
         error = self.query_one("#routines-error", Static)
         error.update(message)
         error.set_class(bool(message), "-visible")
-
-
-def render_routine_list_label(summary: ScheduledRoutineSummary) -> str:
-    state = summary.state.value.replace("_", " ").upper()
-    title = safe_display(summary.title, fallback="Assignment", maximum=40)
-    due = (
-        "no next run"
-        if summary.next_due_at is None
-        else summary.next_due_at.strftime("%Y-%m-%d %H:%M UTC")
-    )
-    return f"{state:<16} {title}  ·  {due}"
-
-
-def render_routine_overview(summary: ScheduledRoutineSummary) -> str:
-    """Keep selection changes brief; exact contracts are an explicit action."""
-    return "\n".join(
-        (
-            safe_display(summary.title, fallback="Assignment", maximum=128),
-            f"State: {summary.state.value.replace('_', ' ')}  ·  revision {summary.revision}",
-            f"Schedule: {summary.schedule_kind.value.replace('_', ' ')}",
-            (
-                "Next check: "
-                if summary.schedule_kind is ScheduleKind.EVENT
-                else "Next run: "
-            )
-            + (
-                "none"
-                if summary.next_due_at is None
-                else summary.next_due_at.isoformat()
-            ),
-            f"Occurrences: {summary.occurrence_count}  ·  consecutive failures: {summary.consecutive_failures}",
-            "ID: " + safe_display(summary.routine_id, fallback="routine", maximum=256),
-            "\nChoose Details for the prompt and recent runs, or Full record for the stored record and evidence.",
-        )
-    )
 
 
 def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
@@ -365,9 +190,9 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
     )
     sources = routine["source_ids"]
     assert isinstance(sources, tuple)
+    due = inspection.routine.next_due_at
     lines = [
-        safe_display(routine["title"], fallback="Routine", maximum=128),
-        f"State: {routine['state']}  ·  revision {inspection.routine.revision}",
+        f"State: {routine['state']}",
         f"ID: {safe_display(routine['routine_id'], fallback='routine', maximum=256)}",
         "",
         "Schedule",
@@ -378,7 +203,9 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
             else ()
         ),
         ("Next run" if inspection.routine.check is None else "Next check")
-        + f": {routine['next_due_at'] or 'none'}",
+        # The reader's own time, as the Work tab shows it.
+        + ": "
+        + ("none" if due is None else due.astimezone().strftime("%Y-%m-%d %H:%M")),
         "",
         "Instruction",
         prompt,
@@ -393,7 +220,7 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
     occurrences = projection["recent_occurrences"]
     assert isinstance(occurrences, tuple)
     if not occurrences:
-        lines.append("No occurrences yet.")
+        lines.append("No runs yet.")
     for item in occurrences:
         assert isinstance(item, dict)
         failure = "" if item["failure_code"] is None else f" · {item['failure_code']}"
@@ -412,12 +239,12 @@ def render_routine_details(inspection: ScheduledRoutineInspection) -> str:
             f"{routine['overlapped_slots']} overlapped a run",
             *(f"{item['scheduled_for']} · {item['kind']}" for item in skips),
         ]
-    lines.append("\nFull record shows exact bindings, receipt IDs and delivery IDs.")
+    lines.append("\nx shows the full record: bindings, receipt IDs and delivery IDs.")
     return sanitize_terminal_text(
         "\n".join(lines),
         maximum=8000,
         preserve_lines=True,
-        fallback="Assignment details unavailable.",
+        fallback="Routine details unavailable.",
     )
 
 
@@ -522,9 +349,8 @@ def render_routine_inspection(inspection: ScheduledRoutineInspection) -> Text:
 
 
 __all__ = [
-    "RoutinesScreen",
+    "RoutineScreen",
     "conversation_permission_text",
     "render_routine_details",
     "render_routine_inspection",
-    "render_routine_overview",
 ]

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -12,12 +14,12 @@ from textual.app import ComposeResult
 from textual.binding import ActiveBinding, Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import Button, Footer, OptionList, Static, Tab, Tabs, TextArea
+from textual.widgets import Footer, Input, OptionList, Static, Tab, Tabs, TextArea
 
 from daita import AlwaysAllow, ApprovalDecision, ApprovalRequest, SecretApproval
 
-from ..commands import NEXT_STEPS
 from ..models import MIN_APPROVAL_ROWS, TranscriptBlock
+from ..sanitization import safe_display
 from ..widgets.approval import KEYS_AFTER_SECONDS, ApprovalPanel
 from ..widgets.command_center import (
     CommandCenterNavigate,
@@ -30,13 +32,21 @@ from ..widgets.composer import (
     ComposerCompletionAccepted,
     ComposerCompletionDismissed,
     ComposerCompletionMoved,
+    ComposerSubmitted,
 )
-from ..widgets.status import ActivityBar, JobLines, NoticeBar, StatusBar
+from ..widgets.status import JobLines, NoticeBar, StatusBar
 from ..widgets.transcript import TranscriptView
 from .help import HelpScreen
 
 if TYPE_CHECKING:
     from ..app import DaitaApp
+
+# Dimmed by the terminal, so the rules stay quiet in every colour scheme.
+_RULE = Text("─" * 400, style="dim", no_wrap=True, overflow="crop")
+_TYPE_HINTS = Text.assemble(
+    "/", (" commands  ", "dim"), "@", (" sources  ", "dim"), no_wrap=True
+)
+_MENU_HINTS = Text.assemble("↑↓", (" choose  ", "dim"), no_wrap=True)
 
 # Four-row Daita "D", one row per line of the empty-chat welcome text.
 _WELCOME_LOGO = (
@@ -132,57 +142,101 @@ class ChatScreen(Screen[None]):
                 with Vertical(id="conversation-pane"):
                     with Vertical(id="welcome-region"):
                         yield Static(welcome_text(), id="welcome", markup=False)
+                        yield Static("", id="home", markup=False)
                     yield TranscriptView()
                     yield ApprovalPanel()
                     # Last, so an open card keeps its buttons in a short window.
                     yield JobLines()
                 yield CommandSections()
             with Vertical(id="chat-bottom"):
-                with Horizontal(id="next-steps"):
-                    yield Static("Next", id="next-steps-label", markup=False)
-                    for command, label in NEXT_STEPS:
-                        yield Button(
-                            label,
-                            id=f"next-{command.removeprefix('/')}",
-                            compact=True,
-                            tooltip=command,
-                        )
-                yield ActivityBar()
                 yield NoticeBar()
-                yield Composer()
+                yield Static("", id="queued", markup=False)
                 yield CompletionPopup(id="completions")
-            yield Footer(show_command_palette=False, compact=True)
+                yield Static(_RULE, classes="chat-rule")
+                with Horizontal(id="prompt"):
+                    yield Static("›", id="prompt-mark", markup=False)
+                    yield Composer()
+                yield Static(_RULE, classes="chat-rule")
+                with Horizontal(id="hint-row"):
+                    yield Static(_TYPE_HINTS, id="type-hints")
+                    yield Static(_MENU_HINTS, id="menu-hints")
+                    yield Footer(show_command_palette=False, compact=True)
 
     @property
     def active_bindings(self) -> dict[str, ActiveBinding]:
         # Retain every shortcut while showing only the current task's hints.
         # F2 is bound only while a routine's or job's card waits.
         bindings = super().active_bindings
+        composer = self.query_one(Composer)
+        # While a run works, the message box's keys stop it or line up the next.
+        running = composer.running and composer.has_focus
+        menu = composer.completion_active and composer.has_focus
         leading = (
-            ("y", "n", "escape")
+            ("y", "n", "e", "escape")
             if "y" in bindings
             else (
-                ("f2", "enter", "ctrl+o", "f6", "f1")
-                if self.section == "chat"
+                ("tab", "enter", "escape")
+                if menu
                 else (
-                    ("f2", "enter", "d", "escape", "f1")
-                    if self.section == "work"
-                    else ("f2", "enter", "escape", "f1")
+                    ("f2", "escape", "enter", "ctrl+o", "f1")
+                    if running
+                    else (
+                        ("f2", "enter", "ctrl+o", "f6", "f1")
+                        if self.section == "chat"
+                        else (
+                            ("f2", "enter", "d", "escape", "f1")
+                            if self.section == "work"
+                            else ("f2", "enter", "a", "slash", "escape", "f1")
+                        )
+                    )
                 )
             )
         )
+        labels = (
+            {"enter": "Run", "escape": "Close"}
+            if menu
+            else (
+                {"escape": "Stop", "enter": "Send next"}
+                if running
+                else {"enter": "Open"} if self._searching_artifacts() else {}
+            )
+        )
         return {
-            key: value._replace(binding=replace(value.binding, show=key in leading))
+            key: value._replace(
+                binding=replace(
+                    value.binding,
+                    show=key in leading,
+                    description=labels.get(key, value.binding.description),
+                )
+            )
             for key in (*leading, *bindings)
             if (value := bindings.get(key)) is not None
         }
 
+    def _searching_artifacts(self) -> bool:
+        return self.focused is not None and self.focused.id == "artifact-search"
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "artifact-search":
+            return
+        self.refresh_bindings()
+        # Each letter asks again; the app keeps only the answer to the latest.
+        self.run_worker(self.daita_app.refresh_artifacts(), name="artifact-search")
+
     def on_mount(self) -> None:
-        self.query_one("#next-steps").display = False
+        composer = self.query_one(Composer)
+        self.watch(composer, "completion_active", self._menu_changed)
+        # The prompt mark and the typing hints follow where the keys go.
+        self.watch(composer, "has_focus", self._typing_changed)
+        self.query_one("#queued").display = False
         self.query_one(CompletionPopup).display = False
         self.query_one(TranscriptView).display = False
         self._show_section("chat")
         self._apply_layout()
+
+    def _menu_changed(self, showing: bool) -> None:
+        self.set_class(showing, "-menu")
+        self.refresh_bindings()
 
     def on_resize(self) -> None:
         if self.is_mounted:
@@ -193,6 +247,7 @@ class ChatScreen(Screen[None]):
     def on_screen_resume(self) -> None:
         # Resume follows mount, on first show and after every dialog closes.
         self.daita_app.chat_resumed.set()
+        self.daita_app.send_queued()
         self.query_one(ApprovalPanel).fit_window()  # resized behind a dialog
         self.query_one(JobLines).fit_window()
         self._offer_card()
@@ -232,7 +287,8 @@ class ChatScreen(Screen[None]):
         if not is_chat:
             sections.current = f"section-{section}"
             self.dismiss_completions()
-        self.query_one(Composer).display = is_chat
+        for widget in self.query("#prompt, #composer, .chat-rule"):
+            widget.display = is_chat
         if is_chat:
             self._offer_card()
         if is_chat and self.composer().text:
@@ -301,16 +357,29 @@ class ChatScreen(Screen[None]):
         ):
             panel.review()
 
-    def show_next_steps(self, visible: bool) -> None:
-        self.query_one("#next-steps").display = visible
+    def show_queued(self, queued: Sequence[str]) -> None:
+        """List the messages that wait for the working run to finish."""
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id or ""
-        if not button_id.startswith("next-"):
-            return
-        event.stop()
+        waiting = self.query_one("#queued", Static)
+        waiting.display = bool(queued)
+        waiting.update(
+            Text(
+                "\n".join(
+                    "next › " + safe_display(text, fallback="message", maximum=240)
+                    for text in queued
+                ),
+                style="dim",
+            )
+        )
+
+    def show_next_steps(self, visible: bool) -> None:
+        self.query_one(TranscriptView).show_actions(visible)
+
+    def action_answer_action(self, command: str) -> None:
+        """Run one of the commands offered under the latest answer."""
+
         self.run_worker(
-            self.daita_app._handle_command("/" + button_id.removeprefix("next-")),
+            self.daita_app._handle_command(command),
             name="next-step",
             group="foreground-interaction",
             exclusive=True,
@@ -368,7 +437,7 @@ class ChatScreen(Screen[None]):
         ):
             return
         popup = self.query_one(CompletionPopup)
-        popup.update_matches(matches)
+        popup.update_matches(matches, prefix)
         composer.completion_active = bool(matches)
 
     def on_composer_completion_moved(self, event: ComposerCompletionMoved) -> None:
@@ -378,8 +447,12 @@ class ChatScreen(Screen[None]):
     def on_composer_completion_accepted(
         self, event: ComposerCompletionAccepted
     ) -> None:
-        self._accept_completion(self.query_one(CompletionPopup).selected_insertion())
+        insertion = self.query_one(CompletionPopup).selected_insertion()
+        self._accept_completion(insertion)
         event.stop()
+        # A row that needs nothing more runs; one that takes more waits for it.
+        if event.run and insertion and not insertion.endswith(" "):
+            self.daita_app.on_composer_submitted(ComposerSubmitted(insertion))
 
     def on_composer_completion_dismissed(
         self, event: ComposerCompletionDismissed
@@ -397,6 +470,16 @@ class ChatScreen(Screen[None]):
         self.query_one("#welcome", Static).update(
             welcome_text(model=model, sources=sources, catalog_empty=catalog_empty)
         )
+
+    def _typing_changed(self, typing: bool) -> None:
+        self.set_class(typing, "-typing")
+
+    def set_home(self, text: Text) -> None:
+        """Show the agent's standing work under the greeting of an empty chat."""
+
+        home = self.query_one("#home", Static)
+        home.update(text)
+        home.display = bool(text)
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id != "completion-list":
@@ -527,22 +610,18 @@ class ChatScreen(Screen[None]):
         self._show_conversation(not transcript.is_empty)
 
     def set_activity(self, stage: str, *, restart: bool = False) -> None:
-        activity = self.query_one(ActivityBar)
-        if restart or not activity.display:
-            activity.start(stage)
-        else:
-            activity.update_stage(stage)
+        self.query_one(TranscriptView).set_activity(stage, restart=restart)
 
     def clear_activity(self) -> None:
-        self.query_one(ActivityBar).stop()
+        self.query_one(TranscriptView).clear_activity()
 
     def step_started(self, call_id: str, label: str) -> None:
-        self.query_one(ActivityBar).step_started(call_id, label)
+        self.query_one(TranscriptView).step_started(call_id, label)
 
     def step_finished(
         self, call_id: str, *, success: bool, duration_ms: object = None
     ) -> None:
-        self.query_one(ActivityBar).step_finished(
+        self.query_one(TranscriptView).step_finished(
             call_id, success=success, duration_ms=duration_ms
         )
 
@@ -552,6 +631,10 @@ class ChatScreen(Screen[None]):
     ) -> ApprovalDecision | AlwaysAllow | SecretApproval | None:
         if request.requester is not None:
             return await self._request_background_approval(request)
+        # Typing is live during a run: the card waits for a pause, so a key meant
+        # for the message never answers it.
+        while time.monotonic() - self._typed_at < KEYS_AFTER_SECONDS:
+            await asyncio.sleep(KEYS_AFTER_SECONDS)
         self._show_section("chat")
         self._show_conversation(True)
         tabs = self.query_one(Tabs)
@@ -598,16 +681,8 @@ class ChatScreen(Screen[None]):
             return
         if submitting:
             self.dismiss_completions()
-        composer = self.query_one(Composer)
-        was_disabled = composer.disabled
-        composer.set_submitting(submitting)
-        if (
-            not submitting
-            and was_disabled
-            and self.section == "chat"
-            and not self.query_one(ApprovalPanel).has_focus_within
-        ):
-            self.action_focus_conversation()
+        self.query_one(Composer).set_submitting(submitting)
+        self.refresh_bindings()
         if not submitting:
             self._offer_card()
 

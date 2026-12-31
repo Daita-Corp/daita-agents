@@ -99,11 +99,12 @@ The terminal chat shows one line for each unfinished job it started, such as "Lo
 regional files · 1 of 3 done", and says when the job needs you. The line goes away
 when the job's result appears in the chat.
 
-Use `/jobs` in the terminal app to list jobs, see one job's checklist,
-sub-runs, question and result, answer it or cancel it. The work board shows
-running jobs with their progress ("3 of 7 done") and whether one needs your
-approval, waiting and failed jobs under *Needs you*, and finished jobs under
-*Done*. From the shell:
+The Work tab of the terminal app (`/work`) shows running jobs with their
+progress ("3 of 7 done") and whether one needs your approval, waiting and
+failed jobs under *Needs you*, and jobs finished in the last 7 days under
+*Done*. Enter on a job opens it: its result, checklist, sub-runs and question.
+There, Enter answers the question and `c` cancels the job. From the shell,
+which also lists older jobs:
 
 ```bash
 daita jobs list atlas
