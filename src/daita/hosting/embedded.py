@@ -268,7 +268,8 @@ from ..routines.check_reads import (
 )
 from ..routines.checks import RoutineChecker
 from ..routines.models import (
-    MAX_ROUTINE_LIST_PAGE_SIZE,
+    FINISHED_ROUTINE_STATES,
+    LIVE_ROUTINE_STATES,
     RoutineControlAction,
     RoutineIntent,
     RoutineOccurrence,
@@ -3427,13 +3428,10 @@ class EmbeddedAgent:
             await self._require_conversation_caller(
                 inspection.delivery.conversation_id, principal_id
             )
-        acknowledged = await self._distribution_owner.acknowledge(
+        return await self._distribution_owner.acknowledge(
             delivery_id.strip(),
             acknowledged_at=self._clock(),
         )
-        if acknowledged is not None:
-            self._routine_supervisor.wake()
-        return acknowledged
 
     async def work_board(
         self,
@@ -3454,7 +3452,13 @@ class EmbeddedAgent:
         now = self._clock()
         live_jobs = await self._job_owner.list(states=LIVE_JOB_STATES)
         finished_jobs = await self._job_owner.list(states=TERMINAL_JOB_STATES)
-        routines = await self._routine_owner.list(limit=MAX_ROUTINE_LIST_PAGE_SIZE)
+        live_routines = await self._routine_owner.list(
+            states=LIVE_ROUTINE_STATES, limit=None
+        )
+        # Recently finished routines give their last results a title.
+        finished_routines = await self._routine_owner.list(
+            states=FINISHED_ROUTINE_STATES
+        )
         active = await self._routine_owner.list_active_occurrences(limit=100)
         deliveries = await self._distribution_owner.list()
         results = await self._routine_owner.load_occurrences(
@@ -3469,7 +3473,7 @@ class EmbeddedAgent:
         return project_work_board(
             jobs=(*live_jobs, *finished_jobs),
             runs_awaiting_approval=self._admission_coordinator.runs_awaiting_approval,
-            routines=routines,
+            routines=(*live_routines, *finished_routines),
             active_occurrences=active,
             result_occurrences=results,
             deliveries=deliveries,
@@ -3914,7 +3918,7 @@ class EmbeddedAgent:
         self,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = 50,
+        limit: int | None = 50,
     ) -> tuple[ScheduledRoutineSummary, ...]:
         self._require_open()
         return await self._routine_owner.list(states=states, limit=limit)

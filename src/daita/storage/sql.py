@@ -564,14 +564,12 @@ class SQLStateStore:
         agent_id: str,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = MAX_ROUTINE_LIST_PAGE_SIZE,
+        limit: int | None = MAX_ROUTINE_LIST_PAGE_SIZE,
     ) -> tuple[ScheduledRoutine, ...]:
-        if (
-            not isinstance(limit, int)
-            or isinstance(limit, bool)
-            or not 1 <= limit <= MAX_ROUTINE_LIST_PAGE_SIZE
+        if limit is not None and (
+            not isinstance(limit, int) or isinstance(limit, bool) or limit < 1
         ):
-            raise ValueError("routine list limit is outside its bound")
+            raise ValueError("routine list limit must be positive or None")
         states = frozenset(states)
         if any(not isinstance(item, RoutineState) for item in states):
             raise TypeError("routine states must contain RoutineState values")
@@ -580,6 +578,17 @@ class SQLStateStore:
             with _connect_read_only(self._database) as connection:
                 return _routine_store.list_routines(
                     connection, agent_id, states=states, limit=limit
+                )
+
+        return await settled_thread(read)
+
+    async def list_runnable_routines(
+        self, agent_id: str, *, due_by: datetime
+    ) -> tuple[ScheduledRoutine, ...]:
+        def read() -> tuple[ScheduledRoutine, ...]:
+            with _connect_read_only(self._database) as connection:
+                return _routine_store.list_runnable_routines(
+                    connection, agent_id, due_by=due_by
                 )
 
         return await settled_thread(read)

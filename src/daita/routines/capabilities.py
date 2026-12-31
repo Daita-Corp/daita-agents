@@ -27,6 +27,7 @@ from ..grants import WRITE_OPERATIONS, TableWriteGrant, actions_projection
 from ..llm.models import ModelSensitivity, ToolCall
 from ..loop.models import USER_ORIGINS, RunInput
 from .models import (
+    LIVE_ROUTINE_STATES,
     MAX_ROUTINE_LIST_PAGE_SIZE,
     MAX_ROUTINE_TITLE_CHARACTERS,
     RoutineControlAction,
@@ -51,6 +52,8 @@ ROUTINE_DOMAIN_OWNER_ID = "routines"
 ROUTINE_LIST_CAPABILITY_ID = "routines.list"
 ROUTINE_LIST_EXECUTOR_ID = "routines.list.executor"
 ROUTINE_LIST_TOOL_NAME = "routine_list"
+# shortcut: this many of the longest titles fit one tool result; page past it.
+_MAX_LISTED_ROUTINES = 150
 ROUTINE_INSPECT_CAPABILITY_ID = "routines.inspect"
 ROUTINE_INSPECT_EXECUTOR_ID = "routines.inspect.executor"
 ROUTINE_INSPECT_TOOL_NAME = "routine_inspect"
@@ -111,14 +114,20 @@ class RoutineListExecutor(_RoutineExecutor):
         assert isinstance(raw_states, tuple)
         summaries = await self._owner.list(
             states=frozenset(RoutineState(item) for item in raw_states),
-            limit=MAX_ROUTINE_LIST_PAGE_SIZE,
+            limit=None,
         )
+        # Finished routines fill a page; unfinished ones, listed first, all show.
+        unfinished = sum(item.state in LIVE_ROUTINE_STATES for item in summaries)
+        shown = summaries[
+            : min(max(MAX_ROUTINE_LIST_PAGE_SIZE, unfinished), _MAX_LISTED_ROUTINES)
+        ]
         return _output(
             "routine.list",
             request,
             {
-                "routines": tuple(_summary_payload(item) for item in summaries),
-                "count": len(summaries),
+                "routines": tuple(_summary_payload(item) for item in shown),
+                "count": len(shown),
+                "omitted": len(summaries) - len(shown),
             },
         )
 
@@ -387,7 +396,7 @@ def routine_capability_declarations(
             "additionalProperties": False,
         },
         output_kind="routine.list",
-        output_schema=_object_output_schema(("routines", "count")),
+        output_schema=_object_output_schema(("routines", "count", "omitted")),
         executor_id=ROUTINE_LIST_EXECUTOR_ID,
         access_mode=AccessMode.NONE,
     )

@@ -31,7 +31,6 @@ from ..loop.models import (
 )
 from ..loop.transcripts import ConversationPredecessor
 from ..routines.models import (
-    MAX_SCHEDULED_ROUTINES_PER_AGENT,
     RoutineOccurrenceDisposition,
     routine_subrun_conversation_range,
 )
@@ -554,7 +553,7 @@ def clear_conversations(connection: SQLConnection, agent_id: str) -> int:
     protected_run_ids.update(
         str(row[0])
         for occurrence in _routine_store.list_active_occurrences(
-            connection, agent_id, limit=MAX_SCHEDULED_ROUTINES_PER_AGENT
+            connection, agent_id, limit=None
         )
         for row in connection.execute(
             "SELECT id FROM runs WHERE agent_id = ? AND conversation_id >= ? "

@@ -45,6 +45,7 @@ from ..storage.sqlite_records import RelationalWriteScope
 from .models import (
     DEFAULT_CHECK_SECONDS,
     EVENT_OPERATORS,
+    FINISHED_ROUTINE_STATES,
     MAX_ROUTINE_HISTORY_PAGE_SIZE,
     MAX_ROUTINE_IDENTITY_ITEMS,
     MAX_ROUTINE_LIST_PAGE_SIZE,
@@ -163,7 +164,7 @@ class RoutineStore(Protocol):
         agent_id: str,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = MAX_ROUTINE_LIST_PAGE_SIZE,
+        limit: int | None = MAX_ROUTINE_LIST_PAGE_SIZE,
     ) -> tuple[ScheduledRoutine, ...]: ...
 
     async def list_routine_occurrences(
@@ -296,7 +297,11 @@ class RoutineSupervisorStore(Protocol):
     ) -> tuple[RoutineOccurrence, Delivery | None] | None: ...
 
     async def list_scheduled_routines(
-        self, agent_id: str, *, states: frozenset[RoutineState] = ..., limit: int = ...
+        self, agent_id: str, *, limit: int | None = ...
+    ) -> tuple[ScheduledRoutine, ...]: ...
+
+    async def list_runnable_routines(
+        self, agent_id: str, *, due_by: datetime
     ) -> tuple[ScheduledRoutine, ...]: ...
 
     async def load_routine_occurrence(
@@ -733,7 +738,7 @@ class RoutineOwner:
         self,
         *,
         states: frozenset[RoutineState] = frozenset(),
-        limit: int = MAX_ROUTINE_LIST_PAGE_SIZE,
+        limit: int | None = MAX_ROUTINE_LIST_PAGE_SIZE,
     ) -> tuple[ScheduledRoutineSummary, ...]:
         records = await self._store.list_scheduled_routines(
             self.agent_id,
@@ -842,11 +847,10 @@ class RoutineOwner:
             RoutineState.NEEDS_ATTENTION,
         }:
             raise RoutineError("routine_not_paused", "This routine cannot be resumed.")
-        if action is RoutineControlAction.DISABLE and current.state in {
-            RoutineState.DISABLED,
-            RoutineState.COMPLETED,
-            RoutineState.EXPIRED,
-        }:
+        if (
+            action is RoutineControlAction.DISABLE
+            and current.state in FINISHED_ROUTINE_STATES
+        ):
             raise RoutineError("routine_terminal", "This routine is already terminal.")
         try:
             updated = await self._store.transition_scheduled_routine(

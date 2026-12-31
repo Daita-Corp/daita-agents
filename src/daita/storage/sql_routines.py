@@ -41,12 +41,11 @@ from ..loop.models import LoopExitKind, RunOrigin, Transcript
 from ..routines.models import (
     ACTIVE_OCCURRENCE_DISPOSITIONS,
     CHECK_FAILURE_LIMIT,
-    MAX_ACTIVE_ROUTINES_PER_AGENT,
+    LIVE_ROUTINE_STATES,
     MAX_CHECK_BACKOFF,
     MAX_ROUTINE_ATTEMPTS,
     MAX_ROUTINE_CONSECUTIVE_FAILURES,
     MAX_ROUTINE_RECENT_SKIPS,
-    MAX_SCHEDULED_ROUTINES_PER_AGENT,
     ROUTINE_CLAIM_LEASE_SECONDS,
     ROUTINE_INBOX_SENSITIVITY,
     ROUTINE_OUTCOME,
@@ -76,7 +75,7 @@ from ..routines.schedule import (
 from ..run_modes import ROUTINE_FAILURE_LIMIT
 from . import sql_events as _events
 from .sql_connection import SQLConnection
-from .sql_deliveries import reserve_delivery_slot
+from .sql_deliveries import make_delivery_room
 from .sqlite_codecs import (
     decode_delivery,
     decode_loop_exit,
@@ -109,8 +108,7 @@ _RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5))
 
 
 def _insert_delivery(connection: SQLConnection, delivery: Delivery) -> None:
-    if not reserve_delivery_slot(connection, delivery.agent_id):
-        raise ValueError("delivery_retention_limit_exceeded")
+    make_delivery_room(connection, delivery.agent_id)
     connection.execute(
         """INSERT INTO deliveries(
                agent_id, delivery_id, conversation_id, subject_kind, subject_id,
@@ -402,23 +400,6 @@ def admit_routine(
     ).fetchone()
     if row is not None:
         raise ValueError("routine_identity_already_exists")
-    count = connection.execute(
-        "SELECT COUNT(*) FROM scheduled_routines WHERE agent_id = ?",
-        (normalized.agent_id,),
-    ).fetchone()
-    assert count is not None
-    if int(count[0]) >= MAX_SCHEDULED_ROUTINES_PER_AGENT:
-        raise ValueError("routine_retention_limit_exceeded")
-    active_count = connection.execute(
-        "SELECT COUNT(*) FROM scheduled_routines WHERE agent_id = ? AND state = ?",
-        (normalized.agent_id, RoutineState.ACTIVE.value),
-    ).fetchone()
-    assert active_count is not None
-    if (
-        normalized.state is RoutineState.ACTIVE
-        and int(active_count[0]) >= MAX_ACTIVE_ROUTINES_PER_AGENT
-    ):
-        raise ValueError("routine_active_limit_exceeded")
     connection.execute(
         """INSERT INTO scheduled_routines(
                agent_id, routine_id, conversation_id, state,
@@ -482,27 +463,59 @@ def list_routines(
     agent_id: str,
     *,
     states: frozenset[RoutineState],
-    limit: int,
+    limit: int | None,
 ) -> tuple[ScheduledRoutine, ...]:
-    rows = tuple(
-        connection.execute(
-            "SELECT routine_id, data FROM scheduled_routines WHERE agent_id = ?",
-            (agent_id,),
-        )
-    )
-    if len(rows) > MAX_SCHEDULED_ROUTINES_PER_AGENT:
-        raise RuntimeError("stored routine count exceeds its fixed bound")
-    decoded = tuple(
+    """Unfinished routines first, then newest change first; None lists them all."""
+
+    wanted = sorted(item.value for item in states or RoutineState)
+    rows = connection.execute(
+        "SELECT routine_id, data FROM scheduled_routines "
+        f"WHERE agent_id = ? AND state IN ({', '.join('?' for _ in wanted)})",
+        (agent_id, *wanted),
+    ).fetchall()
+    decoded = (
         decode_scheduled_routine(data, agent_id=agent_id, routine_id=routine_id)
         for routine_id, data in rows
     )
-    selected = tuple(item for item in decoded if not states or item.state in states)
     return tuple(
         sorted(
-            selected,
-            key=lambda item: (item.updated_at, item.routine_id),
+            decoded,
+            key=lambda item: (
+                item.state in LIVE_ROUTINE_STATES,
+                item.updated_at,
+                item.routine_id,
+            ),
             reverse=True,
         )[:limit]
+    )
+
+
+def list_runnable_routines(
+    connection: SQLConnection, agent_id: str, *, due_by: datetime
+) -> tuple[ScheduledRoutine, ...]:
+    """Active routines due by ``due_by``, and any routine with an unsettled run."""
+
+    unsettled = sorted(item.value for item in ACTIVE_OCCURRENCE_DISPOSITIONS)
+    rows = connection.execute(
+        """SELECT routine_id, data FROM scheduled_routines
+           WHERE agent_id = ? AND (
+               (state = ? AND next_due_at_us <= ?)
+               OR routine_id IN (
+                   SELECT routine_id FROM routine_occurrences
+                   WHERE agent_id = ? AND state IN ("""
+        + ", ".join("?" for _ in unsettled)
+        + ")))",
+        (
+            agent_id,
+            RoutineState.ACTIVE.value,
+            _datetime_us(due_by),
+            agent_id,
+            *unsettled,
+        ),
+    ).fetchall()
+    return tuple(
+        decode_scheduled_routine(data, agent_id=agent_id, routine_id=routine_id)
+        for routine_id, data in rows
     )
 
 
@@ -531,15 +544,15 @@ def list_active_occurrences(
     connection: SQLConnection,
     agent_id: str,
     *,
-    limit: int,
+    limit: int | None,
 ) -> tuple[RoutineOccurrence, ...]:
     states = sorted(item.value for item in ACTIVE_OCCURRENCE_DISPOSITIONS)
     rows = tuple(
         connection.execute(
             "SELECT occurrence_id, data FROM routine_occurrences "
             f"WHERE agent_id = ? AND state IN ({', '.join('?' for _ in states)}) "
-            "ORDER BY occurrence_id DESC LIMIT ?",
-            (agent_id, *states, limit),
+            "ORDER BY occurrence_id DESC" + ("" if limit is None else " LIMIT ?"),
+            (agent_id, *states, *(() if limit is None else (limit,))),
         )
     )
     return tuple(

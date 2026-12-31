@@ -745,7 +745,7 @@ class PresentationController:
         )
 
     async def list_routines(self) -> tuple[ScheduledRoutineSummary, ...]:
-        return await self.require_agent().list_routines(limit=50)
+        return await self.require_agent().list_routines(limit=None)
 
     async def inspect_routine(
         self, routine_id: str
