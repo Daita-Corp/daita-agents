@@ -178,11 +178,11 @@ async def test_routine_setup_context_follows_working_set_and_actual_usage(tmp_pa
         assert result.usage.total_tokens == 22417
         requests = scenario.provider.requests
         ceiling = LoopLimits().max_total_tokens
-        assert [ceiling - r.max_total_tokens for r in requests] == [
-            0,
-            3724,
-            8304,
-            15235,
+        assert [r.max_total_tokens for r in requests] == [
+            ceiling,
+            ceiling - 3724,
+            ceiling - 8304,
+            ceiling - 15235,
         ]
         texts = [
             "".join(b.text for b in r.messages[0].content if isinstance(b, TextBlock))
