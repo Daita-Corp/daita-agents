@@ -51,6 +51,29 @@ beside it in `agent.json`; an agent named `demo` whose id does not match is
 never reused, reset or deleted. `--reset` deletes the recorded agent and the
 data, then builds both again.
 
+## Outside agents' commands
+
+`daita tables`, `describe` and `query` are for programs in other harnesses, which run
+them many times, so a command must add little to the query's own time. `cli.py` hands
+them to `outside.py` before the rest of the package loads; `outside.py` uses the
+standard library until it has to start the host. The package root loads its public
+names on first use for the same reason.
+
+The host serves them on `run/tool.sock` (`host/outside.py`). One server listens on both
+sockets, and a connection gets the full API only when it arrived on `host.sock`. The
+host keeps one conversation per agent and folder in memory: commands from one folder
+run in order, others at once. A program that goes away cancels its command, and an
+agent with a command in progress is not closed or reopened.
+
+`EmbeddedAgent.outside_read` starts one unattended run with `StandInModel`. It gathers
+no context, memory or history, so none of that can hold a command back; the request
+carries the source's classification and the results', and the stand-in refuses to go on
+above internal sensitivity. Several statements or tables become several calls in one
+step, each with its own result. Names replace source and table IDs as they do for a
+model. A description also carries the current semantic annotations on that table
+(`with_meanings`), which Daita's own model gets from its context; those above internal
+sensitivity, out of date or in conflict are only counted.
+
 ## Host status
 
 The TUI and the CLI are clients of the Daita host. The TUI status bar shows the

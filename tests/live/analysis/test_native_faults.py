@@ -1154,7 +1154,7 @@ _CLI_SCRIPTED_MODEL = """
 import sys
 from unittest.mock import patch
 
-from daita import cli
+from daita import cli_commands as cli
 from daita.llm.models import FinishReason, ModelResponse, ToolCall
 from tests.support.toolbox_model import ToolboxAwareMockModelProvider
 

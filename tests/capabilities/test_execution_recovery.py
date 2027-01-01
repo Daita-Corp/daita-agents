@@ -271,11 +271,12 @@ async def test_limits_appear_once_in_description_and_once_in_guidance():
 
 def test_rendered_and_enforced_target_bounds_read_one_lane_policy():
     lanes = {mode: call_target_lane(mode) for mode in RunMode}
-    # Attended and one-shot runs share the foreground lane; machine runs,
+    # Attended, one-shot and outside runs share the foreground lane; machine runs,
     # routines included, share the job lane.
     assert lanes == {
         RunMode.CHAT: CallTargetLane.FOREGROUND,
         RunMode.ONE_SHOT: CallTargetLane.FOREGROUND,
+        RunMode.OUTSIDE: CallTargetLane.FOREGROUND,
         RunMode.JOB: CallTargetLane.JOB,
         RunMode.ROUTINE: CallTargetLane.JOB,
     }

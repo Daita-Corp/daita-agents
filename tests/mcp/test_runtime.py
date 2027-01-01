@@ -18,7 +18,7 @@ from daita import (
     MCPAuthentication,
     MCPBindingState,
     MCPToolSelection,
-    cli,
+    cli_commands as cli,
 )
 from daita._json import FrozenJsonObject, canonical_json
 from daita.adapters.mcp import (

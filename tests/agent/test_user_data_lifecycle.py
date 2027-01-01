@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import daita.hosting.configuration as configuration
-from daita import Agent, AgentConfig, SQLiteSource, cli
+from daita import Agent, AgentConfig, SQLiteSource, cli_commands as cli
 from daita.agent import AgentHomeError, HostActiveError
 from daita.llm.models import (
     FinishReason,

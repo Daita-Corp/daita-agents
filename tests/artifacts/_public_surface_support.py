@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 
 import daita.artifacts.delivery as delivery_module
-from daita import Agent, ArtifactDeliveryReceipt, cli
+from daita import Agent, ArtifactDeliveryReceipt, cli_commands as cli
 from daita.artifacts.models import (
     ArtifactAuthorship,
     ArtifactProvenance,

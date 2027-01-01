@@ -135,6 +135,7 @@ See [relational writes](docs/RELATIONAL_WRITES.md),
 | Background jobs that plan and delegate     | [Background jobs](docs/DURABLE_JOBS.md)                         |
 | Learning, business meaning, and procedures | [Learning and semantics](docs/LEARNING_AND_SEMANTICS.md)        |
 | Model setup and subscriptions              | [Model sources](docs/SUBSCRIPTION_MODEL_SOURCES.md)             |
+| Claude Code, Codex and other agents        | [Use Daita from another agent](docs/OTHER_AGENTS.md)            |
 | Python API walkthroughs                    | [Offline examples](examples/README.md)                          |
 | Architecture and development               | [Repository guide](AGENTS.md) · [Contributing](CONTRIBUTING.md) |
 | Private vulnerability reporting            | [Security policy](SECURITY.md)                                  |

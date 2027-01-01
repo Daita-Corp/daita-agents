@@ -625,6 +625,14 @@ class _ToolOutcomeUnknown(RuntimeError):
     pass
 
 
+def _execution_mode(run: RunInput, session: RunSession | None) -> RunMode:
+    """The mode whose limits this run's tool calls take."""
+
+    if session is not None and session.options.outside:
+        return RunMode.OUTSIDE
+    return run.mode
+
+
 def call_target_lane(mode: RunMode) -> CallTargetLane:
     """Return the per-call target lane a run mode is held to.
 
@@ -634,7 +642,7 @@ def call_target_lane(mode: RunMode) -> CallTargetLane:
     machine ceiling, which the run-mode table sets for both.
     """
 
-    if mode in (RunMode.CHAT, RunMode.ONE_SHOT):
+    if mode in (RunMode.CHAT, RunMode.ONE_SHOT, RunMode.OUTSIDE):
         return CallTargetLane.FOREGROUND
     return CallTargetLane.JOB
 
@@ -2539,7 +2547,7 @@ class CapabilityRuntime:
                 caller_principal_id=run.caller_principal_id,
                 caller_principal_verified=run.caller_principal_verified,
                 execution_scope=run.execution_scope,
-                run_mode=run.mode,
+                run_mode=_execution_mode(run, session),
                 arguments=arguments,
                 conversation_id=run.conversation_id or run.id,
                 source_scope=run.resolved_source_scope,
@@ -2720,7 +2728,7 @@ class CapabilityRuntime:
             caller_principal_id=run.caller_principal_id,
             caller_principal_verified=run.caller_principal_verified,
             execution_scope=run.execution_scope,
-            run_mode=run.mode,
+            run_mode=_execution_mode(run, session),
             arguments=arguments,
             conversation_id=run.conversation_id or run.id,
             source_scope=run.resolved_source_scope,

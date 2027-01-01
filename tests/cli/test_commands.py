@@ -30,7 +30,7 @@ from daita import (
     SkillSummary,
     SourceTypeRegistry,
     SQLiteSource,
-    cli,
+    cli_commands as cli,
 )
 from daita._json import FrozenJsonObject
 from daita.distribution import (
@@ -1220,6 +1220,9 @@ def test_cli_3_run_still_installs_no_approval_handler():
 def test_cli_parser_keeps_direct_knowledge_and_confirmed_lifecycle_commands():
     commands = _subcommands(cli.build_parser())
     assert set(commands) == {
+        "describe",
+        "query",
+        "tables",
         "artifacts",
         "create",
         "demo",
@@ -2311,7 +2314,7 @@ def test_a_host_command_accepts_the_home_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from daita import LocalFileAccess, LocalWorkspace
-    from daita.cli import _host_workspace
+    from daita.cli_commands import _host_workspace
     from daita.llm import ModelSensitivity
 
     monkeypatch.setenv("HOME", str(tmp_path))

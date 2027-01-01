@@ -1,15 +1,7 @@
 """Export canonical catalog records, protocols, and service APIs."""
 
-from .capabilities import (
-    CATALOG_DESCRIBE_CAPABILITY_ID,
-    CATALOG_DESCRIBE_EVIDENCE_KIND,
-    CATALOG_SEARCH_CAPABILITY_ID,
-    CATALOG_SEARCH_EVIDENCE_KIND,
-    CatalogDeclarations,
-    CatalogDescribeExecutor,
-    CatalogSearchExecutor,
-    catalog_declarations,
-)
+from typing import TYPE_CHECKING
+
 from .models import (
     CatalogFacet,
     CatalogLink,
@@ -56,6 +48,28 @@ from .protocols import (
     CatalogSyncConflictError,
 )
 from .service import CatalogService
+
+if TYPE_CHECKING:
+    from .capabilities import (
+        CATALOG_DESCRIBE_CAPABILITY_ID,
+        CATALOG_DESCRIBE_EVIDENCE_KIND,
+        CATALOG_SEARCH_CAPABILITY_ID,
+        CATALOG_SEARCH_EVIDENCE_KIND,
+        CatalogDeclarations,
+        CatalogDescribeExecutor,
+        CatalogSearchExecutor,
+        catalog_declarations,
+    )
+
+
+def __getattr__(name: str) -> object:
+    # The tools need daita.capabilities, which itself needs the records above.
+    if name in __all__:
+        from . import capabilities
+
+        return getattr(capabilities, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "CatalogFacet",

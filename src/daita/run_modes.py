@@ -6,7 +6,7 @@ chooses or changes it. ``MODE_POLICIES`` is the one table of per-mode limits.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 
@@ -21,6 +21,9 @@ class RunMode(str, Enum):
     JOB = "job"
     # A schedule started it; nobody is there.
     ROUTINE = "routine"
+    # The tool calls of an outside agent's command. Never worked out from an
+    # origin: such a run is stored as one-shot, and its session names this mode.
+    OUTSIDE = "outside"
 
 
 class RunOrigin(str, Enum):
@@ -248,6 +251,13 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
         scratch=_SCRATCH_BACKGROUND,
     ),
 }
+
+# An outside agent waits on its own terms, so its reads get longer than a chat's.
+MODE_POLICIES[RunMode.OUTSIDE] = replace(
+    MODE_POLICIES[RunMode.ONE_SHOT],
+    query_statement_seconds=60.0,
+    query_call_seconds=120.0,
+)
 
 # Work across runs. A job fails after this many runs, or this many times the
 # per-run token limit in total; raising its limits grants the same again.

@@ -202,6 +202,7 @@ from ..llm.models import (
     ModelSensitivity,
     ToolCall,
     ToolResultBlock,
+    with_scope_names,
 )
 from ..llm.profiles import reviewed_model_profile
 from ..llm.protocols import ManagedModelProvider, ModelProvider
@@ -445,6 +446,16 @@ from .sources import (
     _resolve_source_selector,
     _source_edit_read_scope,
 )
+from .stand_in import (
+    OUTSIDE_SENSITIVITY,
+    OUTSIDE_TOOLS,
+    STAND_IN_PROFILE,
+    StandInContext,
+    StandInModel,
+    outside_calls,
+    outside_source,
+    with_meanings,
+)
 
 SourceBackends = Mapping[SourceOperation, Mapping[str, Any]]
 
@@ -531,9 +542,7 @@ LINK_CHECK_MAX_BYTES = 16 * 1_024 * 1_024
 LINK_CHECK_TIMEOUT_SECONDS = 10.0
 _LOGGER = logging.getLogger("daita.hosting")
 _T = TypeVar("_T")
-_ModelBuilder = Callable[
-    [ModelProvider | None, ModelProfile | None, ModelRoute | None], SessionModel
-]
+_ModelBuilder = Callable[..., SessionModel]
 
 
 def _utc_now() -> datetime:
@@ -686,8 +695,9 @@ class EmbeddedAgent:
         store: StateStore,
         distribution_owner: DistributionOwner,
         models: SessionModels,
-        # Builds a saved model to switch to; None when a change needs a reopen.
-        build_model: _ModelBuilder | None,
+        # Builds a saved model to switch to, and an outside command's stand-in.
+        build_model: _ModelBuilder,
+        model_is_saved: bool,
         transcripts: StateStore,
         capabilities: CapabilityRegistry,
         catalog_service: CatalogService,
@@ -734,6 +744,8 @@ class EmbeddedAgent:
         self._session_folders = session_folders
         self._models = models
         self._build_model = build_model
+        # Only a saved model can change while the agent is open.
+        self._model_is_saved = model_is_saved
         self._limits = limits
         self._model_call_policy = model_call_policy
         self._secret_provider = secret_provider
@@ -2184,8 +2196,10 @@ class EmbeddedAgent:
             model: ModelProvider | None,
             profile: ModelProfile | None,
             route: ModelRoute | None,
+            context: ContextBuilder | None = None,
         ) -> SessionModel:
-            """Everything a run takes from its model, for one model."""
+            """Everything a run takes from its model, for one model; ``context``
+            replaces the agent's context and uses the agent's own tools."""
 
             admitted = _admit_host_model(
                 model,
@@ -2197,8 +2211,8 @@ class EmbeddedAgent:
             )
             if admitted is None:
                 return SessionModel(profile=profile)
-            model_context = context_builder
-            model_tools = tools
+            model_context = context or context_builder
+            model_tools = tools if context is None else capability_runtime
             if model_context is None:
                 assert profile is not None
                 if not profile.supports_tools:
@@ -2650,7 +2664,8 @@ class EmbeddedAgent:
             store=store,
             distribution_owner=distribution_owner,
             models=models,
-            build_model=build_model if model_is_saved else None,
+            build_model=build_model,
+            model_is_saved=model_is_saved,
             transcripts=transcripts,
             capabilities=capabilities,
             catalog_service=catalog_service,
@@ -3008,7 +3023,7 @@ class EmbeddedAgent:
                 # Built before the commit: what fails here changes nothing.
                 switched = (
                     None
-                    if self._build_model is None
+                    if not self._model_is_saved
                     else self._build_model(
                         create_model_route_provider(
                             route, secret_provider=self._secret_provider
@@ -3137,6 +3152,94 @@ class EmbeddedAgent:
                 unattended=unattended,
             )
 
+    async def outside_read(
+        self,
+        tool: str,
+        arguments: Mapping[str, object],
+        *,
+        requester: str,
+        conversation_id: str | None = None,
+    ) -> tuple[str, tuple[ToolResultBlock, ...]]:
+        """Run one reading command of an outside agent; no model is called."""
+
+        if tool not in OUTSIDE_TOOLS:
+            raise ValueError(f"an outside agent cannot use {tool}")
+        self._require_open()
+        sources = tuple(
+            source
+            for source in await self._store.list_sources(self.identity.id)
+            if source.active
+        )
+        if not sources:
+            raise ValueError("No data source is attached to this agent.")
+        # A source an outside agent may not see must not hide the others.
+        scope = tuple(
+            source.id
+            for source in sources
+            if source.presentation_sensitivity.routing_rank
+            <= OUTSIDE_SENSITIVITY.routing_rank
+        )
+        calls: tuple[Mapping[str, object], ...] = (arguments,)
+        if tool != "catalog_search":
+            source = outside_source(str(arguments["source"]), sources)
+            # A description also names links to tables in other sources.
+            scope = (source.id,) if tool == "data_query" else tuple({source.id, *scope})
+            calls = outside_calls(
+                tool,
+                {**arguments, "source": source.display_name},
+                self._source_types.get(source.adapter_id),
+                limit=self._limits.max_tool_calls_per_response,
+            )
+        model = StandInModel(tool, calls)
+        async with (
+            self._session_folders.hold(None),
+            self._models.hold(
+                self._build_model(
+                    model, STAND_IN_PROFILE, None, StandInContext(self._data_view)
+                )
+            ),
+        ):
+            result = None
+            if scope:
+                result = await self._run(
+                    f"Command from an outside agent in {requester}",
+                    conversation_id=conversation_id,
+                    source_scope_ids=scope,
+                    unattended=True,
+                    outside=True,
+                )
+        if result is None or model.withheld:
+            raise PermissionError(
+                "Daita withheld this: it includes data marked confidential or "
+                "restricted, which is not sent to an outside agent."
+            )
+        if result.kind is not LoopExitKind.COMPLETED:
+            raise RuntimeError(f"The command did not finish: {result.reason}.")
+        # Named as a model sees it: sources and tables by name, never by ID.
+        names = await run_scope_names(
+            self._data_view,
+            self.identity.id,
+            EffectiveSourceScope(frozenset(scope), frozenset()),
+        )
+        blocks = tuple(
+            block
+            for _call, block in await self.tool_evidence(result.run_id)
+            if block is not None
+        )
+        if tool == "catalog_describe":
+            # Notes advise: a failing catalog costs them, not the description.
+            try:
+                views = await self._semantic_views()
+            except CatalogStoreError:
+                views = None
+            blocks = tuple(
+                with_meanings(block, views, frozenset(scope)) for block in blocks
+            )
+        return result.conversation_id, tuple(
+            replace(block, output=with_scope_names(block.output, names))
+            for block in blocks
+        )
+
     async def _run(
         self,
         message: str,
@@ -3149,6 +3252,7 @@ class EmbeddedAgent:
         evidence: RunSessionEvidence | None = None,
         caller_principal_id: str | None = None,
         unattended: bool = False,
+        outside: bool = False,
     ) -> LoopExit:
         if not isinstance(message, str) or not message.strip():
             raise ValueError("message must be a non-empty string")
@@ -3227,11 +3331,15 @@ class EmbeddedAgent:
                 await self._require_conversation_caller(
                     resolved_conversation, principal_id
                 )
-            prior_messages = _project_completed_history(
-                conversation,
-                older_history_exists=older_history_exists,
-                capabilities=self._capabilities,
-                mcp_tool_contract=self._read_mcp_tool_contract,
+            prior_messages = (
+                ()  # nothing reads them
+                if outside
+                else _project_completed_history(
+                    conversation,
+                    older_history_exists=older_history_exists,
+                    capabilities=self._capabilities,
+                    mcp_tool_contract=self._read_mcp_tool_contract,
+                )
             )
             run_input = RunInput(
                 id=resolved_run_id,
@@ -3290,6 +3398,7 @@ class EmbeddedAgent:
             options = RunSessionOptions(
                 files_only=files_only,
                 explicit_learning=explicit_learning,
+                outside=outside,
             )
             session = RunSession(
                 run=run_input,

@@ -28,6 +28,11 @@ class HostPaths:
         return self.run_dir / "host.sock"
 
     @property
+    def outside_socket(self) -> Path:
+        """Where outside agents' commands arrive; no longer than ``socket``."""
+        return self.run_dir / "tool.sock"
+
+    @property
     def lock(self) -> Path:
         return self.run_dir / "host.lock"
 

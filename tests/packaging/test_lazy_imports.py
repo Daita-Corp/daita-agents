@@ -114,6 +114,7 @@ def loaded(libraries=server_libraries):
 client_libraries = {"anyio", "httpx", *server_libraries}
 import daita
 import daita.cli
+import daita.cli_commands
 import daita.host.client
 import daita.host.notify
 import daita.host.service

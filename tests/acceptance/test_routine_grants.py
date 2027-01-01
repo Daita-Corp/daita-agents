@@ -22,7 +22,7 @@ from daita import (
 from daita._json import FrozenJsonObject
 from daita.capabilities import EffectOutcome
 from daita.capability_runtime import CapabilityRuntime
-from daita.cli import _effect_receipt_mapping
+from daita.cli_commands import _effect_receipt_mapping
 from daita.llm.models import ToolCall, ToolResultBlock
 from daita.routines.models import TableWriteGrant
 from daita.tui.screens.routines import render_routine_details

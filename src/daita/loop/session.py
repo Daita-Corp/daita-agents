@@ -337,6 +337,8 @@ class RunSessionOptions:
 
     files_only: bool = False
     explicit_learning: bool = False
+    # An outside agent's command: its tool calls take that mode's limits.
+    outside: bool = False
     execution_preference: ExecutionPreference = ExecutionPreference.AUTO
     # The routine or job title an approval card names; None for foreground runs.
     requester: str | None = None
@@ -347,8 +349,9 @@ class RunSessionOptions:
     background: BackgroundWork | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.files_only, bool) or not isinstance(
-            self.explicit_learning, bool
+        if any(
+            not isinstance(value, bool)
+            for value in (self.files_only, self.explicit_learning, self.outside)
         ):
             raise TypeError("session boolean options must be bool")
         if self.requester is not None and (
