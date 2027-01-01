@@ -17,7 +17,10 @@ from ..errors import DaitaError, ErrorRetryability
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 256 * 1024
 MAX_DOCUMENT_CHARACTERS = 200_000
+# Files a run saves. Tables handed to Python are not counted; bytes bound both.
 MAX_ARTIFACTS_PER_RUN = 8
+# The call id prefix of a read made from inside a Python cell.
+PYTHON_READ_CALL_PREFIX = "analysis-child-"
 MAX_ARTIFACT_BYTES_PER_RUN = 128 * 1024 * 1024
 MAX_ARTIFACTS_PER_AGENT = 10_000
 MAX_ARTIFACT_BYTES_PER_AGENT = 2 * 1024 * 1024 * 1024
@@ -497,6 +500,12 @@ class ArtifactRef:
         if not isinstance(self.provenance, ArtifactProvenance):
             raise TypeError("artifact provenance must be ArtifactProvenance")
         _utc(self.created_at, "artifact created_at")
+
+    @property
+    def is_python_input(self) -> bool:
+        """Whether a Python cell captured this table for itself to read."""
+
+        return self.call_id.startswith(PYTHON_READ_CALL_PREFIX)
 
 
 class ArtifactState(str, Enum):

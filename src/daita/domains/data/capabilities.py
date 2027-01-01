@@ -19,6 +19,7 @@ from ...adapters.local_documents import (
     XLSX_MAX_FILE_BYTES,
 )
 from ...adapters.local_file_query import LocalFileQueryError, QueryFile, QueryRelation
+from ...artifacts.models import MAX_ARTIFACTS_PER_RUN
 from ...artifacts.renderers import MAX_CSV_ROWS, MAX_CSV_SECONDS
 from ...capabilities import (
     SOURCE_ID_PATTERN,
@@ -189,7 +190,8 @@ def _data_query_export_note(file_outputs: tuple[str, ...]) -> str:
     # A route note, so a run that withholds exports is never told about them.
     return (
         f" output={'|'.join(file_outputs)} exports one sql in full as a file "
-        f"({MAX_CSV_ROWS:,} rows, {MAX_CSV_SECONDS:.0f}s), no rows; to save "
+        f"({MAX_CSV_ROWS:,} rows, {MAX_CSV_SECONDS:.0f}s; {MAX_ARTIFACTS_PER_RUN} "
+        "saved files a run), no rows; to save "
         "rows already shown in full, use file_write."
     )
 

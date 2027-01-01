@@ -140,6 +140,13 @@ def begin_creation(
         )
     )
     run_rows = tuple(row for row in rows if row[0] == record.ref.run_id)
+    run_saved = sum(
+        not decode_artifact_record(row[0]).ref.is_python_input
+        for row in connection.execute(
+            "SELECT data FROM artifacts WHERE agent_id = ? AND run_id = ?",
+            (record.agent_id, record.ref.run_id),
+        )
+    )
     for scope, kind, used, added, ceiling in (
         ("agent", "count", len(rows), 1, MAX_ARTIFACTS_PER_AGENT),
         (
@@ -149,7 +156,13 @@ def begin_creation(
             record.ref.byte_size,
             MAX_ARTIFACT_BYTES_PER_AGENT,
         ),
-        ("run", "count", len(run_rows), 1, MAX_ARTIFACTS_PER_RUN),
+        (
+            "run",
+            "count",
+            run_saved,
+            0 if record.ref.is_python_input else 1,
+            MAX_ARTIFACTS_PER_RUN,
+        ),
         (
             "run",
             "bytes",

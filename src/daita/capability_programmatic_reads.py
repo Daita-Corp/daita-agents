@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 
 from ._json import canonical_json
 from .artifacts.models import (
+    PYTHON_READ_CALL_PREFIX,
     ArtifactRef,
     artifact_ref_from_mapping,
     artifact_ref_to_mapping,
@@ -70,7 +71,7 @@ def programmatic_reader(
         nonlocal sequence
         sequence += 1
         child = ToolCall(
-            id=f"analysis-child-{secrets.token_hex(16)}",
+            id=f"{PYTHON_READ_CALL_PREFIX}{secrets.token_hex(16)}",
             name=name,
             arguments=arguments,
         )

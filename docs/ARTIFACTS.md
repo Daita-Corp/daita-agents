@@ -40,6 +40,9 @@ The model makes artifacts (its outputs) with ordinary tools:
 - `python_execute` saves files it makes (charts, CSV, Parquet, XLSX
   workbooks, …) with `save_output`; each format is validated before commit.
 
+A run saves at most 8 files and 128 MiB. A table that Python captures for itself
+counts toward the bytes but not toward the 8 files.
+
 A model-authored output does not claim that its rows are a complete or exact
 copy of a source; only `data_query` exports carry exact-source provenance.
 

@@ -1,6 +1,6 @@
 {
-  "surface_digest": "sha256:7ddac04f2811912568d70610399895679503ce7082f2da5e25a8136dd8f9da5b",
-  "recorded_on": "2026-12-31",
+  "surface_digest": "sha256:d7c463c32afb235fe953ff330d05fd1354f586d323d6c0083faee61726b3eb60",
+  "recorded_on": "2027-01-01",
   "billing": "subscription",
   "cases": {
     "tests/live/analysis/test_public_journeys.py::test_real_model_dependent_cells_and_error_correction": "passed",
@@ -30,10 +30,10 @@
     "tests/live/mcp/test_read_workflows.py::test_live_dependent_reads_discover_tools_and_bind_returned_account[0-2-2026-07-28-normal]": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_moves_pauses_and_resumes_a_routine_in_conversation": "passed",
     "tests/live/routines/test_contract_authoring.py::test_model_saves_example_routine_with_one_call_and_one_confirm": "passed",
-    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed",
+    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[api-answer]": "passed_on_rerun",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[each-new-row]": "passed",
     "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[new-file]": "passed",
-    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed_on_rerun",
+    "tests/live/routines/test_events.py::test_live_plain_words_become_a_trigger_that_starts_a_run[one-time-wait]": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_denied_scheduled_write_fails_without_another_route": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_research_cannot_start_an_unrequested_write": "passed",
     "tests/live/routines/test_scheduled_write.py::test_live_scheduled_routine_asks_notifies_and_writes_once_after_approval": "passed",

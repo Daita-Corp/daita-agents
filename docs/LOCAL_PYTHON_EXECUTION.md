@@ -339,6 +339,9 @@ bounded preview. There is no DuckDB file in the sandbox; to keep a
 Python-computed table, write it as a CSV or Parquet output and join it back as
 an artifact input.
 
+A run can capture 16 tables of up to 100,000 rows each. They do not count toward
+the 8 files a run may save, but the limit on a run's artifact bytes covers both.
+
 Capture accepts only the authenticated, loaded relational Arrow export. It uses
 one ordinary child call, suspends the interpreter, releases computation capacity,
 publishes through the artifact store, and validates the input through the reserved

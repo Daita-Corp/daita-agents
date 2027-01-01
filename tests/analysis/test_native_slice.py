@@ -1260,10 +1260,16 @@ async def test_python_cannot_fetch_a_url_even_from_an_allowed_host(
 
 
 @pytest.mark.parametrize("handoff", ("export_then_bind", "capture"))
-async def test_exact_arrow_export_bind_compute_and_reopen(tmp_path, handoff):
+async def test_exact_arrow_export_bind_compute_and_reopen(
+    tmp_path, handoff, monkeypatch
+):
     from hashlib import sha256
 
+    import daita.storage.sql_artifacts as sql_artifacts
     from daita.llm.models import ToolResultBlock
+
+    if handoff == "capture":  # A table handed to Python is not a saved file.
+        monkeypatch.setattr(sql_artifacts, "MAX_ARTIFACTS_PER_RUN", 0)
 
     database = tmp_path / "dataset.sqlite"
     expected = [

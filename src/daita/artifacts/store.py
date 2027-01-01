@@ -1135,7 +1135,7 @@ def validate_artifact_home(
         registry=cast(ArtifactRegistry, object()),
     )
     pending = {
-        (record.ref.run_id, record.ref.artifact_id)
+        (record.ref.run_id, record.ref.artifact_id): record.ref
         for record in records
         if record.state is not ArtifactState.READY
     }
@@ -1168,7 +1168,8 @@ def validate_artifact_home(
                     "Artifact entry is invalid.",
                     {"stage": "home_validation"},
                 )
-            if (run_entry.name, entry.name) in pending:
+            pending_ref = pending.get((run_entry.name, entry.name))
+            if pending_ref is not None:
                 # Interrupted deletion can leave either fixed file absent. Still
                 # enforce shape and quotas before startup removes the directory.
                 with os.scandir(entry.path) as children:
@@ -1190,7 +1191,7 @@ def validate_artifact_home(
                     if child.name == "payload"
                 )
                 count += 1
-                run_count += 1
+                run_count += not pending_ref.is_python_input
                 byte_total += size
                 run_bytes += size
                 continue
@@ -1204,7 +1205,7 @@ def validate_artifact_home(
                 )
             stored[ref.artifact_id] = ref
             count += 1
-            run_count += 1
+            run_count += not ref.is_python_input
             byte_total += ref.byte_size
             run_bytes += ref.byte_size
         _check_quota("run", "count", MAX_ARTIFACTS_PER_RUN, run_count)
