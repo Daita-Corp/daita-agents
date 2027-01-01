@@ -1,4 +1,4 @@
-"""Revision 5: routine skip history, longer model call limits and saved models."""
+"""Revision 5: routine skip history, higher limits and saved models."""
 
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ from daita.llm.models import ModelCallPolicy
 from daita.security import SecretReference
 from daita.storage.home_migrations.revision_0005 import (
     _NEW_CALL_POLICY,
+    _NEW_RUN_LIMITS,
     _OLD_CALL_POLICY,
+    _OLD_RUN_LIMITS,
     _raised_call_policy,
+    _raised_run_limits,
 )
 from daita.storage.sqlite_codecs.routines import decode_scheduled_routine
 from tests.support.paths import REPO_ROOT
@@ -82,6 +85,18 @@ def test_only_limits_still_at_the_old_default_move(
 ) -> None:
     assert _raised_call_policy(_OLD_CALL_POLICY | changed) == (
         _NEW_CALL_POLICY | expected
+    )
+
+
+@pytest.mark.parametrize(
+    "changed", [{}, {"max_total_tokens": 50_000}, {"max_steps": 99}]
+)
+def test_only_run_limits_still_at_the_old_default_move(
+    changed: dict[str, object],
+) -> None:
+    cost = {"max_estimated_cost_usd": "1.50"}
+    assert _raised_run_limits(_OLD_RUN_LIMITS | cost | changed) == (
+        _NEW_RUN_LIMITS | cost | changed
     )
 
 

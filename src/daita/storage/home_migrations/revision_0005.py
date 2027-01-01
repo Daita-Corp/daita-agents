@@ -1,4 +1,4 @@
-"""Add routine skips, grants and events, conversation permissions, saved models and longer limits."""
+"""Add routine skips, grants and events, conversation permissions, saved models and higher limits."""
 
 from __future__ import annotations
 
@@ -28,6 +28,16 @@ _NEW_CALL_POLICY = {
     "first_progress_timeout_seconds": 180.0,
     "progress_idle_timeout_seconds": 180.0,
     "read_timeout_seconds": 180.0,
+}
+_OLD_RUN_LIMITS = {
+    "max_steps": 24,
+    "max_total_tokens": 200_000,
+    "max_wall_time_seconds": 300.0,
+}
+_NEW_RUN_LIMITS = {
+    "max_steps": 50,
+    "max_total_tokens": 1_000_000,
+    "max_wall_time_seconds": 900.0,
 }
 # Each field may not exceed these, which are settled before it.
 _CALL_POLICY_CEILINGS = {
@@ -64,6 +74,16 @@ def _raised_call_policy(stored: dict[str, float]) -> dict[str, float]:
     return policy
 
 
+def _raised_run_limits(stored: dict[str, object]) -> dict[str, object]:
+    """Move each run limit still at its old default; a changed one stays."""
+
+    return stored | {
+        name: new
+        for name, new in _NEW_RUN_LIMITS.items()
+        if stored[name] == _OLD_RUN_LIMITS[name]
+    }
+
+
 def _first_connections(value: dict[str, object]) -> list[object]:
     """Save the route's logins as connections, one per provider."""
 
@@ -93,7 +113,13 @@ def _upgrade_model_configuration(path: Path) -> None:
         type(policy.get(name)) not in (int, float) for name in _OLD_CALL_POLICY
     ):
         raise ValueError("Historical model call policy is invalid")
+    limits = value.get("limits")
+    if not isinstance(limits, dict) or any(
+        type(limits.get(name)) not in (int, float) for name in _OLD_RUN_LIMITS
+    ):
+        raise ValueError("Historical run limits are invalid")
     value["model_call_policy"] = _raised_call_policy(policy)
+    value["limits"] = _raised_run_limits(limits)
     value["connections"] = _first_connections(value)
     # The coordinator applies this to a private staged copy and publishes it.
     path.write_bytes(
@@ -151,6 +177,8 @@ REVISION_5 = HomeMigration(
         "Each effect receipt gains what it acted on, unknown for earlier ones. "
         "Each saved model call limit still at its old default moves to the new one; a changed "
         "limit is kept and caps the raised limits that must not exceed it. "
+        "Each saved run limit (steps, tokens, time) still at its old default moves to the new "
+        "one; a changed limit is kept. "
         "The model configuration gains a list of saved connections, one per provider, that "
         "starts with the models of the saved route."
     ),

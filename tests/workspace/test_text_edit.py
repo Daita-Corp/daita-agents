@@ -47,6 +47,7 @@ from daita.llm.models import (
 )
 from daita.loop.models import (
     InstructionAuthority,
+    LoopLimits,
     RunInput,
     RunOrigin,
     RunStartEnvelope,
@@ -188,7 +189,7 @@ async def test_offline_text_edit_report_captures_complete_workflow(
     assert report["requests"] and report["physical_attempts"]
     assert report["result"] is not None
     assert report["evaluation_profile"] == profile
-    assert report["limits"]["max_tokens"] == 200000
+    assert report["limits"]["max_tokens"] == LoopLimits().max_total_tokens
 
 
 def _call(call_id: str, name: str, arguments: Mapping[str, object]) -> ModelResponse:

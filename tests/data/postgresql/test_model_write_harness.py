@@ -20,7 +20,7 @@ from daita.llm.models import (
     ModelStreamCompleted,
     TextBlock,
 )
-from daita.loop.models import LoopExitKind
+from daita.loop.models import LoopExitKind, LoopLimits
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
 from tests.support.native_writes import create_fixture, response
 from tests.support.postgresql_live_harness import (
@@ -106,12 +106,6 @@ def test_model_write_config_preserves_router_budgets_and_lazy_secret_reference(
     monkeypatch.delenv("DAITA_POSTGRES_LIVE_OPENAI_API_KEY", raising=False)
     config = live_config("openai:gpt-5.6-terra")
     assert config.limits == LIMITS
-    assert (
-        LIMITS.max_steps,
-        LIMITS.max_total_tokens,
-        LIMITS.max_wall_time_seconds,
-        LIMITS.max_estimated_cost_usd,
-    ) == (24, 200000, 300, Decimal("0.15"))
     route = config.model_route
     assert route is not None
     assert route.retry_policy.max_attempts_per_candidate == 2
@@ -144,14 +138,8 @@ def test_user_flow_profile_is_explicit_bounded_and_keeps_strict_defaults(monkeyp
     assert evaluation_profile() == "strict"
     monkeypatch.setenv(PROFILE_ENV, "user_flow")
     assert evaluation_profile() == "user_flow"
-    assert (
-        USER_FLOW_LIMITS.max_steps,
-        USER_FLOW_LIMITS.max_total_tokens,
-        USER_FLOW_LIMITS.max_wall_time_seconds,
-        USER_FLOW_LIMITS.max_estimated_cost_usd,
-    ) == (24, 200000, 300, Decimal("0.50"))
-    assert LIMITS.max_total_tokens == 200000
-    assert LIMITS.max_estimated_cost_usd == Decimal("0.15")
+    assert USER_FLOW_LIMITS == LoopLimits(max_estimated_cost_usd=Decimal("0.50"))
+    assert LIMITS == LoopLimits(max_estimated_cost_usd=Decimal("0.15"))
     monkeypatch.setenv(PROFILE_ENV, "unbounded")
     with pytest.raises(ValueError, match="strict or user_flow"):
         evaluation_profile()

@@ -284,7 +284,7 @@ from ..routines.owner import (
     save_reason,
 )
 from ..routines.supervisor import RoutineSupervisor, routine_execution_scope
-from ..run_modes import MODE_POLICIES
+from ..run_modes import JOB_RUN_TOKEN_LIMIT, MODE_POLICIES
 from ..scope import (
     EffectiveSourceScope,
     resolve_effective_source_scope,
@@ -1788,12 +1788,13 @@ class EmbeddedAgent:
             else None
         )
         distribution_owner = DistributionOwner(agent_id=identity.id, store=store)
+        job_run_tokens = min(limits.max_total_tokens, JOB_RUN_TOKEN_LIMIT)
         job_owner = JobOwner(
             agent_id=identity.id,
             store=store,
             clock=clock,
             id_factory=id_factory,
-            per_run_max_tokens=limits.max_total_tokens,
+            per_run_max_tokens=job_run_tokens,
         )
         job_lifecycle = job_capability_declarations(job_owner)
         job_run_lifecycle, delegate_executor = job_run_capability_declarations(
@@ -2468,7 +2469,7 @@ class EmbeddedAgent:
                 conversation_id=conversation_id, limit=limit, newest_first=True
             ),
             models=models,
-            per_run_max_tokens=limits.max_total_tokens,
+            per_run_max_tokens=job_run_tokens,
             per_run_max_cost_usd=limits.max_estimated_cost_usd,
             clock=clock,
             id_factory=id_factory,

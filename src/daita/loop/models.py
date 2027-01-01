@@ -467,9 +467,11 @@ def build_run_note(
 class LoopLimits:
     """Outer safety limits; normal tool recovery uses ordinary loop steps."""
 
-    max_steps: int = 24
-    max_total_tokens: int = 200_000
-    max_wall_time_seconds: float = 300.0
+    max_steps: int = 50
+    # Across all of a run's requests, each of which resends the conversation; not
+    # the model's context window.
+    max_total_tokens: int = 1_000_000
+    max_wall_time_seconds: float = 900.0
     max_estimated_cost_usd: Decimal | None = None
     max_tool_calls_per_response: int = 16
     max_tool_calls_per_run: int = 64

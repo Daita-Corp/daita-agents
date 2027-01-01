@@ -84,8 +84,9 @@ rows and bytes returned are the same as in a chat. The job's runs and
 sub-runs share one scratchpad: a table one saves with `save_as` the others
 read with `source="scratchpad"`. A save holds up to 100,000 rows or 64 MiB,
 the scratchpad 1 GiB, and it is deleted when the job ends. A job stops as failed after 20
-runs or ten times the per-run token limit in total, whichever comes first;
-once its tokens are spent, a new sub-run is refused.
+runs or ten times its per-run token limit in total, whichever comes first. The
+per-run limit is the agent's, up to 200,000 tokens, so 2,000,000 in total by
+default. Once a job's tokens are spent, a new sub-run is refused.
 Answer it to raise both limits by the same amount and let it continue. At most
 two sub-runs per agent run at once
 (`AgentConfig(host_capacity=HostCapacityLimits(job_parallelism=...))`, up to

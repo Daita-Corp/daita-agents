@@ -85,8 +85,9 @@ class ModePolicy:
     """Code-owned approval rules and limits for one mode.
 
     Every mode runs with the agent's own step, token and cost limits per run
-    (``LoopLimits``); the fields here are what differs by mode. Waiting for an
-    execution slot never uses a run's time, in any mode.
+    (``LoopLimits``), except that a job's run stops at ``JOB_RUN_TOKEN_LIMIT``
+    tokens; the fields here are what differs by mode. Waiting for an execution
+    slot never uses a run's time, in any mode.
     """
 
     approval: ApprovalRule
@@ -249,8 +250,11 @@ MODE_POLICIES: dict[RunMode, ModePolicy] = {
     ),
 }
 
-# Work across runs. A job fails after this many runs, or this many times the
-# per-run token limit in total; raising its limits grants the same again.
+# Work across runs. A job's run takes the agent's token limit up to this one: a
+# new run continues the job, and a run cut off by a crash is charged its limit.
+JOB_RUN_TOKEN_LIMIT = 200_000
+# A job fails after this many runs, or this many times its per-run token limit
+# in total; raising its limits grants the same again.
 JOB_RUN_LIMIT = 20
 JOB_TOKEN_LIMIT_RUNS = 10
 # A routine goes to Needs you after this many consecutive failed occurrences,
@@ -311,6 +315,7 @@ __all__ = [
     "APPROVAL_UNAVAILABLE",
     "IDLE_TIMEOUT",
     "JOB_RUN_LIMIT",
+    "JOB_RUN_TOKEN_LIMIT",
     "JOB_TOKEN_LIMIT_RUNS",
     "LEARN_FROM_ANSWER",
     "MAX_QUERY_STATEMENT_SECONDS",
