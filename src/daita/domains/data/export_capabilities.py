@@ -66,6 +66,7 @@ from ...artifacts.result_snapshot import (
 )
 from ...artifacts.store import AgentHomeArtifactStore
 from ...capabilities import (
+    SCRATCHPAD_SOURCE_ID,
     AccessMode,
     ArtifactPolicy,
     CallProvenance,
@@ -1687,7 +1688,9 @@ class ArtifactCapabilityDomain:
         for evidence in validated:
             for lineage in relational_lineage(evidence.data):
                 source_id = lineage.get("source_id")
-                if not isinstance(source_id, str):
+                # The scratchpad is no registered source. Binding the input reruns
+                # the call's own checks, which cover the tables behind it.
+                if not isinstance(source_id, str) or source_id == SCRATCHPAD_SOURCE_ID:
                     continue
                 current = await self._catalog.source_read_access(
                     run.agent_id, (source_id,)

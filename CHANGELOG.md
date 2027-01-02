@@ -284,6 +284,9 @@ upgraded home; it says the home is newer and leaves it unchanged.
   model to pass the page to `python_execute`, but that always failed and closed the
   Python session. Code in a cell still cannot fetch a URL itself, so every new host
   keeps its approval card.
+- **Python can use a query result from your working tables.** Passing one to
+  `python_execute` as an input closed the Python session and lost everything loaded in
+  it. Access to the source tables behind it is still checked.
 - **Two info commands in a row no longer close the terminal chat.** `/memory` followed
   by `/status` could end the app with a duplicate ID error.
 - **The approval card keeps its answer keys on screen.** In a short window the details
