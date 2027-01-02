@@ -453,6 +453,7 @@ from .stand_in import (
     StandInContext,
     StandInModel,
     outside_calls,
+    outside_conversation,
     outside_source,
     with_meanings,
 )
@@ -3158,8 +3159,7 @@ class EmbeddedAgent:
         arguments: Mapping[str, object],
         *,
         requester: str,
-        conversation_id: str | None = None,
-    ) -> tuple[str, tuple[ToolResultBlock, ...]]:
+    ) -> tuple[ToolResultBlock, ...]:
         """Run one reading command of an outside agent; no model is called."""
 
         if tool not in OUTSIDE_TOOLS:
@@ -3181,13 +3181,27 @@ class EmbeddedAgent:
         )
         calls: tuple[Mapping[str, object], ...] = (arguments,)
         if tool != "catalog_search":
-            source = outside_source(str(arguments["source"]), sources)
-            # A description also names links to tables in other sources.
-            scope = (source.id,) if tool == "data_query" else tuple({source.id, *scope})
+            name = str(arguments["source"])
+            dialect: str | None = "duckdb"
+            if name.strip().casefold() != SCRATCHPAD_NAME:
+                source = outside_source(name, sources)
+                source_type = self._source_types.get(source.adapter_id)
+                described = None if source_type is None else source_type.dialect
+                dialect = None if described is None else described.sqlglot_name
+                name = source.display_name
+                # Only a plain read needs no other source: a description links to
+                # their tables, and a save may replace a table made from them.
+                alone = tool == "data_query" and "save_as" not in arguments
+                scope = (source.id,) if alone else tuple({source.id, *scope})
+            elif tool == "catalog_describe":
+                raise ValueError(
+                    "The scratchpad has no catalog. To list its tables, query "
+                    f"{SCRATCHPAD_NAME} with SELECT * FROM scratch_tables."
+                )
             calls = outside_calls(
                 tool,
-                {**arguments, "source": source.display_name},
-                self._source_types.get(source.adapter_id),
+                {**arguments, "source": name},
+                dialect,
                 limit=self._limits.max_tool_calls_per_response,
             )
         model = StandInModel(tool, calls)
@@ -3203,7 +3217,7 @@ class EmbeddedAgent:
             if scope:
                 result = await self._run(
                     f"Command from an outside agent in {requester}",
-                    conversation_id=conversation_id,
+                    conversation_id=outside_conversation(requester),
                     source_scope_ids=scope,
                     unattended=True,
                     outside=True,
@@ -3235,7 +3249,7 @@ class EmbeddedAgent:
             blocks = tuple(
                 with_meanings(block, views, frozenset(scope)) for block in blocks
             )
-        return result.conversation_id, tuple(
+        return tuple(
             replace(block, output=with_scope_names(block.output, names))
             for block in blocks
         )
@@ -3323,7 +3337,8 @@ class EmbeddedAgent:
                 self.identity.id,
                 resolved_conversation,
             )
-            if supplied_conversation and not conversation_exists:
+            # An outside agent's conversation starts under the ID that names it.
+            if supplied_conversation and not conversation_exists and not outside:
                 raise ValueError("unknown conversation for this agent")
             if not supplied_conversation and conversation_exists:
                 raise ValueError("generated conversation id already exists")
@@ -4155,7 +4170,7 @@ class EmbeddedAgent:
             )
 
     async def clear_conversations(self) -> int:
-        """Delete transcripts, not approved knowledge."""
+        """Delete transcripts and their working tables, not approved knowledge."""
 
         if self._hosted:
             raise ValueError(
@@ -4172,7 +4187,10 @@ class EmbeddedAgent:
         )
         async with lease:
             self._require_open()
-            return await self._store.clear_conversations(self.identity.id)
+            cleared = await self._store.clear_conversations(self.identity.id)
+            if self._scratchpad is not None:
+                await self._scratchpad.clear_conversations()
+            return cleared
 
     async def list_artifacts(
         self,

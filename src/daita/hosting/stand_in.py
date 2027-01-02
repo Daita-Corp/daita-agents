@@ -8,13 +8,16 @@ tool calls the command named.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
+from hashlib import sha256
 from typing import TYPE_CHECKING, cast
 
 from ..catalog.models import ResourceKind, catalog_resource_id
 from ..context import RequestSensitivityUnavailable
+from ..domains.data.scratchpad import TABLE_NAME_PATTERN
 from ..llm.errors import ModelProviderError, ProviderErrorCode
 from ..llm.models import (
     CanonicalMessage,
@@ -35,9 +38,9 @@ if TYPE_CHECKING:
     from ..loop.models import RunInput
     from ..semantics import SemanticAnnotationView
     from ..sources.models import SourceRegistration
-    from ..sources.registry import SourceType
 
-# What an outside agent may ask for. Each only reads.
+# What an outside agent may ask for. Each only reads the sources; data_query may
+# also keep a result in the scratchpad of the agent's own conversation.
 OUTSIDE_TOOLS = frozenset({"catalog_search", "catalog_describe", "data_query"})
 # The results go to another model, so they get the limit a model has by default.
 OUTSIDE_SENSITIVITY = ModelSensitivity.INTERNAL
@@ -159,10 +162,19 @@ def outside_source(
         raise ValueError(f"No source is named {name!r}. Sources: {known}.") from None
 
 
+def outside_conversation(requester: str) -> str:
+    """The one conversation of a requester.
+
+    Named after it, so its saved tables are found again after a restart.
+    """
+
+    return "outside-" + sha256(requester.encode("utf-8")).hexdigest()[:32]
+
+
 def outside_calls(
     tool: str,
     arguments: Mapping[str, object],
-    source_type: SourceType | None,
+    dialect: str | None,
     *,
     limit: int,
 ) -> tuple[Mapping[str, object], ...]:
@@ -173,15 +185,22 @@ def outside_calls(
         names = cast(Sequence[str], arguments["names"])
         calls = tuple({**rest, "name": name} for name in names)
     else:
-        dialect = None if source_type is None else source_type.dialect
         if dialect is None:
             raise ValueError("This source does not answer SQL.")
-        statements = split_statements(str(arguments["sql"]), dialect.sqlglot_name)
+        statements = split_statements(str(arguments["sql"]), dialect)
         calls = tuple({**arguments, "sql": sql} for sql in statements)
     if not calls:
         raise ValueError("The command holds no SQL statement.")
     if len(calls) > 1 and arguments.get("output") == "csv":
         raise ValueError("A CSV file holds the result of one statement.")
+    if "save_as" in arguments:
+        if len(calls) > 1:
+            raise ValueError("A saved table holds the result of one statement.")
+        if re.fullmatch(TABLE_NAME_PATTERN, str(arguments["save_as"])) is None:
+            raise ValueError(
+                "A saved table's name is up to 32 lowercase letters, digits and "
+                "underscores, and starts with a letter."
+            )
     if len(calls) > limit:
         raise ValueError(f"One command takes at most {limit} statements or tables.")
     return calls
@@ -276,6 +295,7 @@ __all__ = [
     "StandInContext",
     "StandInModel",
     "outside_calls",
+    "outside_conversation",
     "outside_source",
     "split_statements",
     "with_meanings",

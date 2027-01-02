@@ -514,22 +514,20 @@ class Agent:
         arguments: Mapping[str, object],
         *,
         requester: str,
-        conversation_id: str | None = None,
-    ) -> tuple[str, tuple[ToolResultBlock, ...]]:
+    ) -> tuple[ToolResultBlock, ...]:
         """Run ``catalog_search``, ``catalog_describe`` or ``data_query`` for an
         outside agent, which does its own thinking; no model is called.
 
         It is an ordinary one-shot run, so the usual checks and records apply, and
         data above internal sensitivity is withheld. ``names`` describes several
         tables and ``sql`` may hold several statements; each gets its own result.
-        ``requester`` names who asked, for the history. Returns the conversation
-        ID and the results in order."""
+        ``requester`` names who asked; each has one conversation, and the tables
+        it keeps with ``save_as`` belong to that. Returns the results in order."""
 
         return await self._embedded.outside_read(
             tool,
             arguments,
             requester=requester,
-            conversation_id=conversation_id,
         )
 
     async def learn(

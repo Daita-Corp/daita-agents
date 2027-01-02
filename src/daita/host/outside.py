@@ -3,7 +3,7 @@
 An outside agent is any program the person runs that works with data through
 ``daita tables``, ``daita describe`` and ``daita query``. This socket has those
 three commands and nothing else, so a sandbox that allows only this socket gives
-a program no way to approve, connect or change anything.
+a program no way to approve, connect or change anything but its own saved tables.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -41,16 +40,11 @@ _LOGGER = logging.getLogger("daita.host")
 _COMMANDS: Mapping[str, tuple[str, dict[str, object]]] = {
     "tables": ("catalog_search", {"query": str}),
     "describe": ("catalog_describe", {"source": str, "names": tuple[str, ...]}),
-    "query": ("data_query", {"source": str, "sql": str, "csv": bool}),
+    "query": (
+        "data_query",
+        {"source": str, "sql": str, "csv": bool, "save_as": str | None},
+    ),
 }
-
-
-@dataclass(slots=True)
-class _Folder:
-    """One folder's conversation; its commands run one at a time, in order."""
-
-    conversation_id: str | None = None
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class OutsideCommands:
@@ -62,8 +56,9 @@ class OutsideCommands:
         self._root = root
         self._registry = registry
         self._stopping = stopping
-        # Kept until the host stops: one small entry per folder that was used.
-        self._folders: dict[tuple[str, str], _Folder] = {}
+        # A folder is one conversation, so its commands run one at a time, in
+        # order. Kept until the host stops: one small entry per folder used.
+        self._folders: dict[tuple[str, str], asyncio.Lock] = {}
 
     async def run(self, command: str, body: dict[str, object]) -> dict[str, object]:
         if self._stopping():
@@ -73,19 +68,14 @@ class OutsideCommands:
             raise ValueError("cwd must be an absolute path")
         name = await self._agent_name(cast("str | None", body.pop("agent")))
         csv = bool(body.pop("csv", False))
-        arguments = {**body, "output": "csv"} if csv else body
-        folder = self._folders.setdefault((name, cwd), _Folder())
-        async with folder.lock:
+        arguments = {key: value for key, value in body.items() if value is not None}
+        if csv:
+            arguments["output"] = "csv"
+        async with self._folders.setdefault((name, cwd), asyncio.Lock()):
             agent = await self._registry.get(name)
             with self._registry.using(name):
-                known = folder.conversation_id
-                if known is not None and not await agent.conversation_exists(known):
-                    known = None  # the person cleared it
-                folder.conversation_id, blocks = await agent.outside_read(
-                    _COMMANDS[command][0],
-                    arguments,
-                    requester=cwd,
-                    conversation_id=known,
+                blocks = await agent.outside_read(
+                    _COMMANDS[command][0], arguments, requester=cwd
                 )
                 answer: dict[str, object] = {
                     "agent": name,
@@ -143,7 +133,7 @@ def _endpoint(
     commands: OutsideCommands, command: str, own: dict[str, object]
 ) -> Callable[[Request], Awaitable[Response]]:
     hints: dict[str, object] = {"cwd": str, "agent": str | None, **own}
-    defaults: dict[str, object] = {"agent": None, "csv": False}
+    defaults: dict[str, object] = {"agent": None, "csv": False, "save_as": None}
 
     async def handle(request: Request) -> Response:
         if request.headers.get(VERSION_HEADER) != __version__:

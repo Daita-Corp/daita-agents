@@ -418,6 +418,13 @@ class Scratchpad:
             self._locks.pop(key, None)
         return True
 
+    async def clear_conversations(self) -> None:
+        """Remove every conversation's area that no run is using."""
+
+        for key, _, _ in await asyncio.to_thread(self._inventory):
+            if key.startswith("chat-"):
+                await self._remove(key, only_unused=True)
+
     async def sweep(self) -> None:
         """Finish interrupted removals, drop idle conversations, keep the total cap."""
 

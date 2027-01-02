@@ -68,10 +68,19 @@ def add_commands(commands: Any) -> None:
         "query",
         help="run read-only SQL from standard input",
         description="Run read-only SQL from standard input. Several statements "
-        "separated by semicolons each get their own result of at most 100 rows.",
+        "separated by semicolons each get their own result of at most 100 rows. "
+        "SOURCE scratchpad holds the tables this folder saved with --save, for "
+        "joining them in DuckDB SQL; SELECT * FROM scratch_tables lists them.",
     )
     query.add_argument("source", metavar="SOURCE")
-    query.add_argument(
+    keep = query.add_mutually_exclusive_group()
+    keep.add_argument(
+        "--save",
+        metavar="TABLE",
+        help="keep every row of one statement as a scratchpad table, replacing one "
+        "of the same name",
+    )
+    keep.add_argument(
         "--csv",
         metavar="FILE",
         help="save every row of one statement to FILE, replacing it if it exists",
@@ -137,7 +146,12 @@ def _request_body(args: argparse.Namespace) -> dict[str, object] | None:
     if not sql.strip():
         print("daita: send the SQL on standard input", file=sys.stderr)
         return None
-    return {**body, "source": args.source, "sql": sql, "csv": args.csv is not None}
+    body = {**body, "source": args.source, "sql": sql}
+    if args.csv is not None:
+        body["csv"] = True
+    if args.save is not None:
+        body["save_as"] = args.save
+    return body
 
 
 class _HostConnection(http.client.HTTPConnection):
@@ -383,14 +397,31 @@ def _print_meanings(data: Mapping[str, Any]) -> None:
 
 
 def _print_rows(data: Mapping[str, Any]) -> None:
+    saved = data.get("saved")
+    if saved:
+        columns = ", ".join(
+            f"{_line(column['name'])} {_line(column['type'])}"
+            for column in saved["columns"]
+        )
+        print(
+            f"Saved {saved['rows']} rows as {_line(saved['table'])} in this folder's "
+            f"scratchpad: {columns}"
+        )
     columns = data["columns"]
     print("\t".join(map(_line, columns)))
     for row in data["rows"]:
         print("\t".join(_line(row[column]) for column in columns))
     count = f"{data['returned_rows']} rows"
-    if data.get("truncated"):
+    if saved:
+        count = f"preview: {count}"
+    elif data.get("truncated"):
         count += "; TRUNCATED, more rows exist: aggregate, or use --csv FILE"
     print(f"({count})")
+    for table in () if saved else data.get("scratch") or ():
+        print(
+            f"({_line(table['table'])} holds data read from {_line(table['sources'])} "
+            f"at {_line(table['read_at'])})"
+        )
     for warning in data.get("warnings") or ():
         print("warning:", _command_names(warning))
 

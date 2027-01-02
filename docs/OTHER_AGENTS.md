@@ -11,7 +11,7 @@ daita describe Shop orders          # columns, keys, links and look-alikes
 daita query Shop < report.sql       # read-only SQL from standard input
 ```
 
-These commands only read. To change data, use Daita itself.
+These commands never change your data. To do that, use Daita itself.
 
 ## Set it up
 
@@ -48,25 +48,48 @@ Then ask your agent a question about your data.
 | `daita query SOURCE` | Runs read-only SQL from standard input. Statements separated by semicolons each get their own result |
 
 - A result shows at most 100 rows and says when there are more. `daita query SOURCE --csv
-  FILE` saves every row of one statement, within Daita's export limits.
+  FILE` writes every row of one statement to a file, within Daita's export limits.
+- `daita query SOURCE --save TABLE` keeps every row of one statement as a working table;
+  see [Join databases](#join-databases).
 - One command takes at most 16 statements or tables. A statement may run for 60 seconds.
 - `--json` prints the full result for a script. With several Daita agents, add
   `--agent NAME`.
 - The exit code is 0 when everything worked, 1 when something was refused or failed, and 2
   for a wrong command line.
 
+### Join databases
+
+One query reads one source. To join several, your agent saves a result from each and
+queries them together as `scratchpad`, in DuckDB SQL:
+
+```bash
+daita query Shop --save orders < orders.sql
+daita query Warehouse --save shipments < shipments.sql
+daita query scratchpad < join.sql
+```
+
+`SELECT * FROM scratch_tables` lists the saved tables and when their data was read. Each
+save and each scratchpad query takes a second or two.
+
+- Each folder has its own scratchpad, kept by the folder's path. A moved or renamed folder
+  starts an empty one.
+- One saved table holds at most 50,000 rows or 32 MiB, and one scratchpad 256 MiB.
+- Saved tables are copies for working with, not for keeping. Daita deletes a scratchpad
+  after 7 days without a command from its folder, or when you clear the conversation
+  history. Use `--csv` for anything to keep.
+
 Each folder has one conversation in Daita, so its commands run in order. Commands from
 different folders run at the same time. The conversations appear in Daita's history, with
 every query that ran.
 
 The agent gets the tables, the catalog's facts about them and your notes on them. It does
-not get Daita's general memory, skills, chats or jobs, and it cannot run Python in Daita
-or use Daita's scratchpad tables. It can use its own tools on a file saved with `--csv`.
+not get Daita's general memory, skills, chats or jobs, the tables saved in them, or
+Daita's Python. It can use its own tools on a file written with `--csv`.
 
 ## What leaves your computer
 
-Results and your notes on tables go to your agent, and so to **its** model provider, not to the one you chose in
-Daita. Every database, folder and API you attach counts as internal, which may be sent.
+Results and your notes on tables go to your agent, and so to **its** model provider, not
+to the one you chose in Daita. Every database, folder and API you attach counts as internal, which may be sent.
 Daita withholds data from a custom source type that marks its data confidential or
 restricted, and any note marked that way; `daita describe` then says how many notes it left
 out.
@@ -74,6 +97,6 @@ out.
 Keep database passwords in Daita only. With a password in `.env`, an agent can go around
 every check above.
 
-The commands use their own socket, which has no way to approve, connect or change
-anything. Daita's other commands use a different socket that any program running as you
+The commands use their own socket, which has no way to approve anything, connect a source
+or change your data. Daita's other commands use a different socket that any program running as you
 can reach, so only your agent's sandbox keeps it away from those.

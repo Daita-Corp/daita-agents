@@ -115,35 +115,50 @@ async def test_an_agent_without_a_model_finds_describes_and_queries(
     assert count["output"]["data"]["timing"]["statement_timeout_ms"] == 60_000
 
 
-async def test_a_folder_keeps_one_conversation_and_survives_clearing_it(
-    start_host: StartHost, monkeypatch: pytest.MonkeyPatch
+async def _rows(
+    harness: HostHarness, source: str, sql: str, **body: Any
+) -> list[dict[str, Any]] | str:
+    """One statement's rows, or the code of its refusal."""
+
+    answer = await _ask(harness, "query", source=source, sql=sql, **body)
+    assert answer.status_code == 200, answer.text
+    (result,) = answer.json()["results"]
+    output = result["output"]
+    return output["error"]["code"] if result["is_error"] else output["data"]["rows"]
+
+
+async def test_a_folder_joins_its_saved_tables_after_a_restart_until_cleared(
+    start_host: StartHost,
 ) -> None:
     harness = await start_host()
     await harness.create_agent()
     await _attached(harness, "Shop")
-    agent = harness.host.registry.opened("sales")
-    assert agent is not None
+    await _attached(harness, "Bob's; Depot")
+    join = "SELECT count(*) AS n FROM sold JOIN shipped USING (id)"
 
-    conversations = []
-    original = agent.outside_read
+    await _rows(harness, "Shop", "SELECT * FROM orders", save_as="sold")
+    await _rows(
+        harness, "Bob's; Depot", "SELECT * FROM orders WHERE id < 9", save_as="shipped"
+    )
+    await harness.stop()
+    harness = await start_host(root=harness.root)
 
-    async def recorded(*arguments: Any, **options: Any) -> Any:
-        answer = await original(*arguments, **options)
-        conversations.append(answer[0])
-        return answer
+    assert await _rows(harness, "scratchpad", join) == [{"n": 8}]
+    listed = await _rows(
+        harness, "scratchpad", "SELECT sources FROM scratch_tables WHERE name='shipped'"
+    )
+    assert listed == [{"sources": "Bob's; Depot"}]
+    # Another folder is another conversation, with its own tables.
+    assert await _rows(harness, "scratchpad", join, folder="b") == (
+        "scratchpad_query_invalid"
+    )
+    # A table may be replaced by a read of another source.
+    await _rows(harness, "Shop", "SELECT * FROM orders WHERE id < 4", save_as="shipped")
+    assert await _rows(harness, "scratchpad", join) == [{"n": 3}]
 
-    monkeypatch.setattr(agent, "outside_read", recorded)
-    for folder in ("a", "a", "b"):
-        answer = await _ask(
-            harness, "query", folder=folder, source="Shop", sql="SELECT 1 AS n"
-        )
-        assert answer.status_code == 200, answer.text
-    first, second, other = conversations
-    assert first == second != other
-
+    agent = await harness.host.registry.get("sales")
     await agent.clear_conversations()
-    again = await _ask(harness, "query", source="Shop", sql="SELECT 1 AS n")
-    assert again.status_code == 200, again.text
+    assert await _rows(harness, "scratchpad", "SELECT * FROM scratch_tables") == []
 
 
 async def test_the_outside_socket_serves_only_its_commands(
@@ -164,20 +179,12 @@ async def test_the_outside_socket_serves_only_its_commands(
     assert harness.host.registry.open_names() == ("sales",)
 
 
-async def test_python_and_the_scratchpad_are_out_of_reach(
-    start_host: StartHost,
-) -> None:
+async def test_an_outside_agent_gets_no_other_tool(start_host: StartHost) -> None:
     harness = await start_host()
     await harness.create_agent()
     await _attached(harness, "Shop")
     agent = await harness.host.registry.get("sales")
 
-    scratch = await _ask(harness, "query", source="scratchpad", sql="SELECT 1 AS n")
-    saved = await _ask(
-        harness, "query", source="Shop", sql="SELECT 1 AS n", save_as="kept"
-    )
-
-    assert error_code(scratch) == error_code(saved) == "invalid_value"
     for tool in ("python_execute", "data_write", "file_write"):
         with pytest.raises(ValueError, match="cannot use"):
             await agent.outside_read(tool, {}, requester="/a")
@@ -194,11 +201,14 @@ async def test_data_above_internal_is_withheld_and_hides_nothing_else(
     found = await _ask(harness, "tables", query="*")
     described = await _ask(harness, "describe", source="Payroll", names=["orders"])
     queried = await _ask(harness, "query", source="Payroll", sql="SELECT 1 AS n")
+    saved = await _ask(
+        harness, "query", source="Payroll", sql="SELECT 1 AS n", save_as="kept"
+    )
     allowed = await _ask(harness, "query", source="Shop", sql="SELECT 1 AS n")
 
     hits = found.json()["results"][0]["output"]["data"]["hits"]
     assert {hit["source"] for hit in hits} == {"Shop"}
-    for response in (described, queried):
+    for response in (described, queried, saved):
         assert error_code(response) == "permission_denied"
         assert "results" not in response.json()
     assert allowed.json()["results"][0]["output"]["data"]["rows"] == [{"n": 1}]

@@ -480,7 +480,8 @@ Saves are working data inside Daita, not external effects, so they need no
 approval.
 
 Retention runs on the agent clock: a conversation's area is deleted after 7
-days without a run in it (`SCRATCH_IDLE_SECONDS`), a job's area when the job
+days without a run in it (`SCRATCH_IDLE_SECONDS`) or when the person clears the
+conversation history, a job's area when the job
 ends for good (not when a limit stops it, since an answer can resume it) and an
 occurrence's when it is final. Past `SCRATCH_TOTAL_BYTES` (2 GiB per home), the
 least recently used areas go first, never one in use by a running run, a live
