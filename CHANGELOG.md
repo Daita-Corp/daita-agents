@@ -6,6 +6,14 @@
 and keeps the previous files under `.home-rollbacks/`. Daita 1.3.x cannot open an
 upgraded home; it says the home is newer and leaves it unchanged.
 
+- **Other agents can read your data through Daita.** Claude Code, Codex, OpenCode and any
+  other agent that runs shell commands can use `daita tables`, `daita describe` and
+  `daita query`, with one skill file from `skills/daita/`. The agent thinks with its own
+  model and Daita needs none. `daita describe` also shows what you told Daita a table or
+  column means. Each read gets Daita's usual checks and appears in its history, and the
+  commands cannot approve or change anything. See `docs/OTHER_AGENTS.md`. In Python, the
+  same reads are `Agent.outside_read`.
+- **`import daita` and `daita --version` start faster.** Public names load on first use.
 - **Daita remembers what you tell it, without a card.** State a preference,
   definition or correction in chat and it saves at once; the chat then shows the exact
   text and the command that removes it. What a table or column means can now be saved

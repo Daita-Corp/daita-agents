@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from daita import Agent, JobState, LocalFileAccess, cli
+from daita import Agent, JobState, LocalFileAccess, cli_commands as cli
 from daita.hosting.agent_home import read_writer_holder
 from daita.hosting.errors import HostActiveError
 from daita.llm.models import ModelRequest, ModelResponse, ToolCall

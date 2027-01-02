@@ -18,7 +18,7 @@ from daita import (
     ApprovalRequest,
     IntervalSchedule,
     RoutineIntent,
-    cli,
+    cli_commands as cli,
 )
 from daita._json import FrozenJsonObject
 from daita.grants import ActionGrant, TableWriteGrant

@@ -17,8 +17,8 @@ Detailed subsystem notes live in [`docs/architecture/`](docs/architecture/README
 
 `src/daita/` is the sole production package and Python import namespace. Put
 tests in `tests/`, user-facing documentation in `docs/`, contributor
-architecture notes in `docs/architecture/`, and runnable examples in
-`examples/`. Run commands from the repository root so Python uses the
+architecture notes in `docs/architecture/`, runnable examples in `examples/`,
+and the skill file other agents load in `skills/`. Run commands from the repository root so Python uses the
 configured `src` layout. Do not create another root-level `daita/` package or a
 parallel replacement source tree.
 
@@ -93,7 +93,9 @@ A run's mode (`run_modes.RunMode`) follows from its stored origin, and
 `run_modes.MODE_POLICIES` holds each mode's limits and `ApprovalRule` (whether
 it asks, how long a card may stay open, whether a refusal ends the run, and
 the refusal text), plus the rules for job and routine sub-runs; `RunInput.approval_rule`
-picks the one that applies.
+picks the one that applies. An outside agent's command (`Agent.outside_read`) is
+stored as a one-shot run, and only its session gives it the longer read limits of
+`RunMode.OUTSIDE`.
 
 ## System map
 
@@ -119,7 +121,7 @@ picks the one that applies.
 | Models | Canonical records, routing and retries, provider adapters | `llm/` |
 | State | Shared SQL operations, schema, strict codecs, home migrations | `storage/` |
 | Secrets | Secret references and lazy resolution | `security/` |
-| Product surfaces | CLI and Textual TUI, clients of the host | `cli.py`, `tui/` |
+| Product surfaces | CLI, outside agents' commands and Textual TUI, clients of the host | `cli_commands.py`, `outside.py`, `tui/` |
 | Host | One background process per user that opens every agent and serves clients over an owner-only Unix socket | `host/` |
 
 ## Invariants
@@ -246,6 +248,14 @@ invariants: change one when a task needs it, and update this section.
   it as a login service. Library mode (`Agent.open()`, `daita --no-host`) still
   composes the agent in-process, and is refused with `HostActiveError` while
   the host holds that agent.
+- **An outside agent reads through Daita without Daita's model.** A program in any
+  harness runs `daita tables`, `describe` or `query`. Each is one ordinary run in
+  which `StandInModel` (`hosting/stand_in.py`) takes the model's place and asks for
+  exactly the named calls, so every check, limit and record applies. They arrive on
+  a second socket (`host/outside.py`) that has those commands and no other route,
+  and data above internal sensitivity is withheld, because the results go to another
+  model. What differs between harnesses belongs in `docs/OTHER_AGENTS.md`, never in
+  code.
 - **Routines and jobs are separate systems**, with no routine-to-job bridge.
 - **A background job is an ordinary agent run that keeps going in the host.**
   Its main run plans with `checklist_write`, hands independent pieces to
@@ -430,7 +440,7 @@ The full release policy is in `docs/architecture/persistence.md`.
 
 ### Add a CLI command
 Add the parser in `build_parser()` and its branch in the command dispatch in
-`cli.py`. Use only the public `Agent` API, keep output formatting in `cli.py`,
+`cli_commands.py`. Use only the public `Agent` API, keep output formatting there,
 and sanitize untrusted text before printing it (invariant 12). Add tests in
 `tests/cli/`.
 
@@ -646,6 +656,7 @@ what protects the user in its place.
 | `src/daita/host/server.py` | the host process: singleton lock, socket, app, graceful shutdown |
 | `src/daita/host/registry.py` | opens and closes agents inside the host, idle policy |
 | `src/daita/host/runs.py` | run submission, cancellation and completion |
+| `src/daita/host/outside.py` | outside agents' commands on their own socket |
 | `src/daita/host/interactions.py` | approvals and questions a client answers |
 | `src/daita/host/events.py` | per-agent event stream with bounded replay |
 | `src/daita/host/notify.py` | desktop notifications when no client watches |
@@ -653,7 +664,7 @@ what protects the user in its place.
 | `src/daita/host/settings.py` | `~/.daita/host.toml` user settings |
 | `src/daita/host/client.py` | `RemoteAgent` and `daita.connect()` |
 | `src/daita/host/supervise.py` | start, stop and status of the host process |
-| `src/daita/host/paths.py` | root, socket, lock and log paths |
+| `src/daita/host/paths.py` | root, sockets, lock and log paths |
 | `src/daita/host/protocol.py` | protocol version, `REMOTE_AGENT_SURFACE`, error codes |
 | `src/daita/host/codec.py` | wire encoding of every surface type |
 | `src/daita/host/routes/` | one thin decode-call-encode route module per area |
@@ -700,6 +711,10 @@ what protects the user in its place.
 | `src/daita/hosting/home_upgrade.py` | staged upgrade, validation, rollback, and crash recovery |
 | `src/daita/llm/routing.py` | normalized provider routing |
 | `src/daita/llm/provider_definitions.py` | built-in provider definitions |
-| `src/daita/cli.py` | CLI parser, dispatch and output |
+| `src/daita/cli.py` | entry point; keeps its name because the installer checks it |
+| `src/daita/cli_commands.py` | CLI parser, dispatch and output |
+| `src/daita/outside.py` | `daita tables`, `describe` and `query`; standard library only, so they start fast |
+| `src/daita/_exports.py` | the public names `daita/__init__.py` loads on first use |
+| `skills/daita/SKILL.md` | the skill other agents load, the same for every harness |
 | `src/daita/tui/` | Textual TUI: app, controller, commands, screens, widgets |
 | `tests/architecture/test_boundaries.py` | architecture and public-surface boundaries |

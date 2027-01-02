@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -105,6 +107,8 @@ class AgentRegistry:
         self._locks: dict[str, asyncio.Lock] = {}
         # When each agent was last used by a client, for the idle policy (§10.7).
         self._used: dict[str, float] = {}
+        # Outside agents' commands in progress, by agent.
+        self._commands: Counter[str] = Counter()
         self._recoveries: dict[str, _Recovery] = {}
         self._reopening: dict[str, asyncio.Task[None]] = {}
 
@@ -138,6 +142,16 @@ class AgentRegistry:
 
         entry = self._entries.get(name)
         return None if entry is None else entry.agent
+
+    @contextlib.contextmanager
+    def using(self, name: str) -> Iterator[None]:
+        """Keep the agent open for one outside command, which is not a host run."""
+
+        self._commands[name] += 1
+        try:
+            yield
+        finally:
+            self._commands[name] -= 1
 
     async def create(self, name: str, cwd: Path | None) -> Agent:
         self._used[name] = self._clock()
@@ -392,6 +406,7 @@ class AgentRegistry:
         entry = self._entries.get(name)
         return bool(
             self._runs.active(name)
+            or self._commands[name]
             or self._hub.pending(name)
             or (
                 entry is not None

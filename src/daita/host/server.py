@@ -1,9 +1,11 @@
-"""Serve the host API over one owner-only Unix socket and run its lifecycle.
+"""Serve the host API over an owner-only Unix socket and run its lifecycle.
 
 Startup (§10.3): admit the paths, take the singleton lock, open agents with
 background work, bind the socket, serve, write host.json. Shutdown (§10.4):
 refuse new runs, drain runs, end event streams, stop the server, close agents,
-remove the socket and host.json, release the lock. There is no TCP listener.
+remove the sockets and host.json, release the lock. There is no TCP listener.
+
+A second owner-only socket serves outside agents' commands and nothing else.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from .. import __version__
 from .events import EventBus
 from .interactions import DEFAULT_EXPIRY, InteractionHub
 from .notify import INTERVAL_SECONDS, Notifier, Sender
+from .outside import OutsideCommands, create_outside_app
 from .paths import HostPaths
 from .protocol import (
     PROTOCOL_HEADER,
@@ -168,6 +171,9 @@ class Host:
             agent_options=agent_options,
             clock=clock,
         )
+        self.outside = OutsideCommands(
+            paths.root, self.registry, lambda: self.runs.shutting_down
+        )
         self.started_at = datetime.now(UTC)
         self._started = time.monotonic()
         self._server: _Server | None = None
@@ -273,6 +279,7 @@ async def serve_host(
     _admit_private_directory(paths.log_dir)
     lock = _acquire_singleton(paths)
     sock: socket.socket | None = None
+    outside_sock: socket.socket | None = None
     host: Host | None = None
     maintenance: asyncio.Task[None] | None = None
     loop = asyncio.get_running_loop()
@@ -284,9 +291,17 @@ async def serve_host(
                 loop.add_signal_handler(signum, host.request_shutdown, "signal")
         await host.registry.open_background_agents()
         maintenance = asyncio.create_task(host.maintain())
-        sock = _bind(paths)
+        sock = _bind(paths.socket)
         host.socket_identity = _identity(paths.socket)
-        server = _Server(_config(create_app(host), peer_uid))
+        outside_sock = _bind(paths.outside_socket)
+        server = _Server(
+            _config(
+                create_app(host),
+                peer_uid,
+                main_socket=os.fspath(paths.socket),
+                outside=create_outside_app(host.outside),
+            )
+        )
         host._server = server
 
         def started() -> None:
@@ -297,7 +312,7 @@ async def serve_host(
                 on_ready(host)
 
         server.on_started = started
-        await server.serve(sockets=[sock])
+        await server.serve(sockets=[sock, outside_sock])
     finally:
         if maintenance is not None:
             maintenance.cancel()
@@ -311,11 +326,15 @@ async def serve_host(
             None,
             host.socket_identity,
         }
-        if sock is not None:
-            sock.close()
-            if owned:
-                with contextlib.suppress(FileNotFoundError):
-                    paths.socket.unlink()
+        for bound, path in (
+            (sock, paths.socket),
+            (outside_sock, paths.outside_socket),
+        ):
+            if bound is not None:
+                bound.close()
+                if owned:
+                    with contextlib.suppress(FileNotFoundError):
+                        path.unlink()
         if owned:
             with contextlib.suppress(FileNotFoundError):
                 paths.status.unlink()
@@ -376,10 +395,15 @@ async def _http_error(request: Request, error: HTTPException) -> Response:
     return response
 
 
-def _config(app: ASGIApp, check_peer: PeerUid) -> uvicorn.Config:
+def _config(
+    app: ASGIApp, check_peer: PeerUid, *, main_socket: str, outside: ASGIApp
+) -> uvicorn.Config:
     class PeerCheckedProtocol(H11Protocol):
         def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
             super().connection_made(transport)
+            # Anything but the main socket gets the commands alone.
+            if transport.get_extra_info("sockname") != main_socket:
+                self.app = outside
             try:
                 allowed = check_peer(transport.get_extra_info("socket")) == os.getuid()
             except OSError:
@@ -455,8 +479,8 @@ def _acquire_singleton(paths: HostPaths) -> int:
     return descriptor
 
 
-def _bind(paths: HostPaths) -> socket.socket:
-    path = os.fspath(paths.socket)
+def _bind(location: os.PathLike[str]) -> socket.socket:
+    path = os.fspath(location)
     if os.path.lexists(path):
         probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:

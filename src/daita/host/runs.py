@@ -80,6 +80,10 @@ class RunManager:
         self._shutting_down = False
         self._recover_interrupted()
 
+    @property
+    def shutting_down(self) -> bool:
+        return self._shutting_down
+
     def submit(
         self,
         agent_name: str,

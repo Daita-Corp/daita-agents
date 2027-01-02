@@ -86,10 +86,10 @@ class SessionModels:
         return previous
 
     @asynccontextmanager
-    async def hold(self) -> AsyncIterator[None]:
-        """Use the agent's model of this moment until the block ends."""
+    async def hold(self, model: SessionModel | None = None) -> AsyncIterator[None]:
+        """Use the agent's model of this moment, or ``model``, until the block ends."""
 
-        model = self._latest
+        model = model or self._latest
         model.users += 1
         token = self._held.set(model)
         try:

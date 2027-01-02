@@ -15,13 +15,15 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from ...config import AnalysisLimits
-from ...hosting.execution_governor import PermitLease
 from ..local_file_query import _darwin_proc_pidinfo, _ProcTaskInfo
 from .cleanup import remove_owned_scratch
 from .runtime import runtime_status
+
+if TYPE_CHECKING:
+    from ...hosting.execution_governor import PermitLease
 
 
 class _MachTimebase(ctypes.Structure):

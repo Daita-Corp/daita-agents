@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from daita import Agent, AgentConfig, SQLiteSource, cli
+from daita import Agent, AgentConfig, SQLiteSource, cli_commands as cli
 from daita.errors import StateCompatibilityCode, StateCompatibilityError
 from daita.hosting import home_upgrade as coordinator
 from daita.hosting.configuration import (

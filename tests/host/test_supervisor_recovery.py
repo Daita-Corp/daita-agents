@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daita import JobState, OnceSchedule, RoutineIntent, cli, connect
+from daita import JobState, OnceSchedule, RoutineIntent, cli_commands as cli, connect
 from daita.host.client import RemoteAgent
 from daita.host.registry import REOPEN_HOLD_SECONDS, REOPEN_MAX_SECONDS, REOPEN_SECONDS
 from daita.host.supervise import host_status

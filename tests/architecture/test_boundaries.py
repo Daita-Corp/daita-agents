@@ -972,7 +972,7 @@ _SOURCE_TYPE_LITERAL_FILES = frozenset(
         "domains/data/sql/analysis.py",
         "agent.py",  # kept per-type wrappers over the generic source API
         "host/client.py",  # the same wrappers on the host client
-        "cli.py",  # per-type `daita attach` flags, mapped to form settings
+        "cli_commands.py",  # per-type `daita attach` flags, mapped to form settings
         "tui/controller.py",  # hand-drawn per-type source edit and probe screens
         "tui/screens/onboarding.py",  # per-type onboarding form
         "tui/screens/source_edit.py",  # per-type source edit form
@@ -988,7 +988,7 @@ _FOLDER_LITERAL_FILES = frozenset(
         "sources/types/http/http.py",  # HTTP source's "folder" configuration key
         "sources/types/folder/source_type.py",  # folder type declaration
         "catalog/models.py",  # ResourceKind.FOLDER resource vocabulary
-        "cli.py",  # per-type `daita attach` flow
+        "cli_commands.py",  # per-type `daita attach` flow
         "tui/screens/onboarding.py",  # per-type onboarding form
     }
 )
@@ -1483,7 +1483,7 @@ def test_database_write_control_plane_keeps_current_owners():
         encoding="utf-8"
     )
     context = (PACKAGE / "context.py").read_text(encoding="utf-8")
-    cli = (PACKAGE / "cli.py").read_text(encoding="utf-8")
+    cli = (PACKAGE / "cli_commands.py").read_text(encoding="utf-8")
     terminal = (PACKAGE / "terminal.py").read_text(encoding="utf-8")
     tui_commands = (PACKAGE / "tui" / "commands.py").read_text(encoding="utf-8")
     tui_controller = (PACKAGE / "tui" / "controller.py").read_text(encoding="utf-8")
@@ -1549,7 +1549,9 @@ def test_artifact_continuity_uses_current_context_and_export_owners():
     assert "artifact_list" not in (PACKAGE / "hosting" / "embedded.py").read_text(
         encoding="utf-8"
     )
-    assert "artifact_list" not in (PACKAGE / "cli.py").read_text(encoding="utf-8")
+    assert "artifact_list" not in (PACKAGE / "cli_commands.py").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_job_scope_has_one_agent_owner_and_no_conversation_gate():
@@ -1622,7 +1624,7 @@ def test_conversations_add_grouping_without_a_runtime_or_history_system():
 
 
 def test_cli_remains_a_presentation_over_the_public_agent_api():
-    path = PACKAGE / "cli.py"
+    path = PACKAGE / "cli_commands.py"
     text = path.read_text(encoding="utf-8")
     tree = ast.parse(text)
 
@@ -1758,7 +1760,7 @@ def test_textual_and_rich_stay_behind_the_interactive_entry_boundary():
     assert all(
         owner.startswith("tui/") or owner == "terminal.py" for owner in textual_owners
     )
-    assert "cli.py" not in textual_owners
+    assert "cli_commands.py" not in textual_owners
     terminal_tree = ast.parse((PACKAGE / "terminal.py").read_text(encoding="utf-8"))
     top_level = {
         node.module
@@ -1784,7 +1786,7 @@ def test_textual_and_rich_stay_behind_the_interactive_entry_boundary():
 
 
 def test_cli_has_no_legacy_interactive_chat_controller():
-    tree = ast.parse((PACKAGE / "cli.py").read_text(encoding="utf-8"))
+    tree = ast.parse((PACKAGE / "cli_commands.py").read_text(encoding="utf-8"))
     top_level_names = {
         node.name
         for node in tree.body
@@ -2214,7 +2216,7 @@ def test_catalog_bounded_traversal_is_catalog_owned_and_not_storage_owned():
 
 
 def test_cli_adds_no_parallel_state_approval_or_observation_owner():
-    cli_tree = ast.parse((PACKAGE / "cli.py").read_text(encoding="utf-8"))
+    cli_tree = ast.parse((PACKAGE / "cli_commands.py").read_text(encoding="utf-8"))
     cli_classes = {
         node.name for node in ast.walk(cli_tree) if isinstance(node, ast.ClassDef)
     }
@@ -2664,7 +2666,7 @@ def test_product_permissions_and_routines_keep_existing_execution_and_state_owne
         assert f"self.require_agent().{name}(" in controller
     assert _class_owners("ApprovalPanel") == {"tui/widgets/approval.py"}
     assert _class_owners("EffectResolution") == {"storage/sqlite_records.py"}
-    cli = (PACKAGE / "cli.py").read_text(encoding="utf-8")
+    cli = (PACKAGE / "cli_commands.py").read_text(encoding="utf-8")
     assert "routine_inspection_projection" in cli
     assert "def _routine_mapping" not in cli
 

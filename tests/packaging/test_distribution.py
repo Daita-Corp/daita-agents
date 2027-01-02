@@ -551,6 +551,7 @@ def guarded(name, *args, **kwargs):
 builtins.__import__ = guarded
 import daita
 import daita.cli
+import daita.cli_commands
 from daita.adapters.mcp import (
     MCPClient, MCPClientFactory, MCPPersonalConnectionClient, SDKMCPClientFactory,
 )

@@ -47,7 +47,7 @@ from daita import (
     ApprovalDecision,
     EffectResolutionDecision,
     OnceSchedule,
-    cli,
+    cli_commands as cli,
 )
 from daita._json import FrozenJsonObject
 from daita.artifacts.models import ArtifactAuthorship
