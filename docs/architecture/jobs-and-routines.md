@@ -145,8 +145,10 @@ code-written question; any other run failure fails the job.
 
 ### Limits, writes and cancellation
 
-A job stops as `failed` after 20 runs or ten times the per-run token limit in
-total (sub-runs count), whichever comes first; answering a job stopped at a
+A job stops as `failed` after 20 runs or ten times its per-run token limit in
+total (sub-runs count), whichever comes first. The per-run limit is the agent's,
+capped at `JOB_RUN_TOKEN_LIMIT`: a run cut off by a crash is charged its whole
+limit, so a larger one could spend the job's total in one restart; answering a job stopped at a
 limit raises both by the same amount and continues it. Main runs take a
 `WorkloadClass.JOB` execution lease from `RunAdmissionCoordinator`. A run counts
 against the job only once it holds the lease, and its time limit starts then; a

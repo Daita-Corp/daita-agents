@@ -25,7 +25,7 @@ from daita.llm.models import (
     ToolCall,
 )
 from daita.llm.pricing import CostEstimate
-from daita.loop.models import LoopExitKind
+from daita.loop.models import LoopExitKind, LoopLimits
 from tests.support.conversations import _carries_messages
 from tests.support.job_benchmarks import RecordingProvider
 from tests.support.mcp_actions import ActionModel, response
@@ -177,11 +177,12 @@ async def test_routine_setup_context_follows_working_set_and_actual_usage(tmp_pa
         )
         assert result.usage.total_tokens == 22417
         requests = scenario.provider.requests
+        ceiling = LoopLimits().max_total_tokens
         assert [r.max_total_tokens for r in requests] == [
-            200000,
-            196276,
-            191696,
-            184765,
+            ceiling,
+            ceiling - 3724,
+            ceiling - 8304,
+            ceiling - 15235,
         ]
         texts = [
             "".join(b.text for b in r.messages[0].content if isinstance(b, TextBlock))
@@ -353,7 +354,7 @@ async def test_scheduled_mcp_harness_measures_runtime_and_preserves_failure_evid
         (item["first_event_seconds"] is not None) == streaming
         for item in report["model_timings"]
     )
-    ceiling = 200_000
+    ceiling = LoopLimits().max_total_tokens
     assert report["model_requests"][0]["remaining_tokens"] == ceiling
     assert report["model_requests"][1]["remaining_tokens"] == ceiling - 120
     assert report["evaluation_profile"] == profile_name
@@ -413,7 +414,7 @@ async def test_scheduled_mcp_harness_confirms_once_then_asks_before_each_action(
             response(text="The owner requests one exact immediate and weekly routine.")
         ]
         await scenario.run("Prepare the scheduled release-readiness report.")
-        assert scenario.limits.max_total_tokens == 200_000
+        assert scenario.limits.max_total_tokens == LoopLimits().max_total_tokens
         arguments = owner_routine_arguments(scenario)
         model.steps = [
             response(
@@ -757,17 +758,7 @@ def test_scheduled_mcp_explicit_profile_preserves_strict_defaults(
             limits()
         return
     value = limits()
-    assert (
-        value.max_steps,
-        value.max_total_tokens,
-        value.max_wall_time_seconds,
-        value.max_estimated_cost_usd,
-    ) == (
-        24,
-        200_000,
-        300,
-        Decimal("0.50"),
-    )
+    assert value == LoopLimits(max_estimated_cost_usd=Decimal("0.50"))
 
 
 async def test_scheduled_mcp_user_flow_prompts_and_review_remain_separate(

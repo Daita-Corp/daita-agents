@@ -187,8 +187,21 @@ upgraded home; it says the home is newer and leaves it unchanged.
   defaults; limits you changed are kept, and hold the raised ones down where they
   must not exceed them. A call that stays silent past the window still ends and is
   retried, so a dead connection now takes up to 3 minutes to notice. The limit on
-  the whole run still applies, and is 5 minutes in chat by default, so a chat ends
+  the whole run still applies, and is 15 minutes in chat by default, so a chat ends
   there even while a model call has time left.
+- **A chat can work through a longer analysis before it stops.** By default a run may
+  now use 1,000,000 tokens (was 200,000), 50 steps (was 24) and, in a chat or
+  `daita run`, 15 minutes (was 5). The token limit adds up every request of the run,
+  and each one sends the conversation again, so large data work reached it with the
+  model's context window nearly empty. The upgrade moves an agent's saved limits only
+  where they still equal the old defaults; limits you changed are kept. A routine's
+  runs follow the token and step limits too, so one that goes wrong can use up to five
+  times as many tokens before it stops. Jobs keep their token limits: a job's run stops
+  at 200,000, or at the agent's limit if that is lower, and the job at ten times that.
+  An agent you gave a higher limit no longer passes it on to its jobs. To keep the old
+  limits in Python, pass
+  `limits={"max_total_tokens": 200_000, "max_steps": 24, "max_wall_time_seconds": 300}`
+  when you open the agent.
 - **Python callers that shorten a model call must set the quiet windows too.**
   `ModelCallPolicy(max_attempt_seconds=90)` now raises `ValueError`, because the
   default `first_progress_timeout_seconds` and `progress_idle_timeout_seconds` are

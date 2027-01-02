@@ -30,6 +30,7 @@ from daita.llm.models import (
     ToolCall,
 )
 from daita.llm.pricing import CostEstimate
+from daita.run_modes import JOB_RUN_TOKEN_LIMIT
 from tests.support.jobs import (
     REQUEST_USAGE,
     JobModel,
@@ -355,6 +356,29 @@ async def test_the_token_limit_fails_the_job_and_raising_it_continues(
             agent, job.job_id, in_state(JobState.DONE), model=model
         )
         assert done.token_limit == 2 * per_run * JOB_TOKEN_LIMIT_RUNS
+    finally:
+        await agent.close()
+
+
+async def test_a_higher_agent_limit_does_not_raise_what_a_job_may_spend(
+    tmp_path: Path,
+) -> None:
+    model = JobModel()
+    allowances: list[int | None] = []
+
+    def finish(request: ModelRequest) -> ModelResponse:
+        allowances.append(request.max_total_tokens)
+        return reply(text="Finished.")
+
+    model.script(main=[finish])
+    agent = await open_job_agent(
+        tmp_path, model, limits=LoopLimits(max_total_tokens=5 * JOB_RUN_TOKEN_LIMIT)
+    )
+    try:
+        job = await agent.start_job(OBJECTIVE)
+        done = await wait_for_job(agent, job.job_id, in_state(JobState.DONE))
+        assert done.token_limit == JOB_TOKEN_LIMIT_RUNS * JOB_RUN_TOKEN_LIMIT
+        assert allowances == [JOB_RUN_TOKEN_LIMIT]
     finally:
         await agent.close()
 

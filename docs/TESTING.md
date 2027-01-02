@@ -253,8 +253,8 @@ the ignored `live-evidence/` or `test-results/` directories. Do not commit or
 publish these files as public CI artifacts. Test harnesses and synthetic fixtures
 remain part of the repository.
 
-Functional live suites use the ordinary outer safety envelope of 24 model
-requests, 200,000 total tokens, and 300 seconds, together with each module's
+Functional live suites use the ordinary outer safety envelope (the
+`LoopLimits` defaults: steps, total tokens and time), together with each module's
 explicit cost cap. These limits prevent runaway execution without turning an
 efficiency target into the functional oracle. Record token use as benchmark
 evidence. Test exact token admission and exhaustion behavior with deterministic

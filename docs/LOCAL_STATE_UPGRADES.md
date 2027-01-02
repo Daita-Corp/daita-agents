@@ -5,7 +5,7 @@ from the package version, Git tag, and SQLite schema version. Current revision
 `5` ships with 1.4.0; supported homes from revision `1` onward upgrade automatically.
 
 Revision `5` records the scheduled times a routine skipped and raises the saved
-model call limits you have not changed.
+model call and run limits you have not changed.
 
 Revision `4` adds bounded analytical evidence, artifact computation provenance,
 declared catalog links and per-resource catalog storage; it converts each stored
@@ -145,7 +145,7 @@ simplifies routines. This revision drops or resets data:
 ### Revision 5 (1.4.0)
 
 Adds skipped-slot history and write permissions to routines, adds permissions for
-conversations, raises the model call limits and starts a list of saved models. No record is dropped and no existing
+conversations, raises the model call and run limits and starts a list of saved models. No record is dropped and no existing
 table changes.
 
 - **Routines.** Each routine gains a count of missed and of overlapped slots and a
@@ -168,6 +168,14 @@ table changes.
   A limit you changed also caps the raised ones that may not exceed it. With
   `max_attempt_seconds` at 150, both quiet windows become 150 instead of 180. A
   value you set to exactly the old default cannot be told apart from it and moves.
+
+  The saved run limits move the same way, each on its own:
+
+  | Limit | Old default | New default |
+  | --- | --- | --- |
+  | `max_steps` | 24 | 50 |
+  | `max_total_tokens` | 200,000 | 1,000,000 |
+  | `max_wall_time_seconds` | 300 | 900 |
 
   The file also gains `connections`, a list of saved models with one entry per
   provider. The model in use becomes the first entry, with its login. Keys that

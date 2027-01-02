@@ -12,8 +12,8 @@ Where durable state lives, how its format is versioned, and the release contract
 The current agent-home format is **revision 5**. It keeps revision 4's tables and
 adds each routine's skipped-slot counts and latest skipped slots and its write grants to its
 stored record, adds `conversation_permissions` (one row per conversation: its grants and
-the highest sensitivity their fixed values came from), and moves saved model call limits
-still at their old defaults to the new ones. Revision 5 is unreleased: later changes for the same release amend its
+the highest sensitivity their fixed values came from), and moves saved model call and run
+limits still at their old defaults to the new ones. Revision 5 is unreleased: later changes for the same release amend its
 migration instead of adding another.
 
 Revision 4 extended released revision 3 with bounded foreground analytical evidence, retained artifact computation

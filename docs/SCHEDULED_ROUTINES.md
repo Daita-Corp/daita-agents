@@ -49,7 +49,7 @@ Everything else is a fixed default, with no option to change it:
   `daita host status` names the agent. Slots skipped before home revision 5 were
   only logged, so the counts start at zero.
 - **Run limits:** each run has the agent's normal step, token and cost limits
-  and uses the agent's current model routes. Its time is fixed by Daita: 15
+  (50 steps and 1,000,000 tokens by default) and uses the agent's current model routes. Its time is fixed by Daita: 15
   minutes in total, and a run ends when one model call or tool batch makes no
   progress for 10 minutes. At 80% of the total the model is told how much time
   is left. Waiting for an execution slot does not count. A `data_query` call may
