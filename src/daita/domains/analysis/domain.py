@@ -69,6 +69,7 @@ from ..data.export_capabilities import ArtifactCapabilityDomain
 OWNER = "analysis"
 CAPABILITY = "analysis.execute"
 TOOL_NAME = "python_execute"
+MAX_INPUTS = 16
 
 
 @dataclass(slots=True)
@@ -103,7 +104,9 @@ class _RunAnalysis:
     input_references: dict[str, Mapping[str, object]] = field(default_factory=dict)
     input_facts: list[dict[str, object]] = field(default_factory=list)
     admitted_artifacts: set[str] = field(default_factory=set)
+    # What the current worker holds; a lost worker's inputs move to the closed total.
     input_bytes: int = 0
+    closed_input_bytes: int = 0
     captures: list[dict[str, object]] = field(default_factory=list)
     closed_cpu_seconds: float = 0.0
     charged_generations: set[str] = field(default_factory=set)
@@ -120,6 +123,19 @@ class _RunAnalysis:
     summary_admitted: bool = False
     max_run_calls: int = 64
     child_tasks: set[asyncio.Task[ProgrammaticReadResult]] = field(default_factory=set)
+
+
+class _InputLimitError(CapabilityInputError):
+    """Inputs refused for a size or count limit before anything was installed."""
+
+
+def _count_limit_error() -> _InputLimitError:
+    return _InputLimitError(
+        "analysis_input_count_limited",
+        f"Python holds at most {MAX_INPUTS} inputs at once. Those already installed "
+        "are still available.",
+        {"limit": MAX_INPUTS},
+    )
 
 
 class AnalysisCapabilityDomain:
@@ -219,8 +235,10 @@ class AnalysisCapabilityDomain:
             "type": "object",
             "description": "Earlier results or outputs, by a name you choose. Code "
             "reads one with inputs.get('name'), which returns a tool_result as its "
-            "parsed {kind, data}, or opens the file at inputs.path('name').",
-            "maxProperties": 16,
+            "parsed {kind, data}, or opens the file at inputs.path('name'). Python "
+            f"holds at most {MAX_INPUTS} at once, {limits.input_bytes >> 20} MiB in "
+            f"total and {limits.file_bytes >> 20} MiB a file, captures included.",
+            "maxProperties": MAX_INPUTS,
             "additionalProperties": {
                 "type": "object",
                 "properties": {
@@ -578,6 +596,7 @@ class AnalysisCapabilityDomain:
                         "usage": last.get("usage", {}),
                         "cleanup": last.get("cleanup"),
                         "outputs": [],
+                        "captured_inputs": list(state.captures),
                     },
                 )
 
@@ -636,6 +655,9 @@ class AnalysisCapabilityDomain:
                 ),
             )
             state.generation += 1
+            state.closed_input_bytes += state.input_bytes
+            state.input_bytes = 0
+            state.captures.clear()
             assert state.allocation is not None
             state.owned[f"generation-{state.generation}"] = _OwnedGeneration(
                 state.worker, state.allocation, {"generation": state.generation}
@@ -808,10 +830,21 @@ class AnalysisCapabilityDomain:
                     and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", input_name)
                     is not None
                     and input_name not in state.input_references
-                    and len(state.input_references) < 16
-                    and len(state.captures) < 16
-                    and state.input_bytes < self._limits.input_bytes
                 )
+                denial: CapabilityInputError | None = None
+                if not valid:
+                    denial = CapabilityInputError(
+                        "analysis_capture_input_invalid",
+                        "The capture request is invalid or its input name is already "
+                        "in use; no reads were dispatched.",
+                    )
+                elif (
+                    len(state.input_references) >= MAX_INPUTS
+                    or len(state.captures) >= MAX_INPUTS
+                ):
+                    denial = _count_limit_error()
+                elif state.input_bytes >= self._limits.input_bytes:
+                    denial = self._bytes_limit_error(state)
                 read = await state.parents[request.call_id].capture(
                     (
                         tool_name
@@ -820,7 +853,7 @@ class AnalysisCapabilityDomain:
                     ),
                     export_arguments if isinstance(export_arguments, Mapping) else {},
                     state.sensitivity,
-                    None if valid else "analysis_capture_input_invalid",
+                    denial,
                 )
                 result = retain_read(
                     str(read.evidence.facts["tool_name"]),
@@ -878,10 +911,18 @@ class AnalysisCapabilityDomain:
                         **result,
                         "is_error": True,
                         "output": {
-                            "error": {
-                                "code": "analysis_capture_input_failed",
-                                "message": type(error).__name__,
-                            },
+                            "error": (
+                                {
+                                    "code": error.code,
+                                    "message": str(error),
+                                    "details": error.details,
+                                }
+                                if isinstance(error, _InputLimitError)
+                                else {
+                                    "code": "analysis_capture_input_failed",
+                                    "message": type(error).__name__,
+                                }
+                            ),
                             "artifact": dict(ref),
                         },
                         "input_name": input_name,
@@ -1163,6 +1204,22 @@ class AnalysisCapabilityDomain:
                 artifact=drafts[0] if drafts else None,
                 additional_artifacts=tuple(drafts[1:]),
             )
+        except _InputLimitError as error:
+            # Refused before any code ran or file was written: the session is intact.
+            await state.session.writer.record_analysis(
+                AnalysisEvidence(
+                    request.run_id,
+                    request.call_id,
+                    "cell",
+                    {
+                        **state.pending_cells[request.call_id],
+                        "status": "interrupted",
+                        "interruption": error.code,
+                    },
+                )
+            )
+            state.pending_cells.pop(request.call_id, None)
+            raise
         except BaseException as error:
 
             async def settle_failure() -> None:
@@ -1436,11 +1493,13 @@ class AnalysisCapabilityDomain:
             if kind not in {"tool_result", "artifact"} or set(value) not in expected:
                 raise ValueError("Unknown input reference contract")
             references[name] = value
-        if len(references) > 16:
-            raise ValueError("Run input reference allowance exhausted")
+        if len(references) > MAX_INPUTS:
+            raise _count_limit_error()
         if not references:
             return {}
         manifest: dict[str, object] = {}
+        staged: list[tuple[str, str, bytes, str, str, dict[str, object]]] = []
+        needed = 0
         assert state.worker is not None
         for name, reference in references.items():
             kind = reference["kind"]
@@ -1486,13 +1545,19 @@ class AnalysisCapabilityDomain:
                 if self._artifacts is None:
                     raise ValueError("Artifact input storage is unavailable")
                 ref = await self._artifacts.find_ref(str(reference["artifact_id"]))
-                if (
-                    ref is None
-                    or ref.byte_size > self._limits.file_bytes
-                    or Path(ref.filename).suffix not in INPUT_MEDIA_TYPES
-                ):
+                if ref is None or Path(ref.filename).suffix not in INPUT_MEDIA_TYPES:
                     raise ValueError(
-                        "Artifact input is missing or outside the admitted formats and bounds"
+                        "Artifact input is missing or outside the admitted formats"
+                    )
+                if ref.byte_size > self._limits.file_bytes:
+                    raise _InputLimitError(
+                        "analysis_input_too_large",
+                        "One Python input file is over the size limit.",
+                        {
+                            "name": name,
+                            "byte_size": ref.byte_size,
+                            "limit_bytes": self._limits.file_bytes,
+                        },
                     )
                 payload = await self._artifacts.read_ref(ref)
                 content, media_type, extension = (
@@ -1516,20 +1581,28 @@ class AnalysisCapabilityDomain:
                     for item in ref.provenance.resource_bindings
                     if item.source_id != SCRATCHPAD_SOURCE_ID
                 }
-                if name in requested:
-                    await self._validate_candidate(
-                        state,
-                        OutputCandidate(
-                            name, ref.filename, media_type, content, ref.sha256
-                        ),
-                        compute,
-                        cell_deadline,
-                    )
             state.session.writer.retain_analysis_sensitivity(state.sensitivity)
             if name not in requested:
                 continue
-            if state.input_bytes + len(content) > self._limits.input_bytes:
-                raise ValueError("Run captured-input byte allowance exhausted")
+            needed += len(content)
+            if state.input_bytes + needed <= self._limits.input_bytes:
+                staged.append((name, str(kind), content, media_type, extension, facts))
+        if state.input_bytes + needed > self._limits.input_bytes:
+            raise self._bytes_limit_error(state, needed)
+        for name, kind, content, media_type, extension, facts in staged:
+            if kind == "artifact":
+                await self._validate_candidate(
+                    state,
+                    OutputCandidate(
+                        name,
+                        f"{name}{extension}",
+                        media_type,
+                        content,
+                        str(facts["result_sha256"]),
+                    ),
+                    compute,
+                    cell_deadline,
+                )
             filename = f"input-{secrets.token_hex(16)}{extension}"
             descriptor = os.open(
                 state.worker.scratch / filename,
@@ -1551,6 +1624,22 @@ class AnalysisCapabilityDomain:
                 state.input_facts.append(input_fact)
         state.input_references = references
         return manifest
+
+    def _bytes_limit_error(
+        self, state: _RunAnalysis, requested: int | None = None
+    ) -> _InputLimitError:
+        limit = self._limits.input_bytes
+        remaining = limit - state.input_bytes
+        return _InputLimitError(
+            "analysis_input_bytes_limited",
+            f"Python holds at most {limit:,} bytes of inputs at once and has room for "
+            f"{remaining:,} more. Those already installed are still available.",
+            {
+                "limit_bytes": limit,
+                "remaining_bytes": remaining,
+                **({} if requested is None else {"requested_bytes": requested}),
+            },
+        )
 
     async def close_run(self, run_id: str) -> None:
         state = self._runs.get(run_id)
@@ -1607,7 +1696,7 @@ class AnalysisCapabilityDomain:
                         "tool_calls_attempted": state.session.evidence.tool_calls_attempted,
                         "outer_tool_calls": state.session.evidence.outer_tool_counts(),
                         "child_attempted": state.session.evidence.programmatic_tool_calls_attempted,
-                        "input_bytes": state.input_bytes,
+                        "input_bytes": state.closed_input_bytes + state.input_bytes,
                         "candidate_bytes": sum(
                             len(value[0].content) for value in state.candidates.values()
                         ),

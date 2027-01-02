@@ -320,12 +320,14 @@ class ScratchQueries:
         columns = cast(tuple[str, ...], payload["columns"])
         rows = cast(tuple[Mapping[str, object], ...], payload["rows"])
         if payload["truncated"]:
+            reason = cast(tuple[str, ...], payload["truncation_reasons"])[0]
             raise ArtifactError(
                 "artifact_incomplete_export",
                 "The scratchpad export passed its row or byte bound; nothing "
                 "was exported.",
                 {
-                    "reason": "row_limit",
+                    "reason": reason,
+                    "limit": payload[reason],
                     "completed_rows": len(rows),
                     "completed_columns": len(columns),
                     "completed_bytes": cast(int, payload["utf8_bytes"]),

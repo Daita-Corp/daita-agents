@@ -7,9 +7,13 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import TYPE_CHECKING
 
 from .._json import FrozenJsonObject, canonical_json
 from ..llm.models import ModelSensitivity
+
+if TYPE_CHECKING:
+    from ..capabilities import CapabilityInputError
 
 
 class AnalysisTraceCapacityError(ValueError):
@@ -37,7 +41,12 @@ class ProgrammaticReadBroker:
     ]
 
     capture: Callable[
-        [str, Mapping[str, object], ModelSensitivity, str | None],
+        [
+            str,
+            Mapping[str, object],
+            ModelSensitivity,
+            str | CapabilityInputError | None,
+        ],
         Awaitable[ProgrammaticReadResult],
     ]
 

@@ -50,7 +50,9 @@ A later cell then starts a fresh interpreter and its result says
 code is never replayed and its consumption remains charged. Reuse retained variables after successful cells and
 ordinary Python errors instead of rereading or recomputing sufficient inputs.
 Replacement is subject to remaining allowances and verified cleanup; it does not
-restore variables from the lost interpreter.
+restore variables from the lost interpreter. Inputs the lost interpreter held no
+longer count toward the input limits. Files it captured remain, and the result lists
+them in `captured_inputs` so they can be bound again without another query.
 
 Write output files using relative flat filenames in the scratch current directory.
 Register them with `outputs.add('answer', 'answer.json')`: the logical name must
@@ -248,8 +250,11 @@ continues through existing artifact delivery and approval controls.
 `AgentConfig.analysis_limits` accepts `daita.config.AnalysisLimits`. Defaults are
 30 seconds per cell, 120 cumulative CPU seconds, 1.5 GiB RSS per worker, 64 MiB
 scratch and 256 scratch files. Call time is also bounded by the remaining run
-deadline. Captured inputs and immutable output snapshots each have a 64 MiB run
-ceiling; individual artifact/parser inputs are at most 16 MiB. Cells allow 64 KiB
+deadline. An interpreter holds at most 16 inputs and 64 MiB of them, captures
+included; immutable output snapshots have a 64 MiB run ceiling; individual
+artifact/parser inputs are at most 16 MiB. An input over one of these limits is
+refused before any code runs: the error names the limit, nothing is charged and the
+interpreter keeps its variables. Cells allow 64 KiB
 source, 16 KiB each stdout/stderr, sixteen child attempts and 1 MiB total RPC.
 Broker delivery is bounded to 60 KiB per normalized result. Trace admission
 reserves completion capacity within four MiB and 256 records per run.
@@ -339,8 +344,8 @@ bounded preview. There is no DuckDB file in the sandbox; to keep a
 Python-computed table, write it as a CSV or Parquet output and join it back as
 an artifact input.
 
-A run can capture 16 tables of up to 100,000 rows each. They do not count toward
-the 8 files a run may save, but the limit on a run's artifact bytes covers both.
+An interpreter can hold 16 captured tables of up to 100,000 rows each. They do not
+count toward the 8 files a run may save, but the limit on a run's artifact bytes covers both.
 
 Capture accepts only the authenticated, loaded relational Arrow export. It uses
 one ordinary child call, suspends the interpreter, releases computation capacity,

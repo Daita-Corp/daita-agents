@@ -148,7 +148,9 @@ def _rows(output: Mapping[str, object]) -> list[dict[str, object]]:
     return [dict(row) for row in rows]
 
 
-async def test_saved_tables_keep_provenance_join_and_export(tmp_path: Path) -> None:
+async def test_saved_tables_keep_provenance_join_and_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     agent, orders, customers = await _agent(tmp_path.resolve())
     both = (orders, customers)
     try:
@@ -227,6 +229,20 @@ async def test_saved_tables_keep_provenance_join_and_export(tmp_path: Path) -> N
             ["north", "14.0"],
             ["south", "4.0"],
         ]
+
+        # An export that is too large says which limit stopped it.
+        with monkeypatch.context() as patch:
+            patch.setattr("daita.domains.data.export_capabilities.MAX_CSV_BYTES", 16)
+            large = await _call(
+                agent,
+                {
+                    "source": "scratchpad",
+                    "sql": "SELECT * FROM by_region",
+                    "output": "csv",
+                },
+                both,
+            )
+        assert large["error"]["details"]["reason"] == "byte_limit", large  # type: ignore[index]
 
         # An artifact comes back in as an input.
         again = await _call(

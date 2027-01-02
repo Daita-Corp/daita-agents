@@ -25,6 +25,7 @@ from daita import (
     HttpSource,
     IntervalSchedule,
     RoutineIntent,
+    SQLiteSource,
 )
 from daita._json import canonical_json
 from daita.adapters.analytical_workspace.native import NativePythonWorker
@@ -1749,5 +1750,100 @@ async def test_capture_metadata_delivery_bound_keeps_committed_reference(
             json.loads(canonical_json(child.facts["result"]))["artifact"]["sha256"]
             == reference.sha256
         )
+    finally:
+        await agent.close()
+
+
+async def test_an_input_over_a_limit_is_refused_without_losing_the_session(tmp_path):
+    database = tmp_path / "numbers.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE numbers (n INTEGER)")
+        connection.executemany(
+            "INSERT INTO numbers VALUES (?)", [(n,) for n in range(1000)]
+        )
+    limit = 12_000  # One 8,000-byte column fits; two do not.
+    query = {"source": "Numbers", "sql": "SELECT n FROM numbers", "output": "arrow"}
+
+    def capture(call_id, name):
+        arguments = {**query, "filename": f"{name}.arrow"}
+        return _tool(
+            call_id,
+            "python_execute",
+            {
+                "code": f"r = tools.capture('data_query', {arguments!r}, name={name!r})\n"
+                "kept = 41\nprint(r['output'].get('error', {}).get('code'))"
+            },
+        )
+
+    def bind(call_id, *names):
+        return _tool(
+            call_id,
+            "python_execute",
+            {
+                "code": f"print(len(open(inputs.path({names[0]!r}), 'rb').read()))",
+                "inputs": {
+                    name: {"kind": "artifact", "name": "a.arrow"} for name in names
+                },
+            },
+        )
+
+    model = ToolboxAwareMockModelProvider(
+        (
+            _tool(
+                "load",
+                "toolbox_load",
+                {"tool_names": ["data_query", "python_execute"]},
+            ),
+            capture("first", "a"),
+            capture("second", "b"),
+            bind("over", "c"),
+            bind("many", *(f"n{index}" for index in range(16))),
+            _tool("after", "python_execute", {"code": "print(kept + 1)"}),
+            _tool(
+                "lost",
+                "python_execute",
+                {"code": "import time\ntime.sleep(30)", "timeout_seconds": 1},
+            ),
+            bind("again", "c"),
+            ModelResponse(finish_reason=FinishReason.STOP, text="Done"),
+        )
+    )
+    agent = await Agent.create(
+        "input-limits",
+        root=tmp_path,
+        model=model,
+        model_profile=replace(_profile(model), context_window_tokens=64000),
+        workspace=workspace_for(tmp_path),
+        config=AgentConfig(analysis_limits=AnalysisLimits(input_bytes=limit)),
+    )
+    try:
+        await agent.attach(SQLiteSource(database, name="Numbers"))
+        result = await agent.run("Load the numbers into Python.")
+        outputs = {
+            call.id: json.loads(canonical_json(output.output))
+            for call, output in (await agent.transcript(result.run_id)).tool_pairs
+            if output is not None
+        }
+        assert outputs["first"]["data"]["stdout"] == "None\n", outputs["first"]
+        size = outputs["first"]["data"]["captured_inputs"][0]["artifact"]["byte_size"]
+        assert outputs["second"]["data"]["stdout"] == "analysis_input_bytes_limited\n"
+
+        over = outputs["over"]["error"]
+        assert over["code"] == "analysis_input_bytes_limited"
+        assert over["details"]["limit_bytes"] == limit
+        assert over["details"]["remaining_bytes"] == limit - size
+        assert over["details"]["requested_bytes"] == size
+        many = outputs["many"]["error"]
+        assert many["code"] == "analysis_input_count_limited"
+        assert many["details"]["limit"] == 16
+
+        after = outputs["after"]["data"]
+        assert after["stdout"] == "42\n"
+        assert after["remaining_allowances"]["input_bytes"] == limit - size
+
+        # A lost session frees its room, and names the files it had captured.
+        assert outputs["lost"]["data"]["status"] == "state_lost"
+        assert outputs["lost"]["data"]["captured_inputs"]
+        assert outputs["again"]["data"]["stdout"] == f"{size}\n", outputs["again"]
     finally:
         await agent.close()
