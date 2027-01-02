@@ -438,7 +438,8 @@ class DaitaApp(App[int]):
                 initial_help=(
                     "This agent's saved model settings are no longer compatible "
                     "with this Daita release. Choose a provider and model to "
-                    "replace them. The agent's conversations, memory, sources, "
+                    "replace them. A task whose own model can't be used goes back "
+                    "to it. The agent's conversations, memory, sources, "
                     "and other data are preserved."
                 )
             )

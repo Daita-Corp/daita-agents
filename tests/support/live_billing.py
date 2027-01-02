@@ -230,6 +230,34 @@ async def _store_credential(value: str) -> None:
     await keychain().set(CREDENTIAL, value)
 
 
+class SubscriptionKeychain(KeychainSecretProvider):
+    """Give a saved agent its own copy of the ChatGPT login.
+
+    Codex rotates refresh tokens, so a login the agent refreshes also replaces the
+    stored one; otherwise the next live run would have to log in again.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(service_name=KEYCHAIN_SERVICE)
+        self._copies: set[SecretReference] = set()
+
+    async def login(self) -> str:
+        return await asyncio.to_thread(_stored_credential)
+
+    async def set(self, reference: SecretReference, value: str) -> None:
+        self._copies.add(reference)
+        await super().set(reference, value)
+        await _store_credential(value)
+
+    async def delete(self, reference: SecretReference) -> None:
+        await super().delete(reference)
+        self._copies.discard(reference)
+
+    async def forget_copies(self) -> None:
+        for reference in tuple(self._copies):
+            await self.delete(reference)
+
+
 async def _login() -> None:
     from daita.llm.subscription_auth import (
         CodexDevicePrompt,
@@ -281,6 +309,7 @@ __all__ = [
     "CLAUDE_CODE_PROVIDER",
     "SUBSCRIPTION_ENV",
     "SUBSCRIPTION_PROVIDER",
+    "SubscriptionKeychain",
     "api_equivalent_cost",
     "cost_cap",
     "keychain",

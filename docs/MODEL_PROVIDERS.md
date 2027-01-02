@@ -69,6 +69,44 @@ await agent.disconnect_model(provider="openai")  # deletes its key
 The host routes are `GET /model/connections` and
 `DELETE /model/connections/{provider}`.
 
+## Different models for routines, jobs and sub-runs
+
+One main model does everything until you choose otherwise. Below your connections,
+`/model` lists **Routines**, **Jobs** and **Sub-runs**. Open one, choose a connected
+provider or connect another, then choose a model. Each can use a different provider, and
+all of them can work at once. `/settings` lists the ones you set.
+
+```python
+from daita import ModelTask
+
+await agent.configure_model(
+    provider="anthropic", model="claude-haiku-5-5", task=ModelTask.SUBRUN
+)
+agent.task_routes  # the tasks that have their own model
+await agent.clear_task_model(task=ModelTask.SUBRUN)
+```
+
+- Routines and jobs without their own model use the main one. Sub-runs use the model of
+  the job or routine that started them. Changing the main model changes only what has
+  no model of its own.
+- A task's model is checked before it is saved, and applies to runs that start
+  afterwards. A job that goes on in a new run uses the model jobs have then.
+- If a task's model fails, its run retries or fails as usual. It never moves to the
+  main model, which could change what you pay and which company sees your data.
+- Sub-runs on another provider send it the goal, the context and what they read.
+- There is one login per provider and address. A new key, entered for any task or the
+  main model, replaces it everywhere it is used.
+- A provider that a task uses can't be disconnected; choose another model for that task
+  first.
+- An MCP tool must fit every model in use, so attaching one, or choosing a model, is
+  refused when they don't fit.
+- If this release can no longer use a saved task model, the agent asks you to replace its
+  model settings, as it does for the main model. That task then uses the main model.
+- Library users pass `AgentConfig(model_route=..., task_routes={ModelTask.JOB: route})`.
+
+The choices are saved in `config.json` under `task_routes`, each in the same form as
+`model_route`. The host routes are `POST /model` with `task` and `POST /model/clear-task`.
+
 ## Platform identity
 
 User setup is in [Amazon Bedrock](AMAZON_BEDROCK.md).

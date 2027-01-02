@@ -27,6 +27,7 @@ MEMBERS = frozenset(
         "home",
         "model_profile",
         "model_route",
+        "task_routes",
         "workspace",
         "session_source_id",
     }
@@ -40,6 +41,7 @@ def status(host: Host, agent: Agent) -> dict[str, object]:
         "home": agent.home,
         "model_profile": agent.model_profile,
         "model_route": agent.model_route,
+        "task_routes": agent.task_routes,
         "workspace": agent.workspace,
         "session_source_id": agent.session_source_id,
         "background": agent.background_status(),

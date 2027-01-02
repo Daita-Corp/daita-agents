@@ -1399,7 +1399,7 @@ def save_reason(card: Mapping[str, object], *, created: bool) -> str:
         if "anything_else" in card
         else "asks before any write"
     )
-    return f"Save this routine? Each run uses the agent's current model and {asks}."
+    return f"Save this routine? Each run uses the model set for routines and {asks}."
 
 
 def _local(value: datetime, zone: tzinfo) -> str:

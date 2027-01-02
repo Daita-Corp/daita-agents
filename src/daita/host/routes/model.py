@@ -24,6 +24,7 @@ from . import (
 
 TABLE = (
     Route("POST", "/model", "configure_model", changes_model=True),
+    Route("POST", "/model/clear-task", "clear_task_model", changes_model=True),
     Route("GET", "/model/connections", "list_model_connections"),
     Route("DELETE", "/model/connections/{provider}", "disconnect_model"),
     Route("GET", "/model/explicit-limits", "model_requires_explicit_limits"),

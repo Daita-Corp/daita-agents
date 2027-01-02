@@ -173,6 +173,9 @@ table changes.
   provider. The model in use becomes the first entry, with its login. Keys that
   earlier versions deleted when you switched can't be recovered.
 
+  It also gains `task_routes`, empty after the upgrade: routines, jobs and sub-runs keep
+  using the main model until you give them their own.
+
 ## One compatibility authority
 
 `src/daita/storage/home_migrations/registry.py` is the sole compatibility

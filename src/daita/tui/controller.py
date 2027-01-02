@@ -62,7 +62,7 @@ from daita.llm.provider_definitions import (
     AuthenticationMode,
     provider_definition,
 )
-from daita.llm.routing import ModelRouteCandidate
+from daita.llm.routing import ModelRoute, ModelRouteCandidate, ModelTask
 from daita.memory.capabilities import MEMORY_SET_TOOL_NAME
 from daita.observation import AgentObserver
 from daita.routines.capabilities import ROUTINE_CREATE_CAPABILITY_ID
@@ -295,10 +295,16 @@ class PresentationController:
         )
 
     def model_label(self) -> str:
-        agent = self.require_agent()
-        route = agent.model_route
-        if route is None:
-            return "model not configured"
+        route = self.require_agent().model_route
+        return "model not configured" if route is None else self._route_label(route)
+
+    def task_model(self, task: ModelTask) -> ModelRouteCandidate | None:
+        """The task's own model, or None while it uses another one's."""
+
+        route = self.require_agent().task_routes.get(task)
+        return None if route is None else route.candidates[0]
+
+    def _route_label(self, route: ModelRoute) -> str:
         candidate = route.candidates[0]
         _provider, _sep, model = candidate.provider_id.partition(":")
         label = model or candidate.provider_id
@@ -326,6 +332,9 @@ class PresentationController:
     async def disconnect_model(self, *, provider: str) -> None:
         await self.require_agent().disconnect_model(provider=provider)
 
+    async def clear_task_model(self, *, task: ModelTask) -> None:
+        await self.require_agent().clear_task_model(task=task)
+
     async def source_summary(self) -> str:
         return summarize_sources(await self.require_agent().list_sources())
 
@@ -341,6 +350,7 @@ class PresentationController:
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         profile: str | None = None,
+        task: ModelTask | None = None,
     ) -> None:
         agent = self.require_agent()
         try:
@@ -354,6 +364,7 @@ class PresentationController:
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=reasoning_effort,
                 profile=profile,
+                task=task,
             )
         except AgentModelConfigurationError as error:
             raise UserInputError(
@@ -1739,6 +1750,11 @@ class PresentationController:
                         if candidate.secret_reference is not None
                         else "not required"
                     )
+                ),
+                *(
+                    f"  {task.label.capitalize():<10} "
+                    + safe_display(self._route_label(own), fallback="model")
+                    for task, own in agent.task_routes.items()
                 ),
             ]
         )

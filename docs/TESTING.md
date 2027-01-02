@@ -390,6 +390,13 @@ of failing. Enable them with `DAITA_RUN_LIVE_JOBS=1`;
 choose the model with `DAITA_LIVE_JOBS_MODEL_ID` and, under API billing, its key
 with `DAITA_LIVE_JOBS_LLM_API_KEY`.
 
+One further case gives an agent a different provider for each kind of work: chat and
+sub-runs on the ChatGPT subscription, jobs and routines on the Claude one. It checks
+the real totals and which provider answered every model call. It needs both logins
+and `DAITA_LIVE_BILLING=subscription`, so it has its own switch,
+`DAITA_RUN_LIVE_TASK_MODELS=1`, on top of `DAITA_RUN_LIVE_JOBS=1`, and is not part of
+the live smoke list.
+
 The analysis-job cases (`tests/live/jobs/test_analysis_jobs.py`, same switch and
 model settings, macOS ARM64 with the analysis runtime) give a job a synthetic
 20,000-row registry with planted problems. One case runs straight through, one

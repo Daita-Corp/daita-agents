@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .llm.models import ModelCallPolicy
-from .llm.routing import ModelRoute
+from .llm.routing import ModelRoute, ModelTask
 from .loop.models import LoopLimits
 
 if TYPE_CHECKING:
@@ -223,6 +225,8 @@ class AgentConfig:
     admission_observations: bool = False
     # Additional source types; the built-in types are always registered.
     source_types: tuple[SourceType, ...] = ()
+    # Work that uses another model than ``model_route``.
+    task_routes: Mapping[ModelTask, ModelRoute] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         from .sources.registry import SourceType
@@ -253,6 +257,16 @@ class AgentConfig:
             not isinstance(item, SourceType) for item in self.source_types
         ):
             raise TypeError("source_types must be a tuple of SourceType")
+        if not isinstance(self.task_routes, Mapping) or any(
+            not isinstance(task, ModelTask) or not isinstance(route, ModelRoute)
+            for task, route in self.task_routes.items()
+        ):
+            raise TypeError("task_routes must map ModelTask to ModelRoute")
+        if self.task_routes and self.model_route is None:
+            raise ValueError("task_routes require a model_route")
+        object.__setattr__(
+            self, "task_routes", MappingProxyType(dict(self.task_routes))
+        )
 
 
 __all__ = [

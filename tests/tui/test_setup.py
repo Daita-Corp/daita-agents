@@ -20,7 +20,7 @@ from daita.host.client import RemoteAgent
 from daita.llm.discovery import DiscoveredModel
 from daita.llm.models import FinishReason, ModelProfile, ModelResponse, ToolCall
 from daita.llm.providers.mock import MockModelProvider
-from daita.llm.routing import ModelRoute, ModelRouteCandidate
+from daita.llm.routing import ModelRoute, ModelRouteCandidate, ModelTask
 from daita.security import EmptySecretProvider
 from daita.sources.models import SourceHealth
 from daita.sources.registry import SourceTestResult
@@ -688,8 +688,10 @@ class _ConnectedAgent:
     """An agent with saved connections; ``rejects`` names a provider whose key fails."""
 
     def __init__(self, *connections: ModelRouteCandidate, rejects: str = "") -> None:
+        self.name = "connected"
         self.connections = connections
         self.model_route = ModelRoute(connections[:1])
+        self.task_routes: dict[ModelTask, ModelRoute] = {}
         self.rejects = rejects
         self.configured: list[dict[str, Any]] = []
 
@@ -709,6 +711,13 @@ class _ConnectedAgent:
         self.configured.append(
             {key: value for key, value in values.items() if value is not None}
         )
+        task = values.get("task")
+        if task is not None:
+            chosen = f"{values['provider']}:{values['model']}"
+            self.task_routes[task] = ModelRoute((_connection(chosen),))
+
+    async def clear_task_model(self, *, task: ModelTask) -> None:
+        del self.task_routes[task]
 
     def model_requires_explicit_limits(self, **_: str) -> bool:
         return True
@@ -746,13 +755,71 @@ async def test_model_list_switches_in_one_step_and_disconnects():
         await pilot.press("down", "d")
         await settle_until(pilot, lambda: isinstance(app.screen, ConfirmScreen))
         await pilot.press("y")
-        await settle_until(pilot, lambda: listing.option_count == 3)
+        await settle_until(pilot, lambda: len(agent.connections) == 2)
         assert app.screen is screen
 
         await pilot.press("down", "enter")
         assert await asyncio.wait_for(choosing, 5) is True
         app.exit(0)
     assert agent.configured == [{"provider": "ollama"}]
+
+
+@pytest.mark.tui_driven
+async def test_model_list_gives_jobs_another_providers_model_and_takes_it_back():
+    app = DaitaApp(start_bootstrap=False, workspace=workspace_for(None))
+    agent = _ConnectedAgent(
+        _connection("anthropic:claude-test", "a"), _connection("acme:tiny", "b")
+    )
+    app.controller.agent = agent  # type: ignore[assignment]
+
+    async def pick(pilot: Any, identity: str) -> None:
+        listing = app.screen.query_one("#model-connections", OptionList)
+        listing.highlighted = listing.get_option_index(identity)
+        await pilot.press("enter")
+
+    async with app.run_test(size=(90, 40)) as pilot:
+        choosing = asyncio.create_task(app._choose_model())
+        await settle_until(
+            pilot, lambda: isinstance(app.screen, ModelConnectionsScreen)
+        )
+        main = app.screen
+        await pilot.pause()
+
+        def job_row() -> str:
+            listing = main.query_one("#model-connections", OptionList)
+            return str(listing.get_option("+job").prompt)
+
+        before = job_row()
+        await pick(pilot, "+job")
+        await settle_until(pilot, lambda: app.screen is not main)
+        await pilot.pause()
+        # What acts on a saved login is not offered while choosing for one task.
+        await pilot.press("d")
+        await pilot.pause()
+        assert len(agent.connections) == 2
+        await pick(pilot, "acme")
+        await settle_until(pilot, lambda: isinstance(app.screen, ModelSetupScreen))
+        await pilot.pause()
+        app.screen.query_one("#model-id", Input).value = "tiny"
+        app.screen.query_one("#model-context", Input).value = "64000"
+        app.screen.query_one("#model-output", Input).value = "2000"
+        app.screen.query_one("#model-base-url", Input).value = "https://acme.test/v1"
+        app.screen.query_one("#save-model", Button).press()
+        await settle_until(pilot, lambda: app.screen is main)
+        await settle_until(pilot, lambda: "tiny" in job_row())
+        assert agent.configured[-1]["task"] is ModelTask.JOB
+        assert "tiny" in app.controller._settings_text()
+
+        await pick(pilot, "+job")
+        await settle_until(pilot, lambda: app.screen is not main)
+        await pilot.pause()
+        await pick(pilot, "+same")
+        await settle_until(pilot, lambda: app.screen is main)
+        await settle_until(pilot, lambda: job_row() == before)
+        # The main model never changed, so nothing has to reopen.
+        await pilot.press("escape")
+        assert await asyncio.wait_for(choosing, 5) is False
+        app.exit(0)
 
 
 @pytest.mark.tui_driven

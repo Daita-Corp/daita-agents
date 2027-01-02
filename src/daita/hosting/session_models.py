@@ -1,4 +1,4 @@
-"""Hold the model each run uses, so an open agent can change models."""
+"""Hold the models each run uses, so an open agent can change models."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from ..llm.models import ModelProfile
 from ..llm.protocols import ManagedModelProvider
-from ..llm.routing import ModelRoute
+from ..llm.routing import ModelRoute, ModelTask
 from ..loop.driver import AgentLoop, ContextBuilder
 from ..security import SecretReference
 
@@ -32,13 +32,14 @@ class SessionModel:
     contracts: Mapping[str, str] = field(default_factory=dict)
     # Closed after its last run; None when the caller owns the provider.
     provider: ManagedModelProvider | None = None
-    # The runs using it, plus one while it is the agent's own model.
+    # The runs using it, plus one while the agent gives it to new runs.
     users: int = 1
 
 
 class SessionModels:
-    """The agent's model, and the models its runs in progress started with.
+    """The agent's models, and those its runs in progress started with.
 
+    The agent has a main model, and may have another one for each ``ModelTask``.
     A run keeps the model it started with (invariant 6), whatever model the
     agent changes to meanwhile. A model closes when nothing uses it any more,
     and only then is a login it needed deleted.
@@ -48,50 +49,85 @@ class SessionModels:
         self,
         model: SessionModel,
         *,
+        tasks: Mapping[ModelTask, SessionModel] | None = None,
         delete_login: Callable[[SecretReference], Awaitable[None]] | None = None,
         close_seconds: float = 1.0,
     ) -> None:
         self._latest = model
-        self._open = [model]
+        self._tasks = dict(tasks or {})
+        self._open = [model, *self._tasks.values()]
         self._delete_login = delete_login
         self._close_seconds = close_seconds
         self._retired: set[SecretReference] = set()
-        self._held: ContextVar[SessionModel | None] = ContextVar(
-            "daita_session_model", default=None
+        # What the current run is, and the model it holds.
+        self._held: ContextVar[tuple[ModelTask | None, SessionModel] | None] = (
+            ContextVar("daita_session_model", default=None)
         )
 
     @property
     def latest(self) -> SessionModel:
-        """The agent's model, which the next run uses."""
+        """The agent's main model, which the next chat run uses."""
 
         return self._latest
+
+    @property
+    def assigned(self) -> Mapping[ModelTask | None, SessionModel]:
+        """The main model under None, and each task's own model."""
+
+        assigned: dict[ModelTask | None, SessionModel] = {None: self._latest}
+        for task, model in self._tasks.items():
+            assigned[task] = model
+        return assigned
+
+    def for_task(self, task: ModelTask | None) -> SessionModel:
+        """The model the next run of ``task`` uses."""
+
+        own = None if task is None else self._tasks.get(task)
+        if own is not None:
+            return own
+        return self.current if task is ModelTask.SUBRUN else self._latest
 
     @property
     def current(self) -> SessionModel:
         """The model of the run executing this code, else the agent's own."""
 
-        return self._held.get() or self._latest
+        held = self._held.get()
+        return self._latest if held is None else held[1]
 
     @property
     def replaced(self) -> bool:
-        """Whether the agent has changed models since the current run started."""
+        """Whether a run like the current one would now start on another model."""
 
-        return self.current is not self._latest
+        held = self._held.get()
+        return held is not None and held[1] is not self.for_task(held[0])
 
-    def switch(self, model: SessionModel) -> SessionModel:
-        """Use ``model`` for what starts from now on; release the one returned."""
+    def switch(
+        self, model: SessionModel | None, task: ModelTask | None = None
+    ) -> SessionModel | None:
+        """Use ``model`` for what starts from now on; release the one returned.
 
-        previous, self._latest = self._latest, model
-        self._open.append(model)
+        None takes a task's own model away.
+        """
+
+        previous: SessionModel | None
+        if task is None:
+            assert model is not None
+            previous, self._latest = self._latest, model
+        else:
+            previous = self._tasks.pop(task, None)
+            if model is not None:
+                self._tasks[task] = model
+        if model is not None:
+            self._open.append(model)
         return previous
 
     @asynccontextmanager
-    async def hold(self) -> AsyncIterator[None]:
-        """Use the agent's model of this moment until the block ends."""
+    async def hold(self, task: ModelTask | None = None) -> AsyncIterator[None]:
+        """Use the model ``task`` has at this moment until the block ends."""
 
-        model = self._latest
+        model = self.for_task(task)
         model.users += 1
-        token = self._held.set(model)
+        token = self._held.set((task, model))
         try:
             yield
         finally:

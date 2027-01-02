@@ -37,7 +37,7 @@ its own phase cap (`call_policy.input_count_timeout_seconds`, at most 60).
 Monotonic deadlines are runtime-only; policy durations and both retry ceilings
 are serialized and included in the machine model-contract digests that a run's
 scope fixes when it starts. Routines no longer freeze routes: each occurrence
-uses the agent's current model routes and normal run limits, bound when that
+uses the current routes of its `ModelTask` and normal run limits, bound when that
 run starts, and so does each job run and sub-run.
 Counting transport failures retain their canonical cause and proven zero generation
 usage; invalid count data and unsupported counting remain permanent admission
@@ -208,5 +208,13 @@ provider, latest used first, with the current route's first candidate among them
 works on the raw entries, so one this release can't admit survives with its key,
 and it deletes a keychain entry only when nothing in the saved document refers to
 it any more. A connection never affects a run; only the route does.
+
+`task_routes`, in `AgentConfig` and `config.json`, gives a `ModelTask` (routines, jobs,
+sub-runs) its own route. `SessionModels.for_task` chooses: the task's route, else for
+sub-runs the model of the run that started them, else `model_route`. Each route has its
+own router, loop, context builder and contract digests, so a run's context limit and
+frozen scope match the model it uses, and a failure never crosses from one route to
+another. `configure_model(task=...)` writes one with the same checks as the main route; a
+new key is copied to every saved route with the same provider and address.
 
 Do not add provider branches to `AgentLoop`.

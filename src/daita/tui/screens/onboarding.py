@@ -29,7 +29,7 @@ from ...llm.provider_definitions import (
     provider_definition,
     reasoning_efforts,
 )
-from ...llm.routing import ModelRouteCandidate
+from ...llm.routing import ModelRouteCandidate, ModelTask
 from ..models import BUILTIN_PROVIDER_IDS, MODEL_SUGGESTIONS, PROVIDERS, PickerOption
 from ..projection import connection_notice
 from ..sanitization import safe_display, sanitize_terminal_text
@@ -89,12 +89,17 @@ class AgentCreateScreen(Screen[str | None]):
             )
 
 
-# Not a provider name, so it never collides with a saved connection.
+# Not provider names, so they never collide with a saved connection.
 _CONNECT_ANOTHER = "+connect"
+_NO_OWN_MODEL = "+same"
+_TASKS = {f"+{task.value}": task for task in ModelTask}
 
 
 class ModelConnectionsScreen(Screen[bool]):
-    """The saved model connections: switch to one, disconnect it or add another."""
+    """The saved model connections: switch to one, disconnect it or add another.
+
+    With ``task`` it chooses the model of that work instead.
+    """
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
@@ -107,15 +112,23 @@ class ModelConnectionsScreen(Screen[bool]):
         connections: tuple[ModelRouteCandidate, ...],
         *,
         initial_help: str | None = None,
+        task: ModelTask | None = None,
     ) -> None:
         super().__init__()
         self._connections = connections
-        self._help = initial_help or "Press Enter to use a model."
+        self._model_task = task
+        self._help = initial_help or (
+            "Press Enter to use a model."
+            if task is None
+            else "Choose a provider, then one of its models."
+        )
         self._busy = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id="onboard", classes="control-panel"):
-            yield Label("Choose a model", id="onboard-title", markup=False)
+            yield Label(
+                _model_title(self._model_task), id="onboard-title", markup=False
+            )
             yield Static(self._help, id="model-help", markup=False)
             yield OptionList(id="model-connections")
             yield Label("", id="onboard-error", markup=False)
@@ -128,6 +141,10 @@ class ModelConnectionsScreen(Screen[bool]):
     def action_cancel(self) -> None:
         if not self._busy:
             self.dismiss(False)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Both act on a saved connection, not on what one task uses.
+        return self._model_task is None or action not in {"reasoning", "disconnect"}
 
     def action_reasoning(self) -> None:
         self._start(self._change_reasoning())
@@ -147,16 +164,43 @@ class ModelConnectionsScreen(Screen[bool]):
     def _show_connections(self) -> None:
         listing = self.query_one("#model-connections", OptionList)
         listing.clear_options()
-        in_use = self.app.controller.provider_in_use()  # type: ignore[attr-defined]
+        controller = self.app.controller  # type: ignore[attr-defined]
+        if self._model_task is not None:
+            self._show_task_choices(listing, controller.task_model(self._model_task))
+            return
+        in_use = controller.provider_in_use()
         for connection in self._connections:
-            provider, model, label = _describe(connection)
-            state = "in use" if provider == in_use else "ready"
-            parts = (model, connection.reasoning_effort, label, state)
-            listing.add_option(
-                Option(Text("  ·  ".join(part for part in parts if part)), id=provider)
-            )
+            state = "in use" if _describe(connection)[0] == in_use else "ready"
+            listing.add_option(_option(connection, state))
         listing.add_option(Option("Connect another provider", id=_CONNECT_ANOTHER))
+        if in_use is not None:
+            listing.add_option(None)
+            for identity, task in _TASKS.items():
+                own = controller.task_model(task)
+                listing.add_option(
+                    Option(
+                        Text(f"{task.label.capitalize()}  ·  {_task_model(task, own)}"),
+                        id=identity,
+                    )
+                )
         listing.highlighted = 0
+
+    def _show_task_choices(
+        self, listing: OptionList, own: ModelRouteCandidate | None
+    ) -> None:
+        assert self._model_task is not None
+        listing.add_option(
+            Option(_task_model(self._model_task, None).capitalize(), id=_NO_OWN_MODEL)
+        )
+        listing.highlighted = 0
+        for connection in self._connections:
+            provider, _model, label = _describe(connection)
+            if own is not None and _describe(own)[0] == provider:
+                listing.add_option(_option(own, "in use", provider_first=True))
+                listing.highlighted = listing.option_count - 1
+            else:
+                listing.add_option(Option(Text(label), id=provider))
+        listing.add_option(Option("Connect another provider", id=_CONNECT_ANOTHER))
 
     def _highlighted(self) -> ModelRouteCandidate | None:
         listing = self.query_one("#model-connections", OptionList)
@@ -165,8 +209,42 @@ class ModelConnectionsScreen(Screen[bool]):
         identity = listing.get_option_at_index(listing.highlighted).id
         return _saved_for(self._connections, identity)
 
+    async def _choose_task_model(self, task: ModelTask) -> None:
+        if not await self.app._await_modal(  # type: ignore[attr-defined]
+            ModelConnectionsScreen(self._connections, task=task)
+        ):
+            return
+        self._connections = await self.app.controller.model_connections()  # type: ignore[attr-defined]
+        self._show_connections()
+        listing = self.query_one("#model-connections", OptionList)
+        listing.highlighted = listing.get_option_index(f"+{task.value}")
+
+    async def _use_no_own_model(self, task: ModelTask) -> None:
+        try:
+            await self.app.controller.clear_task_model(task=task)  # type: ignore[attr-defined]
+        except Exception as failure:
+            self.query_one("#onboard-error", Label).update(
+                sanitize_terminal_text(
+                    str(failure),
+                    maximum=512,
+                    preserve_lines=False,
+                    fallback="The change could not be saved.",
+                )
+            )
+            return
+        self.dismiss(True)
+
     async def _choose(self, identity: str | None) -> None:
         connection = _saved_for(self._connections, identity)
+        if self._model_task is not None:
+            if identity == _NO_OWN_MODEL:
+                await self._use_no_own_model(self._model_task)
+            else:
+                await self._open_form(connection)
+            return
+        if identity in _TASKS:
+            await self._choose_task_model(_TASKS[identity])
+            return
         in_use = self.app.controller.provider_in_use()  # type: ignore[attr-defined]
         if connection is None or identity == in_use:
             # The one in use is already chosen: offer its other models.
@@ -231,6 +309,7 @@ class ModelConnectionsScreen(Screen[bool]):
                 connections=self._connections,
                 start=connection,
                 error=error,
+                task=self._model_task,
             )
         ):
             self.dismiss(True)
@@ -285,6 +364,30 @@ def _saved_for(
             if item.provider_id.partition(":")[0] == provider
         ),
         None,
+    )
+
+
+def _model_title(task: ModelTask | None) -> str:
+    return "Choose a model" if task is None else f"Model for {task.label}"
+
+
+def _task_model(task: ModelTask, own: ModelRouteCandidate | None) -> str:
+    if own is not None:
+        _provider, model, label = _describe(own)
+        return "  ·  ".join(p for p in (model, own.reasoning_effort, label) if p)
+    if task is ModelTask.SUBRUN:
+        return "same as the job or routine"
+    return "same as the main model"
+
+
+def _option(
+    connection: ModelRouteCandidate, state: str, *, provider_first: bool = False
+) -> Option:
+    provider, model, label = _describe(connection)
+    level = connection.reasoning_effort
+    parts = (label, model, level) if provider_first else (model, level, label)
+    return Option(
+        Text("  ·  ".join(part for part in (*parts, state) if part)), id=provider
     )
 
 
@@ -359,6 +462,7 @@ class ModelSetupScreen(Screen[bool]):
         connections: tuple[ModelRouteCandidate, ...] = (),
         start: ModelRouteCandidate | None = None,
         error: str | None = None,
+        task: ModelTask | None = None,
     ) -> None:
         """Open empty, on ``start``'s provider, or, with ``error``, filled in."""
 
@@ -366,6 +470,7 @@ class ModelSetupScreen(Screen[bool]):
         self._connections = connections
         self._start = start
         self._start_error = error
+        self._model_task = task
         self._initial_help = initial_help or "Choose a provider, then a model."
         self._provider: str | None = None
         self._model: str | None = None
@@ -377,7 +482,15 @@ class ModelSetupScreen(Screen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="onboard", classes="control-panel"):
-            yield Label("Configure a model", id="onboard-title", markup=False)
+            yield Label(
+                (
+                    "Configure a model"
+                    if self._model_task is None
+                    else _model_title(self._model_task)
+                ),
+                id="onboard-title",
+                markup=False,
+            )
             yield Static(
                 sanitize_terminal_text(
                     self._initial_help,
@@ -598,6 +711,7 @@ class ModelSetupScreen(Screen[bool]):
                 max_output_tokens=output,
                 reasoning_effort=self._reasoning_effort,
                 profile=self._profile_name(),
+                task=self._model_task,
             )
         except Exception as error:
             self.query_one("#model-help", Static).update(
