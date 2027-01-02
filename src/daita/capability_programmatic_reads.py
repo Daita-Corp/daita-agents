@@ -17,6 +17,7 @@ from .artifacts.models import (
     artifact_ref_to_mapping,
 )
 from .capabilities import (
+    CapabilityInputError,
     tool_call_mode,
     tool_route_arguments,
     tool_route_unknown_arguments,
@@ -165,7 +166,7 @@ def programmatic_reader(
         allocation=None,
         allowed: bool | None = None,
         recorded: bool = False,
-        denial: str | None = None,
+        denial: str | CapabilityInputError | None = None,
         result_bytes: int = 60_000,
         capture: bool = False,
     ) -> ProgrammaticReadResult:
@@ -182,7 +183,9 @@ def programmatic_reader(
         started = asyncio.get_running_loop().time()
         try:
             session.cancellation.raise_if_cancelled()
-            if denial is not None:
+            if isinstance(denial, CapabilityInputError):
+                result = _error(child, denial.code, str(denial), denial.details)
+            elif denial is not None:
                 result = _error(
                     child,
                     denial,
@@ -525,7 +528,7 @@ def programmatic_reader(
         name: str,
         arguments: Mapping[str, object],
         sensitivity: ModelSensitivity,
-        denial: str | None,
+        denial: str | CapabilityInputError | None,
     ) -> ProgrammaticReadResult:
         entry = entries.get(name)
         routed = (
