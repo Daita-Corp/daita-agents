@@ -13,8 +13,10 @@ import pytest
 
 import daita.artifacts.delivery as artifact_delivery
 import daita.artifacts.store as artifact_store
+import daita.storage.sql_artifacts as sql_artifacts
 from daita import Agent
 from daita.artifacts.models import (
+    PYTHON_READ_CALL_PREFIX,
     ArtifactDraft,
     ArtifactError,
     ArtifactState,
@@ -464,6 +466,65 @@ async def test_pending_deletion_at_payload_quota_can_recover(
         assert (
             await reopened.read_artifact(result.artifacts[1].artifact_id)
         ).content == b"payload 1"
+    finally:
+        await reopened.close()
+
+
+async def test_python_inputs_do_not_use_up_the_saved_file_limit(
+    artifact_agent, tmp_path, monkeypatch
+):
+    agent, result, _ = artifact_agent
+    saved = result.artifacts[0]
+    store = agent._embedded._artifact_store
+
+    async def commit(call_id):
+        return await store.commit(
+            ArtifactDraft(
+                content=b"rows",
+                suggested_filename=saved.filename,
+                media_type=saved.media_type,
+                sensitivity=saved.sensitivity,
+                provenance=saved.provenance,
+            ),
+            ArtifactPolicy(
+                allowed_media_types=frozenset({saved.media_type}),
+                allowed_authorships=frozenset({saved.provenance.authorship}),
+                allowed_extensions=((saved.media_type, (".txt",)),),
+                artifact_required=True,
+                max_artifact_count=1,
+                max_bytes_per_artifact=1024,
+                max_total_bytes_per_call=1024,
+            ),
+            run_id=saved.run_id,
+            conversation_id=saved.conversation_id,
+            call_id=call_id,
+            capability_id=saved.capability_id,
+        )
+
+    # Room for one more file beside the two the run saved.
+    monkeypatch.setattr(sql_artifacts, "MAX_ARTIFACTS_PER_RUN", 3)
+    monkeypatch.setattr(artifact_store, "MAX_ARTIFACTS_PER_RUN", 3)
+    inputs = [await commit(f"{PYTHON_READ_CALL_PREFIX}{n}") for n in range(4)]
+    await commit("last-file")
+    with pytest.raises(ArtifactError) as refused:
+        await commit("one-file-too-many")
+    assert refused.value.details["limit_kind"] == "count"
+
+    # Bytes still bound the inputs.
+    with monkeypatch.context() as patch:
+        patch.setattr(sql_artifacts, "MAX_ARTIFACT_BYTES_PER_RUN", 1)
+        with pytest.raises(ArtifactError) as too_large:
+            await commit(f"{PYTHON_READ_CALL_PREFIX}large")
+    assert too_large.value.details["limit_kind"] == "bytes"
+
+    # Opening the home counts the same way.
+    await agent.close()
+    reopened = await Agent.open(
+        "deletion", root=tmp_path, workspace=workspace_for(tmp_path)
+    )
+    try:
+        content = (await reopened.read_artifact(inputs[-1].artifact_id)).content
+        assert content == b"rows"
     finally:
         await reopened.close()
 

@@ -2666,7 +2666,7 @@ def _tool_guidance(
             )
             if arrow_export_callable:
                 instructions.append(
-                    "Python Arrow: r = tools.capture('data_query', query_arguments, name='rows') accepts only one sql statement with output='arrow' on the already loaded contract. Check r['is_error'] and retain r['output']['artifact'], including a staging failure. After successful capture, read the installed dataset with pyarrow.ipc.open_file(inputs.path('rows')). The return value is structured evidence; inputs.path uses the exact name supplied to capture. No path is returned on r and directory scanning cannot resolve an authenticated input. Alternatively export, then bind the export by name in python_execute.inputs. A capture is an input, not a saved output; confirm every requested output reference separately. No automatic query/cell replay."
+                    "Python Arrow: r = tools.capture('data_query', query_arguments, name='rows') accepts only one sql statement with output='arrow' on the already loaded contract. Check r['is_error'] and retain r['output']['artifact'], including a staging failure. After successful capture, read the installed dataset with pyarrow.ipc.open_file(inputs.path('rows')). The return value is structured evidence; inputs.path uses the exact name supplied to capture. No path is returned on r and directory scanning cannot resolve an authenticated input. Alternatively export, then bind the export by name in python_execute.inputs. A capture is an input, not a saved output (16 a run, apart from the saved-file limit); confirm every requested output reference separately. No automatic query/cell replay."
                 )
             elif arrow_export_candidate:
                 instructions.append(

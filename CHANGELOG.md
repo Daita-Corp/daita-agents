@@ -280,6 +280,11 @@ upgraded home; it says the home is newer and leaves it unchanged.
   track my lab experiments" and it first searches your sources and the working folder,
   uses the fields it finds and says where they came from, or that it found none. Before,
   it made a general schema and did not look unless told to.
+- **Handing tables to Python no longer uses up the files a run may save.** Each table
+  counted toward the limit of 8 files a run, so Python could not read a working table
+  of more than 800,000 rows, and a run that read several had none left for its charts.
+  A run can now hand Python 16 tables and still save 8 files; the limit on their total
+  size is unchanged. The agent is also told both limits.
 - **Python can compute on a page `api_fetch` read without a source.** The tool told the
   model to pass the page to `python_execute`, but that always failed and closed the
   Python session. Code in a cell still cannot fetch a URL itself, so every new host
