@@ -1321,7 +1321,7 @@ def _open_area(connection: Any, area: dict[str, Any]) -> None:
         ).fetchall()
         if not formats:
             connection.execute(
-                "INSERT INTO main._daita_scratch VALUES (?)", [AREA_FORMAT]
+                f"INSERT INTO main._daita_scratch VALUES ({AREA_FORMAT})"
             )
         connection.execute(
             "CREATE TABLE IF NOT EXISTS main._daita_tables ("
@@ -1416,10 +1416,10 @@ def _save_table(
     try:
         connection.execute(f'DROP TABLE IF EXISTS main."{name}"')
         connection.execute(f'ALTER TABLE main."{pending}" RENAME TO "{name}"')
-        connection.execute("DELETE FROM main._daita_tables WHERE name = ?", [name])
-        connection.execute(
-            "INSERT INTO main._daita_tables VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [
+        # Literals, not parameters, which would load pandas (0.5 s) in this worker.
+        values = ", ".join(
+            "NULL" if value is None else _sql_string(str(value))
+            for value in (
                 name,
                 record["created_at"],
                 record["read_at"],
@@ -1428,8 +1428,12 @@ def _save_table(
                 record["sensitivity"],
                 record["sources"],
                 canonical_json(record),
-            ],
+            )
         )
+        connection.execute(
+            f"DELETE FROM main._daita_tables WHERE name = {_sql_string(name)}"
+        )
+        connection.execute(f"INSERT INTO main._daita_tables VALUES ({values})")
         connection.execute("COMMIT")
     except BaseException as error:
         connection.execute("ROLLBACK")
@@ -1823,7 +1827,10 @@ def _apply_security_profile(
         "lock_configuration": True,
     }
     for name, value in expected.items():
-        observed = connection.execute("SELECT current_setting(?)", [name]).fetchone()
+        # Not a parameter: DuckDB loads pandas for the first one, which takes 0.5 s.
+        observed = connection.execute(
+            f"SELECT current_setting({_sql_string(name)})"
+        ).fetchone()
         if observed is None or observed[0] != value:
             raise _WorkerFailure(
                 "dependency_unavailable",

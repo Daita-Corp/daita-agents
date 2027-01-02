@@ -991,7 +991,7 @@ class PresentationController:
         if name == "/conversation" and parts[1:] == ["clear"]:
             return CommandOutcome(
                 "confirm",
-                "Clear all conversation history?",
+                "Clear all conversation history and the tables saved in it?",
                 conversation_id=conversation_id,
                 screen="confirm_clear_conversations",
             )

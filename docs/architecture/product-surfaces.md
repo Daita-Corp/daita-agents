@@ -60,10 +60,16 @@ standard library until it has to start the host. The package root loads its publ
 names on first use for the same reason.
 
 The host serves them on `run/tool.sock` (`host/outside.py`). One server listens on both
-sockets, and a connection gets the full API only when it arrived on `host.sock`. The
-host keeps one conversation per agent and folder in memory: commands from one folder
-run in order, others at once. A program that goes away cancels its command, and an
+sockets, and a connection gets the full API only when it arrived on `host.sock`. Commands
+from one folder run in order, others at once. A program that goes away cancels its command, and an
 agent with a command in progress is not closed or reopened.
+
+A folder has one conversation, whose ID is made from the folder's path
+(`outside_conversation`), so nothing has to remember it and the folder finds its
+scratchpad again after a restart. `data_query` keeps its `save_as` and
+`source=scratchpad` here: a saved table is working data, so no source changes, and one
+folder cannot read another's or a chat's tables. A save and a scratchpad query run with
+every source the command may see in scope, a plain query with its own only.
 
 `EmbeddedAgent.outside_read` starts one unattended run with `StandInModel`. It gathers
 no context, memory or history, so none of that can hold a command back; the request

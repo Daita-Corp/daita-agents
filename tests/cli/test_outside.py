@@ -151,6 +151,31 @@ async def test_describe_shows_the_users_notes_and_links_to_other_databases(
     assert "not confirmed: order_id -> Shop main.orders(id)" in described
 
 
+async def test_a_saved_table_is_described_and_read_back(
+    start_host: StartHost,
+) -> None:
+    harness = await _shop(start_host)
+
+    async def query(*argv: str, sql: str) -> tuple[int, str, str]:
+        return await _daita(harness, "query", *argv, stdin=sql)
+
+    code, saved, _ = await query("Shop", "--save", "sold", sql="SELECT * FROM orders")
+    assert code == 0
+    assert "Saved 150 rows as sold" in saved
+    assert "id BIGINT, customer_id BIGINT" in saved
+    assert "TRUNCATED" not in saved  # only the preview is short
+
+    code, read, _ = await query("scratchpad", sql="SELECT count(*) AS n FROM sold")
+    assert code == 0
+    assert read.startswith("n\n150\n")
+    assert "sold holds data read from Shop at " in read
+
+    for argv in (["Shop", "--save", "Bad Name"], ["scratchpad", "--save", "x;y"]):
+        code, _, problem = await query(*argv, sql="SELECT 1 AS n")
+        assert code == 1
+        assert "name is up to 32 lowercase letters" in problem
+
+
 async def test_a_long_result_says_so_and_a_csv_file_has_every_row(
     start_host: StartHost, tmp_path: Path
 ) -> None:

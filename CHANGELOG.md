@@ -11,8 +11,14 @@ upgraded home; it says the home is newer and leaves it unchanged.
   `daita query`, with one skill file from `skills/daita/`. The agent thinks with its own
   model and Daita needs none. `daita describe` also shows what you told Daita a table or
   column means. Each read gets Daita's usual checks and appears in its history, and the
-  commands cannot approve or change anything. See `docs/OTHER_AGENTS.md`. In Python, the
-  same reads are `Agent.outside_read`.
+  commands cannot approve anything or change your data. `daita query --save TABLE` keeps a
+  result for that folder, and `daita query scratchpad` joins saved results from different
+  databases in DuckDB SQL. See `docs/OTHER_AGENTS.md`. In Python, the same commands are
+  `Agent.outside_read`.
+- **Scratchpad and file queries start faster**, and so do saves: pandas is no longer
+  loaded for each one.
+- **Clearing conversation history also deletes the tables saved in those conversations.**
+  They used to stay for up to 7 days.
 - **`import daita` and `daita --version` start faster.** Public names load on first use.
 - **Daita remembers what you tell it, without a card.** State a preference,
   definition or correction in chat and it saves at once; the chat then shows the exact

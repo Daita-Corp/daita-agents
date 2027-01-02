@@ -29,7 +29,26 @@ Each statement shows at most 100 rows. If a result says TRUNCATED, aggregate in 
 every row with `--csv FILE`. Never report totals from truncated rows. Check the values in a
 column before you filter on it.
 
-These commands only read. If the user wants data changed, tell them to ask in Daita itself.
+## Joining databases
+
+One query reads one source. To join two, save a result from each and join them in the
+scratchpad, which takes DuckDB SQL:
+
+    daita query Shop --save orders <<'SQL'
+    SELECT id, total FROM orders WHERE total > 100
+    SQL
+    daita query Warehouse --save shipments <<'SQL'
+    SELECT order_id, carrier FROM shipments
+    SQL
+    daita query scratchpad <<'SQL'
+    SELECT carrier, sum(total) FROM orders JOIN shipments ON order_id = id GROUP BY 1
+    SQL
+
+Select only the rows and columns you need: a saved table holds at most 50,000 rows. Check
+how many rows matched before you report a joined total. `SELECT * FROM scratch_tables`
+lists the saved tables and when their data was read; save again if that is too old.
+
+These commands never change a source. If the user wants data changed, tell them to ask in Daita itself.
 
 ## Always
 

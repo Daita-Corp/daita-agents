@@ -252,7 +252,8 @@ invariants: change one when a task needs it, and update this section.
   harness runs `daita tables`, `describe` or `query`. Each is one ordinary run in
   which `StandInModel` (`hosting/stand_in.py`) takes the model's place and asks for
   exactly the named calls, so every check, limit and record applies. They arrive on
-  a second socket (`host/outside.py`) that has those commands and no other route,
+  a second socket (`host/outside.py`) that has those commands and no other route.
+  They change nothing but the scratchpad of the folder they came from,
   and data above internal sensitivity is withheld, because the results go to another
   model. What differs between harnesses belongs in `docs/OTHER_AGENTS.md`, never in
   code.
@@ -283,7 +284,7 @@ invariants: change one when a task needs it, and update this section.
   `data_query` saves complete results as DuckDB tables (`save_as`) and reads,
   joins and exports them (`source=scratchpad`), always in the private
   file-query worker. One area per conversation (deleted after 7 days without a
-  run), per job (deleted when the job ends) and per routine occurrence
+  run or with the history), per job (deleted when the job ends) and per routine occurrence
   (deleted after each attempt), under a total cap per home that never evicts an
   area in use. A table keeps its sources' read times and sensitivity, and a run
   reads only tables whose sources are in its scope. What is worth keeping
