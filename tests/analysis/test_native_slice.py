@@ -25,6 +25,7 @@ from daita import (
     HttpSource,
     IntervalSchedule,
     RoutineIntent,
+    SQLiteSource,
 )
 from daita._json import canonical_json
 from daita.adapters.analytical_workspace.native import NativePythonWorker
@@ -1199,6 +1200,90 @@ async def test_python_computes_on_a_fetched_page_by_result_ref(tmp_path, awards_
         assert cells["sum"]["status"] == "success", cells["sum"]
         assert cells["sum"]["stdout"] == "42\n"
         assert seen == ["/awards"]
+    finally:
+        await agent.close()
+
+
+@pytest.mark.parametrize("revoked", (False, True))
+async def test_python_reads_a_scratchpad_result_while_its_source_table_is_readable(
+    tmp_path, revoked
+):
+    database = tmp_path / "numbers.sqlite"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE numbers (n INTEGER)")
+        connection.executemany("INSERT INTO numbers VALUES (?)", [(20,), (22,)])
+        connection.execute("CREATE TABLE other (n INTEGER)")
+
+    class RevokingModel(ToolboxAwareMockModelProvider):
+        async def generate(self, request):
+            response = await super().generate(request)
+            if revoked and any(call.id == "bound" for call in response.tool_calls):
+                preview = await agent.preview_source_permissions(
+                    source_id=source.id,
+                    read_mode="selected",
+                    read_resource_ids=(other.id,),
+                    relational_write_scopes={},
+                )
+                await agent.apply_source_permissions(
+                    source_id=source.id,
+                    confirmation_fingerprint=preview.confirmation_fingerprint,
+                )
+            return response
+
+    model = RevokingModel(
+        (
+            _tool(
+                "save",
+                "data_query",
+                {"source": "Numbers", "sql": "SELECT n FROM numbers", "save_as": "t"},
+            ),
+            _tool(
+                "total",
+                "data_query",
+                {"source": "scratchpad", "sql": "SELECT SUM(n) AS total FROM t"},
+            ),
+            _tool(
+                "bound",
+                "python_execute",
+                {
+                    "code": "total = int(inputs.get('x')['data']['rows'][0]['total'])\n"
+                    "print(total)",
+                    "inputs": {
+                        "x": {"kind": "tool_result", "result_ref": result_ref("total")}
+                    },
+                },
+            ),
+            _tool("later", "python_execute", {"code": "print(total + 1)"}),
+            ModelResponse(finish_reason=FinishReason.STOP, text="42"),
+        )
+    )
+    agent = await Agent.create(
+        "bind-scratch",
+        root=tmp_path,
+        model=model,
+        model_profile=_profile(model),
+        workspace=workspace_for(tmp_path),
+    )
+    try:
+        source = await agent.attach(SQLiteSource(database, name="Numbers"))
+        other = next(
+            item
+            for item in await agent.list_catalog_resources(source_id=source.id)
+            if item.name.endswith("other")
+        )
+        result = await agent.run("Total the numbers.")
+        outputs = {
+            call.id: json.loads(canonical_json(output.output))
+            for call, output in (await agent.transcript(result.run_id)).tool_pairs
+            if output is not None
+        }
+        assert "total" in outputs and "error" not in outputs["total"], outputs
+        if revoked:
+            assert outputs["bound"]["data"]["stdout"] == ""
+            assert outputs["bound"]["data"]["failure"] == "CapabilityInputError"
+            return
+        assert outputs["bound"]["data"]["stdout"] == "42\n", outputs
+        assert outputs["later"]["data"]["stdout"] == "43\n", outputs
     finally:
         await agent.close()
 
